@@ -516,6 +516,8 @@ draws and 8 layers per frame ran at 36 fps as a 32-bit program and 106–125 fps
 `dxmt-0.80-cx26.3-6` keeps the low mapping and reuses it while the buffer still sits on the same memory
 (`patches/wine/0010`): 26008 of 26011 maps reused it, and the 32-bit test went from 36 to 47 fps with identical
 pixels. 64-bit games are unchanged.
+Engine package -10 takes a further 0.9 µs off each of those maps (below, "32-bit Direct3D 9: a kernel query on
+every draw").
 
 **DXVK for Direct3D 9: not shipped.** CrossOver's DXVK 1.10.3 was built (with fixes for newer MinGW headers, and
 geometry shaders and cull distances turned off for MoltenVK). As a 64-bit program the same test ran at 119 fps,
@@ -837,3 +839,42 @@ DXMT and D3DMetal from other installed engines, named with their engine. Choosin
 game to its own environment on that engine (reused if it was made before); the old environment stays with its
 saves. Without D3DMetal on the Mac, a line under the list offers to add it. Built and unit-tested; the switch was
 not clicked through in the app.
+
+## 32-bit Direct3D 9: a kernel query on every draw (engine dxmt-0.80-cx26.3-10, 2026-11-23)
+
+Test Mac: M4 MacBook Pro on the charger, engine -9 against -10 (which is -9 with only `opengl32.so` rebuilt), runs
+alternated. The test programs and a runner are in `Tests/engine/`; no game was run.
+
+**Where the 32-bit time went.** The same Direct3D 9 test (`d9bench`: 8 layers, each quad written into a dynamic
+vertex buffer and drawn on its own) ran at about 37 fps as a 32-bit program and 72 fps as a 64-bit one at 6000
+draws a frame. Sampling the process shows nothing useful (Rosetta 2 hides the stacks), so single calls were timed
+from a 32- and a 64-bit program (`callcost`):
+
+| Per call | 32-bit, -9 | 64-bit |
+|---|---|---|
+| System call (`NtQueryPerformanceCounter`) | 0.105 µs | 0.05–0.08 µs |
+| OpenGL call (`glGetError`) | 0.065 µs | 0.035 µs |
+| Whole-buffer `glMapBufferRange` + unmap, unsynchronized | 1.22 µs | 0.09–0.13 µs |
+
+Switching between 32- and 64-bit code costs little; mapping a buffer costs 1.1 µs more. WineD3D maps its whole
+streaming buffer once per draw (write, flush explicit, unsynchronized), and each 32-bit map asked the kernel which
+VM object backs the driver's memory (`mach_vm_region`, the check `patches/wine/0010` added so its reused low mapping
+is never stale). That query alone costs 0.73 µs under Rosetta 2; `mach_vm_page_info` and `proc_pidinfo` cost the same.
+
+**Fixed in engine package -10.** `patches/wine/0014` skips the query when the answer can't have changed: an
+unsynchronized map that keeps the buffer's contents must return the memory the GPU reads from, which the driver can't
+replace without waiting for the GPU. Re-specifying the buffer (which already drops Wine's record of it), invalidating
+it, GL writes into it (`glBufferSubData`, `glCopyBufferSubData`) and every other kind of map still check.
+
+| 32-bit test | -9 | -10 |
+|---|---|---|
+| Whole-buffer map + unmap | 1.22 µs | 0.32 µs |
+| `d9bench`, 6000 draws (4 runs each) | 38.6–39.0 fps | 49.4–50.2 fps |
+| `d9bench`, 3000 draws (2 runs each) | 68.6–75.0 fps | 90.0–94.4 fps |
+
+Frames are pixel-identical (same checksum). 64-bit `d9bench` is unchanged (81.4–84.7 fps on both). A buffer test
+(`bufstress`: re-specify, sub-data, copy, every kind of map, and draws into an off-screen framebuffer that keep the
+buffers busy, each buffer read back and compared with a copy kept by the test) ran 5 seeds × 20,000 operations as a
+32-bit program on -10 with 0 mismatches and no GL errors; in a traced run 685 of 1213 unsynchronized maps skipped the
+query. The 32-bit test still runs at about 60% of the 64-bit one at 6000 draws; the rest of that gap isn't measured
+yet. Not tested: any real 32-bit game.
