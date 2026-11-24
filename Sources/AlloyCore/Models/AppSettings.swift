@@ -26,6 +26,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Copy each environment's game saves before Alloy changes it (`SaveBackups`). Nil until the person has been asked;
     /// backups are made meanwhile.
     public var backupSaves: Bool?
+    /// After a game ends, ask whether it worked well (`GameFeedback`); answers are sent to Flake only when given.
+    public var askHowGamesRan: Bool
     public var backsUpSaves: Bool { backupSaves ?? true }
 
     /// The components manifest: the override, else the address the release was built with (Info.plist).
@@ -58,6 +60,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         steamInBackground = true
         rayTracingOverlay = true
         backupSaves = nil
+        askHowGamesRan = true
     }
 
     public init(from decoder: Decoder) throws {
@@ -77,6 +80,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         steamInBackground = try c.decodeIfPresent(Bool.self, forKey: .steamInBackground) ?? true
         rayTracingOverlay = try c.decodeIfPresent(Bool.self, forKey: .rayTracingOverlay) ?? true
         backupSaves = try c.decodeIfPresent(Bool.self, forKey: .backupSaves)
+        askHowGamesRan = try c.decodeIfPresent(Bool.self, forKey: .askHowGamesRan) ?? true
     }
 }
 

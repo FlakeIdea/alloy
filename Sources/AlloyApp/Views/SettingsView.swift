@@ -57,6 +57,11 @@ struct SettingsView: View {
                         Spacer()
                     }
                 }
+                Panel("Game reports") {
+                    Toggle("Ask whether a game worked well after you play it", isOn: $draft.askHowGamesRan)
+                    Text("When a game closes, Alloy asks once per game (and again after its engine or graphics change). If you answer, the game's name, your answer and what you write are sent to Flake to find which games need fixing. Nothing else is sent, and nothing at all if you choose Not Now.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Panel("Updates") {
                     HStack {
                         Toggle("Check for new versions of Alloy every day", isOn: $draft.checkForUpdates)

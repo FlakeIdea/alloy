@@ -87,6 +87,17 @@ enum AppSheet: Identifiable, Equatable {
     }
 }
 
+/// "Did the game work well?", asked along the bottom of the Games page after a game ends (`FeedbackBar`).
+struct PendingFeedback: Identifiable, Equatable {
+    let id = UUID()
+    let gameID: UUID
+    let gameName: String
+    /// The engine and graphics path it ran on (`FeedbackPolicy.setup`).
+    let setup: String
+    /// Opens with the review box showing (for the development screenshots).
+    var opensReview = false
+}
+
 struct AlertItem: Identifiable {
     let id = UUID()
     let title: String
@@ -110,6 +121,12 @@ final class AppModel: ObservableObject {
     @Published var alert: AlertItem?
 
     private let settingsStore: JSONFileStore<AppSettings>
+    @Published var pendingFeedback: PendingFeedback?
+    /// A short thank-you in place of the question after an answer is sent.
+    @Published var feedbackThanked = false
+    private let feedbackStore: JSONFileStore<FeedbackMemory>
+    private var feedback: FeedbackMemory
+    private var sendingFeedback = false
     private var library: GameLibrary
     private(set) var prefixManager: PrefixManager
     private let benchmarkStore: BenchmarkStore
@@ -185,6 +202,8 @@ final class AppModel: ObservableObject {
         settingsStore = JSONFileStore(fileURL: support.appendingPathComponent("settings.json"))
         let settings = settingsStore.load(default: AppSettings())
         self.settings = settings
+        feedbackStore = JSONFileStore(fileURL: support.appendingPathComponent("game-feedback.json"))
+        feedback = feedbackStore.load(default: FeedbackMemory())
         library = GameLibrary(fileURL: settings.libraryLocation)
         prefixManager = PrefixManager(storageRoot: settings.prefixStorageLocation)
         benchmarkStore = BenchmarkStore(fileURL: support.appendingPathComponent("benchmarks.json"))
@@ -195,6 +214,7 @@ final class AppModel: ObservableObject {
         prefixes = prefixManager.allPrefixes
         refreshRuntimes()
         importStoreGames()
+        sendQueuedFeedback()
         if ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] == nil {
             if (settings.acceptedTermsVersion ?? 0) < Terms.version {
                 // People who installed with the .pkg agreed on its licence page.
@@ -1474,6 +1494,7 @@ final class AppModel: ObservableObject {
             let store = GameStore.store(for: game)
             let started = Date()
             let usedDLSS = game.graphics.dlss && store == nil
+            let setup = FeedbackPolicy.setup(runtimeID: game.runtimeID, backend: backendKind.rawValue)
             track(session, id: game.id) { [weak self] session in
                 if usedDLSS, DLSSSafety.shouldTurnOff(after: session.state, ranFor: Date().timeIntervalSince(started)) {
                     self?.turnOffDLSSAfterCrash(game.id)
@@ -1482,11 +1503,73 @@ final class AppModel: ObservableObject {
                                                                     requestedGraphics: backendKind)
                 // Games downloaded while the store app was open join the library.
                 if store != nil { self?.importStoreGames() }
+                self?.offerFeedback(game, setup: setup, isStoreApp: store != nil, ended: session.state)
             }
             warnIfStoreBlocked(game)
             if store == .steam, let prefix = prefix(game.prefixID) { watchSteamRedist(in: prefix, like: command) }
         } catch { report(error, title: "Launch failed") }
     }
+
+    // MARK: Game reports
+
+    /// Asks "Did the game work well?" once a game has run and closed. Not for store apps, Windows apps, or a game that
+    /// never started (Alloy reports that itself).
+    private func offerFeedback(_ game: Game, setup: String, isStoreApp: Bool, ended state: LaunchState) {
+        if case .failed = state { return }
+        // Asking about the same game again would clear anything already typed.
+        guard pendingFeedback?.gameID != game.id,
+              FeedbackPolicy.shouldAsk(enabled: settings.askHowGamesRan, isStoreApp: isStoreApp || game.isApp,
+                                       gameID: game.id, setup: setup, memory: feedback)
+        else { return }
+        // The latest game replaces an unanswered question about an earlier one, which is asked again after that game's next run.
+        feedbackThanked = false
+        pendingFeedback = PendingFeedback(gameID: game.id, gameName: game.name, setup: setup)
+    }
+
+    /// Not Now: nothing is sent or remembered, so the question comes back after the game is played again.
+    func dismissFeedback() {
+        pendingFeedback = nil
+    }
+
+    /// Records the answer (so this game isn't asked about again on the same setup) and sends it.
+    func answerFeedback(_ pending: PendingFeedback, worked: Bool, review: String?) {
+        pendingFeedback = nil
+        feedbackThanked = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, pendingFeedback == nil else { return }
+            feedbackThanked = false
+        }
+        FeedbackPolicy.record(gameID: pending.gameID, setup: pending.setup, in: &feedback)
+        feedback.outbox.append(GameReport(game: pending.gameName, worked: worked, review: review))
+        if feedback.outbox.count > FeedbackPolicy.outboxLimit {
+            feedback.outbox.removeFirst(feedback.outbox.count - FeedbackPolicy.outboxLimit)
+        }
+        saveFeedback()
+        sendQueuedFeedback()
+    }
+
+    /// Sends reports waiting in the outbox. Ones that can't be sent now (offline, server down) wait for the next answer
+    /// or the next time Alloy opens.
+    private func sendQueuedFeedback() {
+        guard !sendingFeedback, !feedback.outbox.isEmpty else { return }
+        let client = FeedbackClient(endpoint: FeedbackClient.builtInEndpoint)
+        guard client.endpoint != nil else { return }
+        sendingFeedback = true
+        let queued = feedback.outbox
+        Task { [weak self] in
+            let left = await client.flush(queued)
+            guard let self else { return }
+            sendingFeedback = false
+            let done = queued.count - left.count
+            if done > 0, feedback.outbox.starts(with: queued.prefix(done)) { feedback.outbox.removeFirst(done) }
+            saveFeedback()
+            // Answers given while these were being sent go out now, unless sending is failing.
+            if left.isEmpty, !feedback.outbox.isEmpty { sendQueuedFeedback() }
+        }
+    }
+
+    private func saveFeedback() { try? feedbackStore.save(feedback) }
 
     // MARK: Steam's first-run installers
 

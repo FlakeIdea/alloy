@@ -47,6 +47,10 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
 - Add a game from a folder; ranked `.exe` detection (PE header, architecture, Unreal Engine layout, redistributables ignored)
 - Edit name, executable, environment, runtime, arguments (quoted parsing, never passed to a shell), environment variables, artwork
 - Remove entry only (game files never touched); persistence with corrupt-file backup
+- After a game closes, "Did the game work well?" along the bottom of the Games page: Yes, No (with an optional note on
+  what went wrong) or Not Now. Asked once per game and engine/graphics setup; off in Settings. Answers send only the
+  game's name, the answer and the note to `server/feedback` (Cloudflare Worker + D1), queued while offline
+  (tested against the Worker run locally; **unverified** on Cloudflare)
 - Local artwork detection (cover/header/icon images in the game folder) or a user-chosen image
 - Games installed in Steam or the Epic Games Launcher join the library and start through the store (manifest parsing tested;
   **unverified** with a signed-in store)

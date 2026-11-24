@@ -52,8 +52,9 @@ public enum Terms {
         ]),
         GuideSection("hand.raised", "Privacy", [
             "Alloy does not collect analytics, usage data or personal information, and has no account.",
+            "After you play a game, Alloy asks whether it worked well. Only if you answer does it send anything: the game's name, your Yes or No, and, if it didn't work well, anything you write. Flake stores that with the time it arrived, not your IP address or anything else about you or your Mac, and uses it to find which games need fixing. Not Now sends nothing, and you can turn the question off in Settings.",
             "Logs and diagnostic reports stay on your Mac. Reports remove your home folder path and anything that looks like a password or token, and are shared only if you choose to send one yourself.",
-            "Alloy connects to the internet only for the downloads above, to check the list of available game engines, to check whether game stores can be reached (it asks each store's sign-in server and Apple's connectivity page for an answer), and once a day, unless you turn it off in Settings, to check flake.co.in for a newer Alloy. These requests send nothing about you. Those servers see your IP address, as any website does.",
+            "Apart from game answers you choose to send, Alloy connects to the internet only for the downloads above, to check the list of available game engines, to check whether game stores can be reached (it asks each store's sign-in server and Apple's connectivity page for an answer), and once a day, unless you turn it off in Settings, to check flake.co.in for a newer Alloy. These requests send nothing about you. Those servers see your IP address, as any website does.",
             "Games you run may connect to the internet and your local network themselves, as they do on Windows. macOS asks you before a game first looks for devices on your local network.",
         ]),
         GuideSection("lock.shield", "Running Windows programs", [

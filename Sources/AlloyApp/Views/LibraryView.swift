@@ -82,12 +82,30 @@ struct LibraryView: View {
                         .padding(16)
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { feedback }
             .dropDestination(for: URL.self) { urls, _ in
                 guard let url = urls.first(where: \.isFileURL) else { return false }
                 model.handleDrop(url)
                 return true
             } isTargeted: { dropTargeted = $0 }
         }
+    }
+
+    /// After a game closes: "Did the game work well?" along the bottom of the page (`FeedbackBar`).
+    @ViewBuilder private var feedback: some View {
+        Group {
+            if let pending = model.pendingFeedback {
+                FeedbackBar(pending: pending).id(pending.id)
+                    .padding(.horizontal, 36).padding(.bottom, 20).padding(.top, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if model.feedbackThanked {
+                FeedbackThanks()
+                    .padding(.horizontal, 36).padding(.bottom, 20).padding(.top, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: model.pendingFeedback)
+        .animation(.snappy, value: model.feedbackThanked)
     }
 
     private func isStoreApp(_ game: Game) -> Bool {

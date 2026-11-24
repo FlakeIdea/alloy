@@ -215,6 +215,10 @@ enum SnapshotMode {
         pages.append(("terms", { model.sheet = .terms }))
         pages.append(("licences", { model.sheet = .licences }))
         pages.append(("store-game", { model.sheet = .storeGame }))
+        let example = PendingFeedback(gameID: UUID(), gameName: "Example Game", setup: "")
+        let home = { model.selection = .library; model.selectedGameID = nil }
+        pages.append(("feedback", { home(); model.pendingFeedback = example }))
+        pages.append(("feedback-review", { home(); var review = example; review.opensReview = true; model.pendingFeedback = review }))
         // ALLOY_SNAPSHOT_GAME picks which game's page is captured; otherwise the first in the library.
         let pick = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_GAME"]
         if let game = model.games.first(where: { $0.name == pick }) ?? model.games.first {
@@ -224,6 +228,7 @@ enum SnapshotMode {
         for (name, show) in pages {
             if name == "game" { model.sheet = nil; model.selection = .library; try? await Task.sleep(for: .seconds(0.5)) }
             if model.sheet != nil, name != "game" { model.sheet = nil; try? await Task.sleep(for: .seconds(0.6)) }
+            if model.pendingFeedback != nil { model.pendingFeedback = nil; try? await Task.sleep(for: .seconds(0.6)) }
             // A window with a sheet attached can't be captured on its own, so the page behind is captured first.
             let behind = URL(fileURLWithPath: dir).appendingPathComponent("behind-capture.png")
             if let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),

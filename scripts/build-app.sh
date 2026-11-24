@@ -2,6 +2,7 @@
 # Builds build/Alloy.app from the Swift package using only the Command Line Tools.
 # The bundle is ad-hoc signed for local use; scripts/release.sh signs and notarises it for downloads.
 #   ALLOY_COMPONENTS_URL  where the app finds components.json (the game engine download), see package-runtime.sh
+#   ALLOY_FEEDBACK_URL    where "Did the game work well?" answers go (server/feedback); empty for a build that keeps them
 #   ALLOY_VERSION         version number, such as 1.0 (dotted numbers only: update checks compare it), default 0.1.0
 #   ALLOY_STAGE           a word shown after the version, such as Beta; empty for none
 set -e
@@ -46,6 +47,8 @@ case "$STAGE" in *[!A-Za-z0-9\ ]*) echo "ALLOY_STAGE may hold only letters, digi
 # hosted, so the engine can move without a new app. Set ALLOY_COMPONENTS_URL= (empty) for a build without one.
 COMPONENTS_URL="${ALLOY_COMPONENTS_URL-https://flake.co.in/alloy/components.json}"
 case "$COMPONENTS_URL" in ""|https://*|http://127.0.0.1*|http://localhost*) ;; *) echo "ALLOY_COMPONENTS_URL must be https://" >&2; exit 2;; esac
+FEEDBACK_URL="${ALLOY_FEEDBACK_URL-https://flake.co.in/api/feedback}"
+case "$FEEDBACK_URL" in ""|https://*|http://127.0.0.1*|http://localhost*) ;; *) echo "ALLOY_FEEDBACK_URL must be https://" >&2; exit 2;; esac
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -60,6 +63,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$SHORT_VERSION</string>
   <key>AlloyVersionStage</key><string>$STAGE</string>
   <key>AlloyComponentsURL</key><string>$COMPONENTS_URL</string>
+  <key>AlloyFeedbackURL</key><string>$FEEDBACK_URL</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHumanReadableCopyright</key><string>© $(date +%Y) Flake</string>
