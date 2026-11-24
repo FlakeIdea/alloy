@@ -38,7 +38,10 @@ as the user name and the token as the password. Scripts can send `Authorization:
    Keep the 48 characters it prints in your password manager. Don't put it in the repository.
 
 2. **Create the database.** Storage & Databases → D1 → Create → name it `alloy-feedback`. Open it → Console, paste
-   all of `schema.sql`, and run it.
+   the one line in `schema.sql`, and press Execute. Then type `/tables` and Execute: `reports` should be listed.
+   (`schema.sql` has no comments on purpose: the console joins a paste into one line, so a `--` comment would hide
+   everything after it.) The table holds `id`, `created_at` (UTC, ISO 8601), `game`, `worked` (1 or 0) and
+   `review` (only when `worked` is 0).
 
 3. **Create the Worker.** Workers & Pages → Create → Create Worker → name it `alloy-feedback` → Deploy. Then Edit code,
    replace everything with `worker.js`, and Deploy again.
