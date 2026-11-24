@@ -93,14 +93,15 @@ public struct FeedbackClient: Sendable {
         guard (200..<300).contains(status) else { throw SendError.rejected(status) }
     }
 
-    /// Sends the outbox in order and returns what is left. A report the server refuses (4xx) is dropped, since sending
-    /// it again won't help; on any other failure the rest waits for the next try.
+    /// Sends the outbox in order and returns what is left. A report the server refuses as invalid (400, 413, 415, 422)
+    /// is dropped, since sending it again won't help. On any other failure, including "not found" while the server
+    /// isn't set up yet, the rest waits for the next try.
     public func flush(_ outbox: [GameReport]) async -> [GameReport] {
         var left = outbox
         while let report = left.first {
             do {
                 try await send(report)
-            } catch SendError.rejected(let status) where (400..<500).contains(status) && status != 429 {
+            } catch SendError.rejected(let status) where [400, 413, 415, 422].contains(status) {
                 // Refused for good: drop it.
             } catch {
                 return left

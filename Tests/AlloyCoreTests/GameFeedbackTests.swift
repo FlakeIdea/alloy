@@ -114,6 +114,12 @@ final class FeedbackStubProtocol: URLProtocol, @unchecked Sendable {
         FeedbackStubProtocol.lock.withLock { FeedbackStubProtocol.statuses = [201, 429] }
         #expect(await client.flush([a, b]) == [b])
 
+        // Not found or not allowed (the server isn't there yet): kept for later.
+        FeedbackStubProtocol.lock.withLock { FeedbackStubProtocol.statuses = [404] }
+        #expect(await client.flush([a, b]) == [a, b])
+        FeedbackStubProtocol.lock.withLock { FeedbackStubProtocol.statuses = [405] }
+        #expect(await client.flush([a]) == [a])
+
         FeedbackStubProtocol.lock.withLock { FeedbackStubProtocol.statuses = [201, 201] }
         #expect(await client.flush([a, b]) == [])
         #expect(await FeedbackClient(endpoint: nil).flush([a]) == [a])
