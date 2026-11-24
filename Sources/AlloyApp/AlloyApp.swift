@@ -252,6 +252,18 @@ enum SnapshotMode {
         try? await Task.sleep(for: .seconds(2.5))
         _ = capture(window: about, to: URL(fileURLWithPath: dir).appendingPathComponent("about.png"))
         about.close()
+        // The menu bar menus, opened one at a time.
+        model.pendingFeedback = nil
+        model.selection = .library
+        // Alloy's window goes to the top left, so it is what shows behind the menus rather than other apps.
+        if let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),
+           let visible = (window.screen ?? NSScreen.screens.first)?.visibleFrame {
+            window.setFrameTopLeftPoint(NSPoint(x: visible.minX, y: visible.maxY))
+            window.makeKeyAndOrderFront(nil)
+        }
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        try? await Task.sleep(for: .seconds(1))
+        captureMenus(to: URL(fileURLWithPath: dir))
         // macOS won't quit while a sheet is open.
         model.sheet = nil
         try? await Task.sleep(for: .seconds(0.6))
@@ -310,6 +322,56 @@ enum SnapshotMode {
         context.setLineWidth(1 * scale); context.strokePath()
         guard let image = context.makeImage() else { return false }
         return (try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)) != nil
+    }
+
+    /// Opens each menu of the menu bar just below its title, captures the menu bar strip with the open menu as
+    /// `menu-<title>.png`, and closes it. The title itself isn't highlighted, as the menu is opened by the app rather
+    /// than by a click (which would need Accessibility access).
+    private static func captureMenus(to dir: URL) {
+        guard let main = NSApplication.shared.mainMenu, let screen = NSScreen.screens.first else { return }
+        let barHeight = max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY)
+        let font = NSFont.menuBarFont(ofSize: 0)
+        // Where each title's text starts, measured on macOS 26: the app's name after the Apple menu, then about
+        // 19.5 points between titles. Menus open with their left edge about 12 points left of the title's text.
+        var text: CGFloat = 53
+        for (index, item) in main.items.enumerated() {
+            let title = index == 0 ? (ProcessInfo.processInfo.processName) : item.title
+            let attributes: [NSAttributedString.Key: Any] = [.font: index == 0 ? NSFont.boldSystemFont(ofSize: font.pointSize) : font]
+            let x = text - 12
+            defer { text += (title as NSString).size(withAttributes: attributes).width + 19.5 }
+            guard let menu = item.submenu, !item.isHidden else { continue }
+            let name = index == 0 ? "app" : title.lowercased().replacingOccurrences(of: " ", with: "-")
+            let url = dir.appendingPathComponent("menu-\(name).png")
+            let left = x
+            let timer = Timer(timeInterval: 0.8, repeats: false) { _ in
+                MainActor.assumeIsolated {
+                    captureOpenMenu(left: left, barHeight: barHeight, to: url)
+                    menu.cancelTracking()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .eventTracking)
+            RunLoop.main.add(timer, forMode: .default)
+            menu.popUp(positioning: nil, at: NSPoint(x: screen.frame.minX + x, y: screen.visibleFrame.maxY - 6), in: nil)
+        }
+    }
+
+    /// Captures the area from the top of the screen down to the bottom of this app's open menu.
+    private static func captureOpenMenu(left: CGFloat, barHeight: CGFloat, to url: URL) {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let menuFrame = windows.lazy
+            .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == menuLevel }
+            .compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
+            .first
+        let frame = menuFrame ?? CGRect(x: left, y: barHeight, width: 300, height: 400)
+        let region = CGRect(x: max(0, min(frame.minX, left) - 24), y: 0,
+                            width: frame.width + 48 + max(0, frame.minX - left), height: frame.maxY + 24)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-x", "-R", "\(Int(region.minX)),\(Int(region.minY)),\(Int(region.width)),\(Int(region.height))", url.path]
+        guard (try? process.run()) != nil else { return }
+        process.waitUntilExit()
     }
 
     private static func capture(window: NSWindow, to url: URL) -> Bool {
