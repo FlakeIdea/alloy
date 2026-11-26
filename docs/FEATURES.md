@@ -75,8 +75,9 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
 - Metal guard for D3DMetal games (`helpers/metal-guard`): Apple's GPU driver crashes when a concurrent compute encoder
   gets a resource list with an empty entry (`useResources:count:usage:` reads 0x48 into it), which ended Cyberpunk 2077
   with ray tracing on D3DMetal about six minutes in, every time. The guard leaves such entries out and logs it. Shown with
-  a Metal test program (crash without, 200 of 200 runs with, Rosetta and native; `helpers/metal-guard/check.sh`);
-  **unverified** in a game. `ALLOY_METAL_GUARD=0` in a game's variables turns it off
+  a Metal test program (crash without, 200 of 200 runs with, Rosetta and native; `helpers/metal-guard/check.sh`).
+  In Cyberpunk 2077 with ray tracing (GPTK 3.0, M4, 2026-11-27, one run): the guard left out one empty entry at 2 min
+  and the game ran 10.6 minutes until quit. `ALLOY_METAL_GUARD=0` in a game's variables turns it off
 
 ### Diagnostics
 - Signatures: missing DLL (with VC++/DirectX/.NET advice), Rosetta missing, broken runtime, bad path, Vulkan unavailable, DX12/feature-level failure, crash, anti-cheat, wineserver mismatch, prefix ownership, non-zero exit

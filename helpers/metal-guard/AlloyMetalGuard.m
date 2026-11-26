@@ -6,6 +6,7 @@
 // On a concurrent compute encoder (the kind D3DMetal uses) that method reads a field 0x48 bytes into every listed
 // resource without checking for nil, so one empty slot ends the game; helpers/metal-guard/GuardCheck.m shows it with
 // a plain Metal program. A nil entry can't be made resident anyway, so leaving it out changes nothing else.
+// With this library, Cyberpunk 2077 with ray tracing ran 10.6 minutes until quit (one entry left out, two minutes in).
 //
 // How: Alloy loads this library into a game's Wine processes (DYLD_INSERT_LIBRARIES) when the game runs on D3DMetal.
 // It runs no code when it loads. dyld's interposing routes dlopen through it instead: when dlopen has loaded Apple's

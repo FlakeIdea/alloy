@@ -9,7 +9,8 @@ import Foundation
 /// instruction, about six minutes into every ray-traced run. `GuardCheck` in the helper's folder crashes the driver
 /// the same way from a plain Metal program, and every time; with the guard it completes, 200 runs of 200 (Rosetta and
 /// native). The guard leaves empty entries out of those lists before the driver reads them and says so in the game's
-/// log; a nil entry can't be made resident anyway. Nothing of Apple's is changed on disk.
+/// log; a nil entry can't be made resident anyway. Nothing of Apple's is changed on disk. In Cyberpunk 2077 with ray
+/// tracing (one run, 2026-11-27) it left out one empty entry two minutes in, and the game ran 10.6 minutes until quit.
 ///
 /// D3DMetal only: it is the graphics path that records into concurrent compute encoders and can't be fixed itself
 /// (Apple's, closed). A game's own `ALLOY_METAL_GUARD=0` turns the guard off.
