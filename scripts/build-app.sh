@@ -28,6 +28,14 @@ strip -S -x "$APP/Contents/MacOS/Alloy"
 if LC_ALL=C grep -q -e "$HOME" -e "$PWD" "$APP/Contents/MacOS/Alloy"; then
   echo "The app still contains a path from this Mac ($HOME)." >&2; exit 1
 fi
+# The Metal guard Alloy loads into games on D3DMetal (helpers/metal-guard, MetalGuard.swift). Games run as x86_64
+# under Rosetta; arm64 is for native engines. No ARC and no Objective-C runtime at link time: see the source.
+mkdir -p "$APP/Contents/Frameworks"
+clang -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 -fno-objc-arc -Wall -Wextra -Werror -O2 -dynamiclib \
+  -Wl,-U,_dlopen_from -install_name @rpath/libAlloyMetalGuard.dylib \
+  -o "$APP/Contents/Frameworks/libAlloyMetalGuard.dylib" helpers/metal-guard/AlloyMetalGuard.m
+strip -S -x "$APP/Contents/Frameworks/libAlloyMetalGuard.dylib"
+codesign --force --sign - "$APP/Contents/Frameworks/libAlloyMetalGuard.dylib"
 # App icon: Resources/AppIcon.png is drawn by scripts/make-icon.swift.
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$ICONSET"

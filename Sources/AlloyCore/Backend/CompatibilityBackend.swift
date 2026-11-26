@@ -53,12 +53,15 @@ public struct LaunchOptions: Sendable {
     public var loadMetricsHUD: Bool
     /// Alloy's folder for this game's DXMT shaders (`ShaderCache`), used unless the game sets its own path.
     public var shaderCacheDirectory: URL?
+    /// Alloy's Metal guard, loaded into games on D3DMetal (`MetalGuard`); nil to leave it out.
+    public var metalGuardLibrary: URL?
     public init(logLevel: LogLevel = .standard, displayRefreshRate: Int = DisplayInfo.refreshRate(), loadMetricsHUD: Bool = false,
-                shaderCacheDirectory: URL? = nil) {
+                shaderCacheDirectory: URL? = nil, metalGuardLibrary: URL? = MetalGuard.bundledLibrary) {
         self.logLevel = logLevel
         self.displayRefreshRate = displayRefreshRate
         self.loadMetricsHUD = loadMetricsHUD
         self.shaderCacheDirectory = shaderCacheDirectory
+        self.metalGuardLibrary = metalGuardLibrary
     }
 }
 

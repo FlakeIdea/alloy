@@ -20,6 +20,10 @@ APP=build/Alloy.app
 
 if [ -n "${ALLOY_SIGN_IDENTITY:-}" ]; then
   echo "Signing with $ALLOY_SIGN_IDENTITY (hardened runtime)…"
+  # Nested code first: the Metal guard dylib (codesign signs only the outer bundle without --deep).
+  for LIB in "$APP"/Contents/Frameworks/*.dylib; do
+    [ -e "$LIB" ] && codesign --force --options runtime --timestamp --sign "$ALLOY_SIGN_IDENTITY" "$LIB"
+  done
   codesign --force --options runtime --timestamp --sign "$ALLOY_SIGN_IDENTITY" "$APP"
   codesign --verify --strict --verbose=2 "$APP"
 fi

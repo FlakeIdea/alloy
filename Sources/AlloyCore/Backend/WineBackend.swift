@@ -378,6 +378,10 @@ public struct WineBackend: CompatibilityBackend {
             if key == "WINEDLLOVERRIDES" { overrides.append(value) } else { env[key] = value }
         }
         if !overrides.isEmpty { env["WINEDLLOVERRIDES"] = overrides.joined(separator: ";") }
+        // After the game's own variables, which can't set DYLD_* (EnvironmentValidator) but can turn the guard off.
+        if MetalGuard.applies(to: g.backend), let library = options.metalGuardLibrary, env[MetalGuard.switchVariable] != "0" {
+            MetalGuard.insert(library, into: &env)
+        }
 
         var args = [game.executableURL.path] + game.arguments
         if g.forceDX11 && !game.arguments.contains(where: { $0.lowercased() == "-dx11" }) { args.append("-dx11") }

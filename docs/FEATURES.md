@@ -64,7 +64,7 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
 - "Stop all programs" via `wineserver -k` (verified in the integration test)
 
 ### Launcher
-- `Process`-based launch with argument vector, working directory set to the exe folder, merged environment, `DYLD_*` stripped
+- `Process`-based launch with argument vector, working directory set to the exe folder, merged environment, inherited `DYLD_*` stripped (games can't set them; only Alloy's Metal guard for D3DMetal is added)
 - Live stdout/stderr capture, per-run log file, exit codes, stop (SIGTERM → SIGKILL), restart
 - Confirmation before first run and after the file changes; never runs with administrator privileges
 
@@ -72,6 +72,11 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
 - Capability matrix per runtime; the UI only offers usable backends
 - Applies only options the runtime supports: `WINE_D3D_CONFIG` renderer, DXVK overrides, frame limit and state cache, Metal HUD, `ROSETTA_ADVERTISE_AVX`, esync/msync, `-dx11`
 - Graphics backend reported as **requested** until log evidence confirms it
+- Metal guard for D3DMetal games (`helpers/metal-guard`): Apple's GPU driver crashes when a concurrent compute encoder
+  gets a resource list with an empty entry (`useResources:count:usage:` reads 0x48 into it), which ended Cyberpunk 2077
+  with ray tracing on D3DMetal about six minutes in, every time. The guard leaves such entries out and logs it. Shown with
+  a Metal test program (crash without, 200 of 200 runs with, Rosetta and native; `helpers/metal-guard/check.sh`);
+  **unverified** in a game. `ALLOY_METAL_GUARD=0` in a game's variables turns it off
 
 ### Diagnostics
 - Signatures: missing DLL (with VC++/DirectX/.NET advice), Rosetta missing, broken runtime, bad path, Vulkan unavailable, DX12/feature-level failure, crash, anti-cheat, wineserver mismatch, prefix ownership, non-zero exit
