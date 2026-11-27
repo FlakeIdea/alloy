@@ -202,4 +202,31 @@ import Testing
         let none = GameTraits(usage: [.d3d11], machine: .x64)
         #expect(FrameGeneration.status(traits: none, graphics: graphics, capabilities: caps, d3dMetal4Installed: true) == .unsupported)
     }
+
+    /// Cyberpunk 2077's layout: DLSS, DLSS Frame Generation and FSR 3, all through NVIDIA Streamline.
+    @Test func streamlineGamesAreNotPromisedDLSS() {
+        let dir = TempDir()
+        for name in ["sl.interposer.dll", "sl.dlss.dll", "nvngx_dlss.dll", "nvngx_dlssg.dll"] { dir.write("G/bin/x64/" + name, Data()) }
+        let found = DLSSUsage.detect(in: dir.url.appendingPathComponent("G"))
+        #expect(found == [.upscaling, .frameGeneration, .streamline])
+
+        let backend = WineBackend(applicationDirectories: [], installRoots: [], versionProbe: { _ in nil })
+        let d3dm4 = runtime(in: dir, d3dMetal: true, interpolation: true)
+        let game = GameTraits(usage: [.d3d12], machine: .x64, dlss: found)
+        let choice = GraphicsDefaults.choose(traits: game, runtimes: [d3dm4], preferredRuntime: nil, backend: backend)
+        #expect(choice.backend == .d3dMetal && !choice.frameGeneration && !choice.dlss)
+        // Without Streamline the same files still get D3DMetal 4's frame generation.
+        var direct = game
+        direct.dlss.remove(.streamline)
+        #expect(GraphicsDefaults.choose(traits: direct, runtimes: [d3dm4], preferredRuntime: nil, backend: backend).frameGeneration)
+
+        var graphics = GraphicsConfiguration()
+        graphics.backend = .d3dMetal
+        graphics.dlss = true
+        let caps = backend.capabilities(of: d3dm4)
+        #expect(FrameGeneration.status(traits: game, graphics: graphics, capabilities: caps, d3dMetal4Installed: true) == .nvidiaSignedOnly)
+        var withFSR = game
+        withFSR.dlss.insert(.amdFidelityFX)
+        #expect(FrameGeneration.status(traits: withFSR, graphics: graphics, capabilities: caps, d3dMetal4Installed: true) == .gameRuns)
+    }
 }

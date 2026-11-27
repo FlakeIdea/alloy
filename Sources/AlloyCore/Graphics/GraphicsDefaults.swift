@@ -136,8 +136,8 @@ public enum GraphicsDefaults {
     public static func choose(traits: GameTraits, runtimes: [WineRuntime], preferredRuntime: WineRuntime?,
                               backend: WineBackend) -> Choice {
         // DLSS Frame Generation only works on the game's DirectX 12 path, which D3DMetal 4 runs with MetalFX frame
-        // generation fed by the game's own depth and motion vectors.
-        if traits.dlss.contains(.frameGeneration), traits.usage.contains(.d3d12), traits.machine != .x86,
+        // generation fed by the game's own depth and motion vectors. Not through Streamline, which won't load it.
+        if traits.dlss.contains(.frameGeneration), !traits.dlss.contains(.streamline), traits.usage.contains(.d3d12), traits.machine != .x86,
            let r = runtimes.filter({ backend.capabilities(of: $0).metalFXFrameGeneration.contains(.d3dMetal) })
                .max(by: { ($0.version ?? "") < ($1.version ?? "") }) {
             return Choice(runtime: r, backend: .d3dMetal,
@@ -147,7 +147,9 @@ public enum GraphicsDefaults {
         var choice = choose(usage: traits.usage, machine: traits.machine, runtimes: runtimes,
                             preferredRuntime: preferredRuntime, backend: backend)
         choice.forceDX11 = choice.backend == .dxmt && traits.isUnreal && traits.usage.contains(.d3d12)
-        if let runtime = choice.runtime, backend.capabilities(of: runtime).metalFXUpscaling.contains(choice.backend) {
+        // A Streamline game won't load the DLSS → MetalFX core, so it would only be told it has an NVIDIA GPU.
+        if let runtime = choice.runtime, backend.capabilities(of: runtime).metalFXUpscaling.contains(choice.backend),
+           !traits.dlss.contains(.streamline) {
             choice.dlss = true
             if traits.dlss.contains(.upscaling) { choice.reason += " MetalFX scaling on: the game ships DLSS." }
         }

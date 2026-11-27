@@ -529,6 +529,9 @@ extension GraphicsCard {
 
     func metalFXScalingNote(sharp: Bool) -> String {
         if sharp { return "Off while Sharp is on: Sharp already upscales every frame with MetalFX." }
+        if let traits = model.traits[game.id], GameStore.store(for: game) == nil, traits.dlss.contains(.streamline) {
+            return DLSSUsage.streamlineNote
+        }
         var note = "Games that support NVIDIA DLSS use Apple MetalFX upscaling instead: turn on DLSS in the game's graphics settings. Turn this off if the game looks scaled or blurry."
         if let traits = model.traits[game.id], GameStore.store(for: game) == nil, !traits.dlss.contains(.upscaling) {
             note += " No DLSS files were found in this game's folder, so it may make no difference here."
@@ -936,6 +939,7 @@ struct GameEditor: View {
     }
 
     func dlssNote(_ caps: BackendCapabilities) -> String {
+        if traits?.dlss.contains(.streamline) == true { return DLSSUsage.streamlineNote }
         var parts = ["Games that support NVIDIA DLSS use Apple MetalFX upscaling instead, as CrossOver's game bottles do. Turn DLSS on in the game's graphics settings."]
         if caps.metalFXFrameGeneration.contains(draft.graphics.backend) {
             parts.append("DLSS Frame Generation runs as MetalFX frame interpolation (DirectX 12 games).")

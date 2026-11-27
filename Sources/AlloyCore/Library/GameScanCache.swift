@@ -5,7 +5,7 @@ import Foundation
 /// a second or more on a large game. An entry is used only while the program's size, date and path are unchanged.
 public final class GameScanCache: @unchecked Sendable {
     /// Raised whenever scanning finds something new (a new kind in `DLSSUsage`, say), so older results are redone.
-    static let version = 2
+    static let version = 3  // 3: DLSSUsage.streamline
 
     struct Entry: Codable { var fingerprint: String; var traits: GameTraits }
     struct File: Codable { var version: Int; var entries: [UUID: Entry] }

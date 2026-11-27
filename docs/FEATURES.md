@@ -78,6 +78,7 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
   a Metal test program (crash without, 200 of 200 runs with, Rosetta and native; `helpers/metal-guard/check.sh`).
   In Cyberpunk 2077 with ray tracing (GPTK 3.0, M4, 2026-11-27, one run): the guard left out one empty entry at 2 min
   and the game ran 10.6 minutes until quit. `ALLOY_METAL_GUARD=0` in a game's variables turns it off
+- Games that load DLSS through NVIDIA Streamline (`sl.interposer.dll`, e.g. Cyberpunk 2077 2.x) are not offered DLSS → MetalFX or D3DMetal frame generation: Streamline only loads NVIDIA-signed DLSS cores and Apple's is signed by Apple, so the game hides DLSS. The game page says so and points to its FSR/XeSS settings
 
 ### Diagnostics
 - Signatures: missing DLL (with VC++/DirectX/.NET advice), Rosetta missing, broken runtime, bad path, Vulkan unavailable, DX12/feature-level failure, crash, anti-cheat, wineserver mismatch, prefix ownership, non-zero exit

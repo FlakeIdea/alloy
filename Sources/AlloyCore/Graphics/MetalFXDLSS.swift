@@ -12,11 +12,24 @@ public struct DLSSUsage: OptionSet, Hashable, Codable, Sendable {
     /// AMD FidelityFX (FSR 3 and later) libraries, which can include FSR Frame Generation. Unlike DLSS it runs in the
     /// game's own shaders, so it needs nothing from the Mac's graphics layer.
     public static let amdFidelityFX = DLSSUsage(rawValue: 1 << 2)
+    /// `sl.interposer.dll`: the game reaches DLSS through NVIDIA Streamline. Streamline loads the DLSS core
+    /// (`nvngx.dll`) only when the file carries NVIDIA's own code signature ("does not have the secondary NVIDIA
+    /// signature - Streamline will not load unsecured modules", in `sl.common.dll`). The DLSS → MetalFX core in Apple's
+    /// Game Porting Toolkit is signed by Apple Inc., so such a game never offers DLSS or DLSS Frame Generation on a Mac.
+    /// Found in Cyberpunk 2077 2.3 (Game Porting Toolkit 3.0): DLSS missing from its menu while D3DMetal reported an
+    /// NVIDIA GPU, and Streamline's loader skipping any core without that signature.
+    public static let streamline = DLSSUsage(rawValue: 1 << 3)
+
+    static let all: DLSSUsage = [.upscaling, .frameGeneration, .amdFidelityFX, .streamline]
+
+    /// Said wherever Alloy would otherwise tell people to turn DLSS on in a Streamline game.
+    public static let streamlineNote = "This game loads DLSS through NVIDIA Streamline, which only accepts DLSS files signed by NVIDIA. The Mac's DLSS → MetalFX file is Apple's, so the game won't offer DLSS or DLSS Frame Generation; use its FSR or XeSS settings instead."
 
     static func kind(of fileName: String) -> DLSSUsage? {
         switch fileName {
         case "nvngx_dlss.dll": return .upscaling
         case "nvngx_dlssg.dll": return .frameGeneration
+        case "sl.interposer.dll": return .streamline
         default:
             return fileName.hasSuffix(".dll") && ["amd_fidelityfx_", "ffx_fsr3", "ffx_frameinterpolation"].contains(where: fileName.hasPrefix)
                 ? .amdFidelityFX : nil
@@ -34,7 +47,7 @@ public struct DLSSUsage: OptionSet, Hashable, Codable, Sendable {
             if seen > maxEntries { break }
             guard let kind = kind(of: url.lastPathComponent.lowercased()) else { continue }
             found.insert(kind)
-            if found == [.upscaling, .frameGeneration, .amdFidelityFX] { break }
+            if found == all { break }
         }
         return found
     }
@@ -150,6 +163,8 @@ public enum FrameGeneration: Equatable, Sendable {
     case switchAvailable
     /// The game ships DLSS Frame Generation, but no installed runtime has D3DMetal 4.
     case needsD3DMetal4
+    /// The game ships DLSS Frame Generation through NVIDIA Streamline, which won't load the Mac's DLSS → MetalFX core.
+    case nvidiaSignedOnly
     /// The game ships AMD FidelityFX, which may include FSR Frame Generation, run by the game itself.
     case gameRuns
     /// The game provides no motion data for it.
@@ -157,6 +172,9 @@ public enum FrameGeneration: Equatable, Sendable {
 
     public static func status(traits: GameTraits, graphics: GraphicsConfiguration, capabilities: BackendCapabilities?,
                               d3dMetal4Installed: Bool) -> FrameGeneration {
+        if traits.dlss.contains(.frameGeneration) && traits.dlss.contains(.streamline) {
+            return traits.dlss.contains(.amdFidelityFX) ? .gameRuns : .nvidiaSignedOnly
+        }
         if traits.dlss.contains(.frameGeneration) {
             if capabilities?.metalFXFrameGeneration.contains(graphics.backend) == true && !graphics.forceDX11 && graphics.dlss {
                 return .available
@@ -174,6 +192,8 @@ public enum FrameGeneration: Equatable, Sendable {
             return "This game ships DLSS Frame Generation, which runs on its DirectX 12 path with D3DMetal 4. Switching makes a new environment; the current one stays on disk with its saves."
         case .needsD3DMetal4:
             return "This game ships DLSS Frame Generation. To use it, add D3DMetal 4 from Apple's Game Porting Toolkit in Setup."
+        case .nvidiaSignedOnly:
+            return DLSSUsage.streamlineNote
         case .gameRuns:
             return "This game includes AMD FidelityFX. If its settings offer FSR Frame Generation, you can turn it on there: the game makes the extra frames itself. Not yet tested in Alloy."
         case .unsupported:
