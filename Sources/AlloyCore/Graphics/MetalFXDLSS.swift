@@ -57,6 +57,13 @@ public enum MetalFXDLSS {
         }
     }
 
+    /// What D3DMetal's DXGI reports as the graphics card while its MetalFX switch is on. The switch alone changes only
+    /// the vendor: measured with GPTK 3.0 on an M4, DXGI then said vendor 0x10DE (NVIDIA) but device 0x66AF and
+    /// "AMD Compatibility Mode", while D3DMetal's NVAPI said "RTX 4090". Cyberpunk 2077 then offered AMD FSR but not
+    /// DLSS. These make DXGI agree with NVAPI (vendor 0x10DE, device 0x2684, "NVIDIA GeForce RTX 4090", checked the
+    /// same way). A game's own variables still win.
+    public static let d3dMetalAdapter = ["D3DM_DEVICE_ID": "0x2684", "D3DM_DEVICE_DESCRIPTION": "NVIDIA GeForce RTX 4090"]
+
     static func windowsLib(_ runtime: WineRuntime) -> URL { runtime.root.appendingPathComponent("lib/wine/x86_64-windows") }
     static func unixLib(_ runtime: WineRuntime) -> URL { runtime.root.appendingPathComponent("lib/wine/x86_64-unix") }
 

@@ -362,7 +362,10 @@ public struct WineBackend: CompatibilityBackend {
         // Loaded for the metrics shortcut, the HUD starts hidden; it starts shown when the game is set to show it.
         if (g.metalHUD || options.loadMetricsHUD) && caps.supportsMetalHUD { env.merge(MetricsHUD.environment(shown: g.metalHUD)) { $1 } }
         // The game then sees an NVIDIA GPU and offers DLSS; the NGX shim runs MetalFX (MetalFXDLSS sets it up).
-        if g.dlss && caps.metalFXUpscaling.contains(g.backend), let key = MetalFXDLSS.environmentKey(for: g.backend) { env[key] = "1" }
+        if g.dlss && caps.metalFXUpscaling.contains(g.backend), let key = MetalFXDLSS.environmentKey(for: g.backend) {
+            env[key] = "1"
+            if g.backend == .d3dMetal { env.merge(MetalFXDLSS.d3dMetalAdapter) { _, new in new } }
+        }
         // On for every Wine process under Rosetta (baseEnvironment); a game with it turned off doesn't see AVX.
         if !(g.advertiseAVX && caps.supportsAVXAdvertisement) { env[Self.advertiseAVXVariable] = nil }
         // XNA games (Terraria, Stardew Valley…) run on Wine Mono's FNA. Its default SDL_GPU driver uses Vulkan, which

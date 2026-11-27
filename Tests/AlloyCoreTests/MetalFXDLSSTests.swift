@@ -57,6 +57,25 @@ import Testing
         #expect(cmd.environment["DXMT_ENABLE_NVEXT"] == nil && cmd.environment["D3DM_ENABLE_METALFX"] == nil)
     }
 
+    @Test func d3dMetalReportsTheSameNVIDIACardAsItsNVAPI() throws {
+        let dir = TempDir()
+        let backend = WineBackend(applicationDirectories: [], installRoots: [], versionProbe: { _ in nil })
+        let d3dm = runtime(in: dir, d3dMetal: true)
+        let prefix = makeInitializedPrefix(in: dir)
+        var game = makeGame(in: dir)
+        game.graphics.backend = .d3dMetal
+        var env = try backend.launchCommand(for: game, prefix: prefix, runtime: d3dm, options: LaunchOptions()).environment
+        #expect(env["D3DM_ENABLE_METALFX"] == nil && env["D3DM_DEVICE_ID"] == nil)
+        game.graphics.dlss = true
+        env = try backend.launchCommand(for: game, prefix: prefix, runtime: d3dm, options: LaunchOptions()).environment
+        #expect(env["D3DM_ENABLE_METALFX"] == "1")
+        #expect(env["D3DM_DEVICE_ID"] == "0x2684" && env["D3DM_DEVICE_DESCRIPTION"] == "NVIDIA GeForce RTX 4090")
+        // A game's own value wins.
+        game.environment = ["D3DM_DEVICE_ID": "0x2704"]
+        env = try backend.launchCommand(for: game, prefix: prefix, runtime: d3dm, options: LaunchOptions()).environment
+        #expect(env["D3DM_DEVICE_ID"] == "0x2704")
+    }
+
     @Test func installsShimsKeepingTheOriginals() throws {
         let dir = TempDir()
         let d3dm = runtime(in: dir, d3dMetal: true)
