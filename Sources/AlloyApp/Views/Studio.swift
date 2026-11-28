@@ -319,6 +319,26 @@ enum CoverImages {
         return image
     }
 
+    private static var toneCache: [URL: NSColor] = [:]
+    /// The art's overall colour, made richer so a dark image still gives a clear tint (grey art stays grey).
+    static func tone(_ url: URL?) -> NSColor? {
+        guard let url else { return nil }
+        if let tone = toneCache[url] { return tone }
+        guard let source = CIImage(contentsOf: url),
+              let average = CIFilter(name: "CIAreaAverage", parameters: [kCIInputImageKey: source,
+                                                                         kCIInputExtentKey: CIVector(cgRect: source.extent)])?.outputImage
+        else { return nil }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        CIContext(options: [.workingColorSpace: NSNull()]).render(average, toBitmap: &pixel, rowBytes: 4,
+                                                                  bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                                                  format: .RGBA8, colorSpace: nil)
+        let color = NSColor(srgbRed: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255, blue: CGFloat(pixel[2]) / 255, alpha: 1)
+        let tone = NSColor(hue: color.hueComponent, saturation: min(1, color.saturationComponent * 1.4),
+                           brightness: color.brightnessComponent, alpha: 1)
+        toneCache[url] = tone
+        return tone
+    }
+
     private static var blurredCache: [URL: NSImage] = [:]
     /// The image softly blurred, made once with Core Image rather than blurred live on every redraw.
     static func blurred(_ url: URL?) -> NSImage? {

@@ -179,21 +179,48 @@ struct AmbientBackdrop: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
+        let plainPage = (model.selection ?? .library) != .library
         ZStack {
             Theme.canvas
-            // The current game's art behind every page; graphite until there's a game.
-            if let game = model.backdropGame,
-               let image = CoverImages.blurred(model.cover(for: game).hero ?? model.cover(for: game).portrait) {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
-                    .opacity(0.45)
-                    .transition(.opacity)
-                LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+            // The current game's art behind the Games pages; graphite until there's a game.
+            if let game = model.backdropGame {
+                let art = model.cover(for: game).hero ?? model.cover(for: game).portrait
+                if plainPage, let tone = CoverImages.tone(art) {
+                    // Setup, Advanced and the other pages take only the art's colour, following the Games page's banner.
+                    ToneBackdrop(tone: tone).id(game.id).transition(.opacity)
+                } else if let image = CoverImages.blurred(art) {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                        .opacity(0.45)
+                        .id(game.id)
+                        .transition(.opacity)
+                    LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                } else {
+                    GraphiteBackdrop().transition(.opacity)
+                }
             } else {
                 GraphiteBackdrop().transition(.opacity)
             }
         }
         .ignoresSafeArea()
         .animation(.smooth(duration: 0.8), value: model.backdropGame?.id)
+        .animation(.smooth(duration: 0.3), value: plainPage)
+    }
+}
+
+/// A wash of one colour taken from a game's art: brightest at the top, deepening to near black at the bottom.
+struct ToneBackdrop: View {
+    let tone: NSColor
+
+    var body: some View {
+        LinearGradient(stops: [.init(color: shade(0.36), location: 0), .init(color: shade(0.2), location: 0.45),
+                               .init(color: shade(0.075), location: 1)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+
+    private func shade(_ brightness: CGFloat) -> Color {
+        let rgb = tone.usingColorSpace(.sRGB) ?? tone
+        return Color(hue: rgb.hueComponent, saturation: min(1, rgb.saturationComponent * (0.6 + brightness)),
+                     brightness: brightness)
     }
 }
 
