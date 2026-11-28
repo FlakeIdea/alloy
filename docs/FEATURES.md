@@ -47,19 +47,25 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
 - Add a game from a folder; ranked `.exe` detection (PE header, architecture, Unreal Engine layout, redistributables ignored)
 - Edit name, executable, environment, runtime, arguments (quoted parsing, never passed to a shell), environment variables, artwork
 - Remove entry only (game files never touched); persistence with corrupt-file backup
-- After a game closes, "Did the game work well?" along the bottom of the Games page: Yes, No (with an optional note on
-  what went wrong) or Not Now. Asked once per game and engine/graphics setup; off in Settings. Answers send only the
+- After a game closes, "Did the game work well?" along the bottom of the window: Yes, No (with an optional note on
+  what went wrong) or Not Now, which keeps the question under Messages from Alloy. Asked once per game and engine/graphics setup; off in Settings. Answers send only the
   game's name, the answer and the note to `server/feedback` (Cloudflare Worker + D1), queued while offline
   (tested against the Worker run locally; **unverified** on Cloudflare)
 - Local artwork detection (cover/header/icon images in the game folder) or a user-chosen image
+- Banner, logo and box art looked up once on Steam's store by the game's name when none is on the Mac (only the name
+  is sent; off in Settings). Verified for Cyberpunk 2077 and Risk of Rain 2
+- Removing a game, or a game whose folder is gone, offers to move its environment to the Trash too (saves backed up
+  first); a folder on a disk that isn't plugged in doesn't count
 - Games installed in Steam or the Epic Games Launcher join the library and start through the store (manifest parsing tested;
   **unverified** with a signed-in store)
 
 ### Environments
 - Wine runtime discovery: Gcenx `Wine *.app` bundles in /Applications and ~/Applications, Homebrew, GPTK, custom folders
 - Detection of runtime architecture (Mach-O), Rosetta requirement, MoltenVK and D3DMetal presence
-- Create, initialise (`wineboot --init`, verified with Wine 11.20: 22 s), and Trash (recoverable) Alloy prefixes
-- CrossOver bottles listed **read-only**; every write path refuses them
+- Environments are set up (`wineboot --init`, verified with Wine 11.20: 22 s) when a game first starts in them; the
+  Environments page only lists environments and engines. Trash (recoverable)
+- A newer engine build offers to delete the older ones it replaces, moving their environments onto the new build
+- Switching a game's graphics path on its page moves it to an engine that has it, or adds D3DMetal from the user's GPTK first
 - DXVK-macOS DLL install into a prefix, with backup and restore (file logic tested; rendering **unverified**)
 - "Stop all programs" via `wineserver -k` (verified in the integration test)
 
@@ -83,7 +89,24 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
 ### Diagnostics
 - Signatures: missing DLL (with VC++/DirectX/.NET advice), Rosetta missing, broken runtime, bad path, Vulkan unavailable, DX12/feature-level failure, crash, anti-cheat, wineserver mismatch, prefix ownership, non-zero exit
 - Pre-flight checks (runtime, executable, prefix)
-- Redacted Markdown report export (home path, password/token-style values); nothing is uploaded
+- Redacted Markdown report export (home path, password/token-style values)
+- After a check, "Send these details to Alloy?" sends the redacted report to support only when clicked, with Email
+  Instead as a fallback (Worker route tested locally; **unverified** on Cloudflare)
+- A game that fails to open three times in a row suggests sending the report
+
+### Messages from Alloy
+- One question at a time along the bottom of the window. Not Now keeps it, and unanswered game questions, under the
+  Messages button next to Ready until answered; kept across restarts and dropped once what they ask about is gone
+
+### Smoothness
+- Steam's overlay is left out of games by default (`gameoverlayrenderer` disabled); a setting turns it back on
+- Steam already running in the environment is found by its process, so a game starts directly rather than through
+  `steam.exe` (**unverified** in a game session)
+- MoltenVK logs errors only unless the log detail is Verbose; the library banner stops cycling while a game runs
+
+### Usage count
+- Once a day, an anonymous "opened" count (version and whether it's the first time that day, week, month or ever; no ID)
+  for the admin page's user totals; off in Settings
 
 ### Performance
 - Frame-time statistics: average FPS, 1% lows, p99, median, standard deviation, over-budget ratio, hitch count
@@ -99,4 +122,3 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
 3. Extracting icons from `.exe` resources for artwork
 4. DirectX 9 redistributable (d3dx9) installer for older games, from Microsoft's package
 5. Evaluate KosmicKrisp (Mesa Vulkan-on-Metal) as a path to upstream DXVK
-6. Automatic update check for the app itself

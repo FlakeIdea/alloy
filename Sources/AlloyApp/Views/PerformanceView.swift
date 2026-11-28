@@ -14,7 +14,7 @@ struct PerformanceView: View {
                 let runs = model.benchmarks[game.id] ?? []
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        Panel("Recommendation — \(game.graphics.preset.displayName), \(game.graphics.targetFPS) FPS target") {
+                        Panel("Recommendation: \(game.graphics.preset.displayName), \(game.graphics.targetFPS) FPS target") {
                             if let rec = OptimizationAdvisor.recommend(runs: runs, preset: game.graphics.preset, targetFPS: game.graphics.targetFPS) {
                                 HStack {
                                     Icon(rec.meetsTarget ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")

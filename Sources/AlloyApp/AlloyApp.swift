@@ -91,13 +91,6 @@ enum Theme {
     static let hairline = Color.white.opacity(0.09)
 }
 
-/// Neutral graphite behind the content with a faint light from the top, so glass surfaces have something to refract.
-struct Backdrop: View {
-    var body: some View {
-        Theme.canvas.ignoresSafeArea()
-    }
-}
-
 struct RootView: View {
     @EnvironmentObject var model: AppModel
     /// Pages already opened stay alive, hidden, so switching back to them is instant instead of rebuilt.
@@ -467,7 +460,7 @@ struct LaunchConfirmationSheet: View {
                 row("Runtime", pending.runtime.displayName + (pending.runtime.requiresRosetta ? " (Rosetta 2)" : ""))
                 row("Environment", pending.prefix.name)
                 row("Graphics", "\(pending.game.graphics.backend.displayName) (requested)")
-                row("Arguments", pending.game.arguments.isEmpty ? "—" : ArgumentParser.join(pending.game.arguments))
+                row("Arguments", pending.game.arguments.isEmpty ? "None" : ArgumentParser.join(pending.game.arguments))
                 row("Privileges", "Standard user (never administrator)")
             }
             .font(.callout)

@@ -356,7 +356,7 @@ public enum GraphicsVerifier {
 
     public static func verify(backend: GraphicsBackendKind, log: String) -> DiagnosticFinding? {
         let markers = markers[backend] ?? []
-        // Only lines produced by the program count — not Alloy's own "Starting ..." line with the environment.
+        // Only lines produced by the program count, not Alloy's own "Starting ..." line with the environment.
         let programLog = log.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("[Alloy]") }.joined(separator: "\n")
         if let hit = markers.first(where: { programLog.contains($0) }) {
             return DiagnosticFinding(kind: .graphicsBackendConfirmed, severity: .info,
@@ -434,7 +434,7 @@ public struct DiagnosticReport: Sendable {
         out += "\n## Findings\n"
         if findings.isEmpty { out += "- None\n" }
         for f in findings {
-            out += "- **[\(f.severity.rawValue)] \(f.title)** — \(f.detail)"
+            out += "- **[\(f.severity.rawValue)] \(f.title)**: \(f.detail)"
             if !f.suggestion.isEmpty { out += " Suggestion: \(f.suggestion)" }
             out += "\n"
         }

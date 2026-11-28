@@ -1,6 +1,6 @@
 import Foundation
 
-/// A fully resolved process invocation. Executed with `Process` directly — never through a shell.
+/// A fully resolved process invocation. Executed with `Process` directly, never through a shell.
 public struct LaunchCommand: Equatable, Sendable {
     public var executable: URL
     public var arguments: [String]

@@ -63,7 +63,7 @@ public final class LaunchSession: @unchecked Sendable {
     public var state: LaunchState { lock.withLock { _state } }
     public var fullLog: String { lines.map(\.text).joined(separator: "\n") }
 
-    /// Starts the process directly via `Process` — no shell, so arguments cannot be reinterpreted.
+    /// Starts the process directly via `Process`, with no shell, so arguments cannot be reinterpreted.
     public func start() throws {
         process.executableURL = command.executable
         process.arguments = command.arguments

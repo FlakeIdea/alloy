@@ -11,7 +11,7 @@ public struct FrameTimeStatistics: Codable, Hashable, Sendable {
     public var standardDeviationMs: Double
     /// Share of frames slower than the target's frame budget (0–1).
     public var overBudgetRatio: Double
-    /// Frames longer than twice the median — visible hitches.
+    /// Frames longer than twice the median: visible hitches.
     public var stutterCount: Int
 
     public init?(frameTimesMs raw: [Double], budgetMs: Double) {

@@ -208,28 +208,3 @@ struct UpdateView: View {
         }
     }
 }
-
-/// Shown above the status card in the sidebar once a check finds a newer version.
-struct UpdateNotice: View {
-    @ObservedObject private var updater = Updater.shared
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        if let release = updater.available {
-            Button { openWindow(id: "updates") } label: {
-                HStack(spacing: 8) {
-                    Icon("arrow.down.circle.fill").foregroundStyle(Theme.accent)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Alloy \(release.version) is available").font(.caption.bold())
-                        Text("Click to update").font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(10)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.flat)
-            .glassCard(cornerRadius: 14, interactive: true)
-        }
-    }
-}

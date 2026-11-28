@@ -392,7 +392,7 @@ func popUpMenu(_ choices: [MenuChoice]) {
     withExtendedLifetime(target) { _ = menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) }
 }
 
-// MARK: - Top bar
+// MARK: - Window
 
 /// Centres the window's close, minimise and zoom buttons in Alloy's taller top bar. AppKit puts them back on every
 /// layout pass, so this repeats after resizing, focus changes and leaving full screen. (A window toolbar would centre
@@ -450,97 +450,6 @@ final class TrafficLights: NSObject {
             let origin = NSPoint(x: 20 + CGFloat(index) * (size.width + 8),
                                  y: titlebar.isFlipped ? (height - size.height) / 2 : (height - size.height) / 2)
             if button.frame.origin != origin { button.setFrameOrigin(origin) }
-        }
-    }
-}
-
-struct TopBar: View {
-    @EnvironmentObject var model: AppModel
-    @Namespace private var tabs
-
-    private let items: [SidebarItem] = [.library, .setup, .advanced]
-
-    var body: some View {
-        HStack(spacing: 0) {
-            // Leaves room for the window buttons.
-            Color.clear.frame(width: WindowChrome.leadingInset, height: 1)
-
-            Spacer(minLength: 24)
-
-            HStack(spacing: 30) {
-                ForEach(Array(items.enumerated()), id: \.element) { index, item in
-                    tab(item, index: index)
-                }
-            }
-
-            Spacer(minLength: 24)
-
-            HStack(spacing: 10) {
-                UpdatePill()
-                EnginePill()
-                AddGameMenu()
-            }
-            .padding(.trailing, 18)
-        }
-        .frame(height: WindowChrome.barHeight)
-        .background(Theme.canvas)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
-    }
-
-    private func tab(_ item: SidebarItem, index: Int) -> some View {
-        let selected = (model.selection ?? .library) == item
-        return Button { model.selection = item } label: {
-            HStack(spacing: 6) {
-                Text(item.title).font(.system(size: 13, weight: selected ? .semibold : .medium))
-                if item == .setup, model.setupStepsLeft > 0 {
-                    Text("\(model.setupStepsLeft)").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.onFill)
-                        .frame(minWidth: 16, minHeight: 16).background(Circle().fill(Theme.warning))
-                }
-            }
-            .foregroundStyle(selected ? .primary : .secondary)
-            .frame(height: WindowChrome.barHeight)
-            .overlay(alignment: .bottom) {
-                if selected {
-                    Capsule().fill(Theme.accent).frame(height: 2).matchedGeometryEffect(id: "underline", in: tabs)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.flat)
-        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
-        .animation(.smooth(duration: 0.25), value: selected)
-    }
-}
-
-/// Whether games can be played yet, with a link to Setup when not.
-private struct EnginePill: View {
-    @EnvironmentObject var model: AppModel
-    var body: some View {
-        let ready = model.setupStepsLeft == 0
-        Button { if ready { model.selection = .setup } else { model.offerSetupInPlace() } } label: {
-            HStack(spacing: 7) {
-                Circle().fill(ready ? Theme.success : Theme.warning).frame(width: 7, height: 7)
-                Text(ready ? "Ready" : !model.rosettaInstalled ? "Rosetta needed" : "Engine needed")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .padding(.horizontal, 12).frame(height: 28)
-            .overlay(Capsule().strokeBorder(Theme.hairline))
-        }
-        .buttonStyle(.flat)
-        .help(ready ? "The game engine is installed" : "Click to install what games need")
-    }
-}
-
-private struct UpdatePill: View {
-    @ObservedObject private var updater = Updater.shared
-    @Environment(\.openWindow) private var openWindow
-    var body: some View {
-        if let release = updater.available {
-            Button { openWindow(id: "updates") } label: {
-                Text("Update to \(release.version)").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.onFill)
-                    .padding(.horizontal, 12).frame(height: 28).background(Capsule().fill(Theme.accent))
-            }
-            .buttonStyle(.flat)
         }
     }
 }
@@ -682,97 +591,5 @@ struct StoreTile: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(hovering ? 0.07 : 0.035)))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline))
         .onHover { hovering = $0 }
-    }
-}
-
-// MARK: - Spotlight and game hero
-
-/// A wide banner: the game's Steam hero art, or its cover enlarged and blurred, darkened towards the text.
-struct HeroBackdrop: View {
-    let images: CoverArt.Images
-    let name: String
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                if let image = CoverImages.image(images.hero) {
-                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
-                } else if let image = CoverImages.blurred(images.portrait) {
-                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fill).opacity(0.75)
-                } else {
-                    LinearGradient(colors: [TypesetCover.tone(for: name), Theme.canvas], startPoint: .topTrailing, endPoint: .bottomLeading)
-                }
-                LinearGradient(colors: [Theme.canvas.opacity(0.95), Theme.canvas.opacity(0.55), .clear],
-                               startPoint: .leading, endPoint: .trailing)
-                LinearGradient(colors: [.clear, Theme.canvas], startPoint: .center, endPoint: .bottom)
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .clipped()
-        }
-    }
-}
-
-/// Alloy's name and icon, at the top of the library under the bar. Opens the Flake page.
-struct Wordmark: View {
-    @EnvironmentObject var model: AppModel
-    var body: some View {
-        Button { model.selection = .flake } label: {
-            HStack(spacing: 9) {
-                Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 24, height: 24)
-                Text("ALLOY").font(.system(size: 13, weight: .heavy)).tracking(3.5)
-                Text("by Flake").font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundStyle(.secondary)
-            }
-        }
-        .buttonStyle(.flat)
-        .help("About Flake")
-    }
-}
-
-/// The game to pick up again, large, at the top of the library.
-struct Spotlight: View {
-    @EnvironmentObject var model: AppModel
-    let game: Game
-
-    var body: some View {
-        let images = model.cover(for: game)
-        let running = model.state(of: game.id).isRunning
-        ZStack(alignment: .bottomLeading) {
-            HeroBackdrop(images: images, name: game.name)
-            HStack(alignment: .bottom, spacing: 28) {
-                CoverArtView(images: images, name: game.name)
-                    .frame(width: 132, height: 198)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.12)))
-                    .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
-                VStack(alignment: .leading, spacing: 10) {
-                    Kicker(text: game.isApp ? (running ? "Open now" : "Windows app") : running ? "Playing now" : game.lastPlayed == nil ? "Ready to play" : "Continue playing")
-                    Text(game.name).font(.system(size: 40, weight: .heavy)).tracking(-1).lineLimit(2)
-                    Text(detail).font(.system(size: 13)).foregroundStyle(.secondary)
-                    HStack(spacing: 10) {
-                        if running {
-                            Button { model.stop(game) } label: { Label { Text("Stop") } icon: { GlyphView(glyph: .stop, size: 11) } }
-                                .buttonStyle(PrimaryCapsule(tint: Theme.danger))
-                        } else {
-                            Button { model.requestLaunch(game) } label: { Label { Text(game.isApp ? "Open" : "Play") } icon: { GlyphView(glyph: .play, size: 11) } }
-                                .buttonStyle(PrimaryCapsule())
-                                .disabled(model.preparing.contains(game.id))
-                        }
-                        Button(game.isApp ? "App Page" : "Game Page") { model.selectedGameID = game.id }.buttonStyle(GhostCapsule())
-                    }
-                    .padding(.top, 4)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 36).padding(.bottom, 30)
-        }
-        .frame(height: 320)
-        .overlay(alignment: .topLeading) { Wordmark().padding(.leading, 36).padding(.top, 22) }
-    }
-
-    var detail: String {
-        let mode = game.graphics.backend.isCompatibilityMode ? "Compatibility mode"
-            : PlayMode.current(of: game.graphics).map { "\($0.displayName) graphics" } ?? "Custom graphics"
-        guard let played = game.lastPlayed else { return mode }
-        return "\(mode) · Last played \(played.formatted(.relative(presentation: .named)))"
     }
 }

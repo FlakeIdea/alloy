@@ -305,50 +305,6 @@ struct ArtworkView: View {
     }
 }
 
-struct GameCard: View {
-    @EnvironmentObject var model: AppModel
-    let game: Game
-    @State private var hovering = false
-
-    var body: some View {
-        let store = GameStore.store(for: game)
-        let isStoreApp = store != nil && !StoreLibraryScanner.startsAGame(game)
-        ArtworkView(url: game.artwork, name: game.name, symbol: isStoreApp ? "bag.fill" : nil)
-            .frame(height: 230)
-            .overlay(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(game.name).font(.headline).lineLimit(1)
-                    Text(subtitle(store: store, isStoreApp: isStoreApp))
-                        .lineLimit(1).font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .glassCard(cornerRadius: 16)
-                .padding(8)
-            }
-            .overlay(alignment: .topTrailing) {
-                if model.state(of: game.id).isRunning {
-                    Label { Text("Running") } icon: { Icon("play.fill") }.font(.caption.bold())
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .glassCard(cornerRadius: 12).padding(10)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 24))
-            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(hovering ? 0.35 : 0.08), lineWidth: 1))
-            .shadow(color: .black.opacity(hovering ? 0.45 : 0.25), radius: hovering ? 18 : 10, y: hovering ? 10 : 6)
-            .scaleEffect(hovering ? 1.02 : 1)
-            .animation(.smooth(duration: 0.2), value: hovering)
-            .onHover { hovering = $0 }
-    }
-
-    func subtitle(store: GameStore?, isStoreApp: Bool) -> String {
-        if isStoreApp { return "Game store" }
-        let mode = game.graphics.backend.isCompatibilityMode ? "Compatibility mode"
-            : PlayMode.current(of: game.graphics)?.displayName ?? "Custom graphics"
-        return store.map { "\($0.environmentName) · \(mode)" } ?? mode
-    }
-}
-
 // MARK: - Add game
 
 struct AddGameSheet: View {

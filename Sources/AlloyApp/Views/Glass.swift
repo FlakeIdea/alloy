@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import AlloyCore
 
-// Alloy 1.1's look: game art across the whole window, with Liquid Glass controls floating over it: a capsule of
+// Game art across the whole window, with Liquid Glass controls floating over it: a capsule of
 // tabs at the top, glass buttons on the banner and a glass bar for the game that's playing. On macOS before 26 the
 // same shapes are drawn with the system's translucent material.
 

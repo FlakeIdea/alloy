@@ -780,9 +780,9 @@ struct GameEditor: View {
                         })) {
                             ForEach(options, id: \.kind) { entry in
                                 switch entry.option {
-                                case .here: Text("\(entry.kind.displayName) — \(entry.kind.directXVersions)").tag(entry.kind)
-                                case .otherEngine(let runtime): Text("\(entry.kind.displayName) — \(entry.kind.directXVersions) (on \(runtime.displayName))").tag(entry.kind)
-                                case .addD3DMetal: Text("\(entry.kind.displayName) — \(entry.kind.directXVersions) (add from Apple's Game Porting Toolkit)").tag(entry.kind)
+                                case .here: Text("\(entry.kind.displayName), \(entry.kind.directXVersions)").tag(entry.kind)
+                                case .otherEngine(let runtime): Text("\(entry.kind.displayName), \(entry.kind.directXVersions) (on \(runtime.displayName))").tag(entry.kind)
+                                case .addD3DMetal: Text("\(entry.kind.displayName), \(entry.kind.directXVersions) (add from Apple's Game Porting Toolkit)").tag(entry.kind)
                                 }
                             }
                         }

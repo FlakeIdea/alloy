@@ -36,7 +36,7 @@ public enum GraphicsBackendKind: String, Codable, CaseIterable, Identifiable, Se
         switch self {
         case .wined3dOpenGL, .wined3dVulkan, .vkd3d: return "LGPL-2.1+ (Wine)"
         case .dxvk: return "zlib (DXVK) + Apache-2.0 (MoltenVK)"
-        case .d3dMetal: return "Proprietary Apple licence — user-supplied, never bundled"
+        case .d3dMetal: return "Proprietary Apple licence, supplied by the user and never bundled"
         case .dxmt: return "zlib (DXMT, 3Shain/dxmt)"
         }
     }
