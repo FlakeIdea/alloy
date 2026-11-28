@@ -81,8 +81,8 @@ struct MessagesPopover: View {
             }
         }
         .frame(width: 440)
-        // A solid background: the popover's own glass let the game art behind it show through the text.
-        .presentationBackground(Color(white: 0.1))
+        // Frosted rather than clear glass, so the art behind tints the panel without showing through the text.
+        .presentationBackground { ZStack { Rectangle().fill(.thinMaterial); Color.black.opacity(0.25) } }
         .environment(\.colorScheme, .dark)
     }
 }
@@ -100,7 +100,7 @@ private struct MessageCard<Content: View>: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(white: 0.15)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.1)))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.1)))
         .transition(.opacity.combined(with: .scale(scale: 0.97)))
     }

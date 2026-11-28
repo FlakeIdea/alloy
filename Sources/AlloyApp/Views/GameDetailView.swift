@@ -15,7 +15,7 @@ struct GameDetailView: View {
         ScrollView {
             GameHero(game: game, state: state) { controls(state) }
             VStack(alignment: .leading, spacing: 18) {
-                if !game.isApp, let traits, let upgrade = model.recommendedUpgrade(for: game, traits: traits) {
+                if !game.isApp, !isStorePage, let traits, let upgrade = model.recommendedUpgrade(for: game, traits: traits) {
                     UpgradeBanner(game: game, choice: upgrade)
                 }
                 if model.setupStepsLeft > 0 || model.runningSetup { WelcomeCard(onGamePage: true) }
@@ -28,6 +28,9 @@ struct GameDetailView: View {
                     ProgressView(value: progress.fraction) { Text(progress.status).font(.callout) }
                         .padding(16).glassCard()
                 }
+                if isStorePage {
+                    storeSections
+                } else {
                 if let conditions = model.macConditions {
                     HStack(alignment: .top, spacing: 12) {
                         Icon(.alert).font(.title3).foregroundStyle(Theme.warning).frame(width: 26)
@@ -82,6 +85,7 @@ struct GameDetailView: View {
                     }
                     .padding(.top, 10)
                 }
+                }
             }
             .padding(.horizontal, 36).padding(.top, 10).padding(.bottom, 110)
             .centeredColumn(1100)
@@ -105,6 +109,22 @@ struct GameDetailView: View {
 
     var settingUp: Bool { game.prefixID.map { model.settingUp.contains($0) } ?? false }
 
+    /// A store or launcher rather than a game: its page is about signing in and the games installed with it, so the
+    /// graphics, controller and scrolling settings (which belong to each game) aren't shown.
+    var isStorePage: Bool { game.isCustomStore || (GameStore.store(for: game) != nil && !StoreLibraryScanner.startsAGame(game)) }
+
+    @ViewBuilder var storeSections: some View {
+        StoreBanner(game: game)
+        StoreGamesCard(store: game)
+        ProblemsCard(game: game)
+        Disclosure(title: "Advanced", isExpanded: $showAdvanced) {
+            Panel("Output") {
+                LogConsole(lines: model.logs[game.id] ?? []).frame(height: 260)
+            }
+            .padding(.top, 10)
+        }
+    }
+
     @ViewBuilder func controls(_ state: LaunchState) -> some View {
         HStack(spacing: 10) {
             if state.isRunning {
@@ -117,7 +137,7 @@ struct GameDetailView: View {
                     .buttonStyle(PrimaryCapsule()).disabled(true)
             } else {
                 Button { model.requestLaunch(game) } label: {
-                    Label { Text(settingUp ? "Setting Up…" : game.isApp ? "Open" : "Play") } icon: { GlyphView(glyph: .play, size: 11) }.padding(.horizontal, 10)
+                    Label { Text(settingUp ? "Setting Up…" : game.isApp || isStorePage ? "Open" : "Play") } icon: { GlyphView(glyph: .play, size: 11) }.padding(.horizontal, 10)
                 }
                 .buttonStyle(GlassCapsule(prominent: true))
                 .disabled(settingUp)
@@ -125,7 +145,7 @@ struct GameDetailView: View {
             }
             Button {
                 popUpMenu([
-                    MenuChoice(title: "Show Game Files in Finder") { NSWorkspace.shared.activateFileViewerSelecting([game.executableURL]) },
+                    MenuChoice(title: isStorePage ? "Show in Finder" : "Show Game Files in Finder") { NSWorkspace.shared.activateFileViewerSelecting([game.executableURL]) },
                     MenuChoice(title: "Diagnostics") { model.selectedGameID = game.id; model.showAdvanced(.diagnostics) },
                     MenuChoice(title: "Add DLL…") { model.chooseDLLs(for: game) },
                     MenuChoice(title: "Environment", enabled: model.prefix(game.prefixID) != nil,
@@ -137,7 +157,7 @@ struct GameDetailView: View {
                         model.save(changed)
                     },
                     MenuChoice(title: "Remove from Alloy…", destructive: true, separatorBefore: true) { confirmRemove = true },
-                ])
+                ].filter { !isStorePage || !["Add DLL…", "Move to Games", "Move to Apps"].contains($0.title) })
             } label: { GlyphView(glyph: .more, size: 15) }
                 .buttonStyle(GlassCircle())
                 .help("More")
@@ -209,9 +229,11 @@ struct StoreBanner: View {
             let status = model.storeConnectivity[store]
             let blocked = status.flatMap { StoreConnectivity.explanation($0, store: store) }
             HStack(alignment: .top, spacing: 12) {
-                Icon(blocked == nil ? "bag.fill" : "wifi.exclamationmark")
-                    .font(.title3).foregroundStyle(blocked == nil ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.warning))
-                    .frame(width: 26)
+                if blocked == nil {
+                    StoreLogo(store: store, installed: true, size: 34)
+                } else {
+                    Icon("wifi.exclamationmark").font(.title3).foregroundStyle(Theme.warning).frame(width: 34)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(blocked == nil ? title(store) : (status == .offline ? "No internet connection" : "This network blocks \(store.displayName)"))
                         .font(.headline)
@@ -1035,5 +1057,62 @@ struct ExtraDLLsPanel: View {
                     .disabled(model.prefix(game.prefixID)?.isReadOnly ?? true)
             }
         }
+    }
+}
+
+/// On a store's page: the games installed with it, each a click from its own page.
+struct StoreGamesCard: View {
+    @EnvironmentObject var model: AppModel
+    let store: Game
+
+    var games: [Game] {
+        model.games.filter { other in
+            guard other.id != store.id, !other.isApp, !other.isCustomStore else { return false }
+            if store.isCustomStore { return other.prefixID == store.prefixID }
+            return GameStore.store(for: other) == GameStore.store(for: store) && StoreLibraryScanner.startsAGame(other)
+        }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    var body: some View {
+        Panel("Games") {
+            if games.isEmpty {
+                Text("Games you install in \(store.name) appear here and in your library.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(games.enumerated()), id: \.element.id) { index, game in
+                        if index > 0 { Divider() }
+                        StoreGameRow(game: game)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct StoreGameRow: View {
+    @EnvironmentObject var model: AppModel
+    let game: Game
+
+    var body: some View {
+        let running = model.state(of: game.id).isRunning
+        HStack(spacing: 14) {
+            CoverArtView(images: model.cover(for: game), name: game.name)
+                .frame(width: 36, height: 54)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(game.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                Text(running ? "Playing" : game.lastPlayed.map { "Played " + $0.formatted(.relative(presentation: .named)) } ?? "Not played yet")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !running {
+                Button("Play") { model.requestLaunch(game) }.buttonStyle(GhostCapsule())
+            }
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .onTapGesture { withAnimation(.smooth) { model.selectedGameID = game.id } }
     }
 }

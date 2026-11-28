@@ -100,6 +100,8 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
 - Add Another Store installs any store or launcher from its installer file or an https download link, into its own
   environment, after a warning about trusting the source (download checked to be a Windows installer; flow
   **unverified** with a real third-party store)
+- A store's page shows its sign-in status and the games installed with it (a custom store: games in its
+  environment), without the per-game graphics, scrolling and controller settings
 
 ### Messages from Alloy
 - One question at a time along the bottom of the window. Not Now keeps it, and unanswered game questions, under the

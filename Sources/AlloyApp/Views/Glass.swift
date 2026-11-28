@@ -13,9 +13,9 @@ extension View {
         modifier(LiquidGlass(shape: shape, tint: tint, interactive: interactive))
     }
 
-    /// Content cards' glass: a flat translucent tint over the art with a fine light edge, as macOS draws glass in a
-    /// window that isn't in front. Steady to read, and cheap to redraw while a page scrolls.
-    func solidGlass<S: Shape>(_ shape: S, tint: Color = .black.opacity(0.46)) -> some View {
+    /// Content cards' glass: a flat, lightly frosted layer over the art with a fine light edge, as macOS draws glass in
+    /// a window that isn't in front. It takes on the art's colour, and it's cheap to redraw while a page scrolls.
+    func solidGlass<S: Shape>(_ shape: S, tint: Color = .white.opacity(0.1)) -> some View {
         modifier(SolidGlass(shape: shape, tint: tint))
     }
 }
@@ -61,7 +61,7 @@ private struct SolidGlass<S: Shape>: ViewModifier {
         } else {
             content
                 .background(shape.fill(tint))
-                .overlay(shape.stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .overlay(shape.stroke(Color.white.opacity(0.1), lineWidth: 1))
         }
     }
 }
@@ -185,7 +185,7 @@ struct AmbientBackdrop: View {
             if let game = model.backdropGame,
                let image = CoverImages.blurred(model.cover(for: game).hero ?? model.cover(for: game).portrait) {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
-                    .opacity(0.45).saturation(1.1)
+                    .opacity(0.45)
                     .transition(.opacity)
                 LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
             } else {
@@ -369,7 +369,7 @@ struct HeroCarousel: View {
         }
         .frame(height: min(max(windowHeight * 0.62, 400), 720))
         .clipped()
-        .onHover { hovering = $0 }
+        .steadyHover($hovering)
         .onReceive(timer) { _ in
             // Still while a game runs or Alloy is in the background, so it takes nothing from the game.
             guard !hovering, games.count > 1, NSApplication.shared.isActive, !model.states.values.contains(where: \.isRunning) else { return }
@@ -521,10 +521,10 @@ struct LandscapeCard: View {
                     .padding(.horizontal, 9).frame(height: 22).liquidGlass(Capsule()).padding(10)
             }
         }
-        .shadow(color: .black.opacity(hovering ? 0.45 : 0.25), radius: hovering ? 18 : 10, y: hovering ? 10 : 5)
+        .shadow(color: .black.opacity(0.3), radius: 10, y: 5)
         .scaleEffect(hovering ? 1.02 : 1)
         .contentShape(shape)
-        .onHover { hovering = $0 }
+        .steadyHover($hovering)
         .animation(.smooth(duration: 0.2), value: hovering)
     }
 }

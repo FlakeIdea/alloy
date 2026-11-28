@@ -549,7 +549,7 @@ struct CoverCard: View {
                             .background(Capsule().fill(.black.opacity(0.7))).padding(8)
                     }
                 }
-                .shadow(color: .black.opacity(hovering ? 0.5 : 0.3), radius: hovering ? 16 : 8, y: hovering ? 10 : 4)
+                .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
                 .offset(y: hovering ? -3 : 0)
             VStack(alignment: .leading, spacing: 3) {
                 Text(game.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
@@ -558,7 +558,7 @@ struct CoverCard: View {
             }
         }
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .steadyHover($hovering)
         .animation(.smooth(duration: 0.18), value: hovering)
     }
 
@@ -590,6 +590,6 @@ struct StoreTile: View {
         .frame(width: 220)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(hovering ? 0.07 : 0.035)))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline))
-        .onHover { hovering = $0 }
+        .steadyHover($hovering)
     }
 }

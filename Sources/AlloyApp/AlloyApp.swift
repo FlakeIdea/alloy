@@ -339,15 +339,18 @@ enum SnapshotMode {
         model.sheet = nil
         guard let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),
               let screen = window.screen ?? NSScreen.main else { return }
+        // Real full screen, where the lag was reported (ALLOY_SCROLL_WINDOWED=1 uses a screen-sized window instead).
         let original = window.frame
-        defer { window.setFrame(original, display: false) }
-        window.setFrame(screen.frame, display: true)
-        try? await Task.sleep(for: .seconds(1.5))
+        let windowed = ProcessInfo.processInfo.environment["ALLOY_SCROLL_WINDOWED"] != nil
+        if windowed { window.setFrame(screen.frame, display: true) } else { window.toggleFullScreen(nil) }
+        try? await Task.sleep(for: .seconds(2.5))
         var pages: [(String, () -> Void)] = [("library", { model.selection = .library; model.selectedGameID = nil }),
                                              ("setup", { model.selection = .setup })]
         if let game = model.games.first(where: { $0.name == ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_GAME"] }) ?? model.games.first {
             pages.insert(("game", { model.selection = .library; model.selectedGameID = game.id }), at: 1)
         }
+        // The library again at the end, so the first reading isn't skewed by the switch into full screen.
+        pages.append(("library-again", { model.selection = .library; model.selectedGameID = nil }))
         for (name, show) in pages {
             show()
             try? await Task.sleep(for: .seconds(1.5))
@@ -357,24 +360,72 @@ enum SnapshotMode {
             guard let content = window.contentView,
                   let scroll = scrollViews(content).filter({ !$0.isHidden && $0.window != nil && $0.documentView != nil && $0.frame.height > 300 && $0.alphaValue > 0 })
                     .max(by: { $0.documentView!.frame.height < $1.documentView!.frame.height }) else { continue }
-            var times: [Double] = []
-            for step in 0..<160 {
-                let y = Double(step < 80 ? step : 160 - step) * 18
-                let start = CFAbsoluteTimeGetCurrent()
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
-                scroll.reflectScrolledClipView(scroll.contentView)
-                window.displayIfNeeded()
-                CATransaction.flush()
-                times.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
-                await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            // Paced like a trackpad scroll (a step every 8 ms for about five seconds), so the GPU load can be read
+            // from outside while it runs; the start and end times are printed for that.
+            // ALLOY_SCROLL_EVENTS=1 sends scroll-wheel events with the pointer over the page instead, as a person
+            // scrolling would (hover effects included), and counts display frames the app missed.
+            let idleFrom = Date().timeIntervalSince1970
+            try? await Task.sleep(for: .seconds(3))
+            FileHandle.standardError.write(Data(String(format: "scroll %@-idle from=%.2f to=%.2f\n", name, idleFrom, Date().timeIntervalSince1970).utf8))
+            let events = ProcessInfo.processInfo.environment["ALLOY_SCROLL_EVENTS"] == "1"
+            // ALLOY_SCROLL_HOVER=1 leaves hover effects on during the scroll, to compare.
+            let hoverGate = ProcessInfo.processInfo.environment["ALLOY_SCROLL_HOVER"] == nil
+            let frames = FrameCounter(view: content)
+            if events {
+                let point = CGPoint(x: window.frame.midX, y: (screen.frame.maxY - window.frame.midY) + 120)
+                CGWarpMouseCursorPosition(point)
             }
+            var times: [Double] = []
+            let began = Date().timeIntervalSince1970
+            for step in 0..<600 {
+                let phase = step % 200
+                let y = Double(phase < 100 ? phase : 200 - phase) * 9
+                let start = CFAbsoluteTimeGetCurrent()
+                if events {
+                    if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: phase < 100 ? -9 : 9, wheel2: 0, wheel3: 0) {
+                        cg.location = NSEvent.mouseLocation.flipped(in: screen)
+                        if let event = NSEvent(cgEvent: cg) { HoverGate.scrolled(); scroll.scrollWheel(with: event) }
+                    }
+                } else {
+                    if hoverGate { HoverGate.scrolled() }
+                    scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                    window.displayIfNeeded()
+                    CATransaction.flush()
+                }
+                times.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+            frames.stop()
             let sorted = times.sorted()
-            let line = String(format: "scroll %@ median=%.1fms p95=%.1fms max=%.1fms over16=%d\n", name,
-                              sorted[sorted.count / 2], sorted[Int(Double(sorted.count) * 0.95)], sorted.last!, times.filter { $0 > 16.7 }.count)
+            let line = String(format: "scroll %@ from=%.2f to=%.2f median=%.1fms p95=%.1fms max=%.1fms over16=%d missed=%d/%d\n", name, began, Date().timeIntervalSince1970,
+                              sorted[sorted.count / 2], sorted[Int(Double(sorted.count) * 0.95)], sorted.last!, times.filter { $0 > 16.7 }.count,
+                              frames.missed, frames.count)
             FileHandle.standardError.write(Data(line.utf8))
         }
-        window.setFrame(original, display: false)
+        if windowed { window.setFrame(original, display: false) } else {
+            window.toggleFullScreen(nil)
+            try? await Task.sleep(for: .seconds(2))
+        }
         NSApplication.shared.terminate(nil)
+    }
+
+    /// Counts display refreshes, and the ones that came late because the main thread was busy.
+    @MainActor final class FrameCounter: NSObject {
+        private var link: CADisplayLink?
+        private var last: CFTimeInterval = 0
+        private(set) var count = 0, missed = 0
+        init(view: NSView) {
+            super.init()
+            link = view.displayLink(target: self, selector: #selector(tick(_:)))
+            link?.add(to: .main, forMode: .common)
+        }
+        @objc private func tick(_ link: CADisplayLink) {
+            let interval = link.targetTimestamp - link.timestamp
+            if last > 0, link.timestamp - last > interval * 1.5 { missed += 1 }
+            last = link.timestamp; count += 1
+        }
+        func stop() { link?.invalidate() }
     }
 
     static func timeTabs(model: AppModel) async {
@@ -579,3 +630,10 @@ struct CenteredOnOpen: NSViewRepresentable {
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ view: Probe, context: Context) {}
 }
+
+#if DEBUG
+private extension NSPoint {
+    /// A point in AppKit's screen coordinates (origin bottom left) in Core Graphics' (origin top left).
+    func flipped(in screen: NSScreen) -> CGPoint { CGPoint(x: x, y: (NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY) - y) }
+}
+#endif

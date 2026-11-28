@@ -23,7 +23,6 @@ private struct ContentCard: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if glassCards {
-            // Darker than the controls, so text in it stays readable over bright art.
             content.solidGlass(shape)
         } else {
             // A raised graphite card: lit slightly from above, with a fine bright top edge and a soft shadow under it.

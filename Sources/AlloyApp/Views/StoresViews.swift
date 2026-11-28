@@ -70,11 +70,11 @@ struct StoreShelfTile<Logo: View>: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity)
-        .background(shape.fill(Color.black.opacity(hovering ? 0.36 : 0.46)))
-        .overlay(shape.strokeBorder(Color.white.opacity(dashed ? 0.22 : 0.09),
+        .background(shape.fill(Color.white.opacity(hovering ? 0.15 : 0.1)))
+        .overlay(shape.strokeBorder(Color.white.opacity(dashed ? 0.22 : 0.1),
                                     style: StrokeStyle(lineWidth: 1, dash: dashed ? [5, 4] : [])))
         .contentShape(shape)
-        .onHover { hovering = $0 }
+        .steadyHover($hovering)
         .animation(.smooth(duration: 0.15), value: hovering)
     }
 }
