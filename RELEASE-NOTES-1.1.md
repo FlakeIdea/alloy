@@ -1,0 +1,34 @@
+# Alloy 1.1
+
+A new look, and far fewer trips to the Advanced page.
+
+## New look
+- Rebuilt around your games: their banner art fills the window and fades into the page, with Liquid Glass controls on top (macOS 26 and later; earlier macOS uses the system's translucent material).
+- If a game has no artwork on your Mac, Alloy looks up its banner, logo and box art on Steam's store once. Only the game's name is sent, and you can turn this off in Settings.
+- Pages are centred and scale with the window. Every setting now says what it does.
+
+## Messages from Alloy
+- A new Messages button next to Ready. Anything you put off with Not Now waits there until you deal with it, including "Did the game work well?" questions you didn't answer.
+- Only one question shows at the bottom of the window at a time, and they no longer cover the page.
+
+## Less setup
+- An environment is set up automatically the first time a game starts in it.
+- You can change a game's graphics path right on its page. If the path needs a different engine, or D3DMetal from Apple's Game Porting Toolkit, Alloy moves the game or adds it for you.
+- The Environments page now just lists your environments and game engines.
+- When a newer game engine is installed, Alloy offers to delete the older builds and moves their environments onto the new one.
+- If you remove a game, or its folder disappears, Alloy offers to delete its environment as well. Saves are backed up first.
+
+## Smoother play
+- Steam's overlay is now off in games by default, because under Wine it caused lag spikes in the first few minutes of play. You can turn it back on in Settings.
+- If Steam is already open, Alloy finds it reliably, so games start directly instead of going through Steam.
+- Graphics logging is quieter while you play.
+- The library banner stops cycling while a game is running.
+- Includes the frame generation and RTX 4090 / DLSS fixes, and the Metal guard that stops Cyberpunk 2077 crashing with ray tracing on D3DMetal.
+
+## Getting help
+- After Diagnostics runs, you can send the report to Alloy with one click. Usually issues are fixed within a week by the developers. Nothing is sent unless you click Send, and you can choose Email Instead.
+- If a game fails to open three times in a row, Alloy suggests sending its diagnostics report.
+
+## Privacy
+- Alloy now sends an anonymous daily "opened" count, with no ID, name or hardware details, so we know roughly how many people use it. You can turn it off in Settings.
+- The Terms & Privacy have been updated (version 5), so you'll be asked to accept them again.
