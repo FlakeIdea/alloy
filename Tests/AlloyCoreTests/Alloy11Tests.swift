@@ -126,3 +126,30 @@ import Testing
         #expect(CrashStreak.message.contains("Usually problems are fixed within a week"))
     }
 }
+
+@Suite struct SteamOverlayTests {
+    @Test func readsAProcessArgumentsAndEnvironment() {
+        let me = WineProcesses.commandLine(of: getpid())
+        #expect(me.arguments.first == CommandLine.arguments.first)
+        #expect(me.environment["HOME"] == ProcessInfo.processInfo.environment["HOME"])
+    }
+
+    @Test func noSteamInAnEmptyFolder() {
+        #expect(!WineProcesses.steamIsRunning(in: URL(fileURLWithPath: "/nonexistent-prefix")))
+    }
+
+    @Test func overlayIsLeftOutUnlessTurnedOn() throws {
+        let dir = TempDir()
+        let game = makeGame(in: dir)
+        let prefix = makeInitializedPrefix(in: dir)
+        let runtime = makeFakeRuntime(in: dir)
+        let backend = WineBackend(installRoots: [], managedRuntimesDirectory: dir.url)
+        let off = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: LaunchOptions(metalGuardLibrary: nil))
+        #expect(off.environment["WINEDLLOVERRIDES"]?.contains(SteamOverlay.disabled) == true)
+        #expect(off.environment["MVK_CONFIG_LOG_LEVEL"] == "1")
+        let on = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime,
+                                           options: LaunchOptions(logLevel: .verbose, metalGuardLibrary: nil, steamOverlay: true))
+        #expect(on.environment["WINEDLLOVERRIDES"]?.contains("gameoverlayrenderer") != true)
+        #expect(on.environment["MVK_CONFIG_LOG_LEVEL"] == nil)
+    }
+}

@@ -2,16 +2,18 @@ import AppKit
 import SwiftUI
 import AlloyCore
 
+/// Every environment and game engine on this Mac. Nothing is set up here: games set up their own environment when
+/// they first start, and the game page switches engines and graphics.
 struct EnvironmentsView: View {
     @EnvironmentObject var model: AppModel
-    @State private var newName = ""
     @State private var prefixToTrash: WinePrefix?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                PageHeader(title: "Environments", subtitle: "Wine runtimes and isolated prefixes") {
+                PageHeader(title: "Environments", subtitle: "\(model.ownPrefixes.count) environments · \(model.runtimes.count) engines") {
                     Button { model.refreshRuntimes(); model.refreshPrefixes() } label: { Label { Text("Rescan") } icon: { Icon("arrow.clockwise") } }
+                        .secondaryAction()
                 }
                 .padding(.horizontal, -28)
 
@@ -22,58 +24,23 @@ struct EnvironmentsView: View {
                     }
                 }
 
-                Panel("Wine runtimes") {
-                    if model.runtimes.isEmpty {
-                        Label { Text("No Wine runtime found") } icon: { Icon("exclamationmark.triangle.fill") }.foregroundStyle(Theme.warning)
-                        Text(RuntimeInstallGuide.summary).font(.callout).foregroundStyle(.secondary)
-                        Button("Install the Game Engine…") { model.offerSetupInPlace() }
-                        Text("You can also add your own Wine install folder in Settings.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    ForEach(model.runtimes) { RuntimeRow(runtime: $0) }
-                    Divider()
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("D3DMetal (Apple Game Porting Toolkit)").bold()
-                            Text("Best DirectX 11/12 performance. Download the Toolkit from developer.apple.com, open its “Evaluation environment” image and accept Apple's licence, then select the mounted volume. Alloy builds a separate runtime copy; nothing else is modified.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if model.importingD3DMetal { ProgressView().controlSize(.small) }
-                        Button("Add D3DMetal Runtime…") { model.importD3DMetal() }.disabled(model.importingD3DMetal)
-                    }
-                }
-
-                Panel("Alloy environments") {
-                    HStack {
-                        TextField("New environment name", text: $newName)
-                        Button("Create") {
-                            _ = model.createPrefix(name: newName, runtime: model.runtimes.first)
-                            newName = ""
-                        }
-                        .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
+                Panel("Environments") {
                     if model.ownPrefixes.isEmpty {
-                        Text("No environments yet. Adding a game creates one automatically.").foregroundStyle(.secondary)
+                        Text("None yet. Each game gets one when you add it.").foregroundStyle(.secondary)
                     }
-                    ForEach(model.ownPrefixes) { prefix in
+                    ForEach(Array(model.ownPrefixes.enumerated()), id: \.element.id) { index, prefix in
+                        if index > 0 { Divider() }
                         PrefixRow(prefix: prefix, onTrash: { prefixToTrash = prefix })
-                        Divider()
                     }
                 }
 
-                Panel("CrossOver bottles (read-only)") {
-                    Text("Listed for reference only. Alloy never modifies, launches into or deletes CrossOver bottles: running a different Wine version in a bottle can upgrade and break it.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if model.crossOverBottles.isEmpty { Text("None found.").foregroundStyle(.secondary) }
-                    ForEach(model.crossOverBottles) { bottle in
-                        HStack {
-                            Icon("lock.fill").foregroundStyle(.secondary)
-                            Text(bottle.name).bold()
-                            Text(bottle.architecture).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([bottle.path]) }
-                        }
+                Panel("Game engines") {
+                    if model.runtimes.isEmpty {
+                        Text("None installed. Setup installs the game engine.").foregroundStyle(.secondary)
+                    }
+                    ForEach(Array(model.runtimes.enumerated()), id: \.element.id) { index, runtime in
+                        if index > 0 { Divider() }
+                        RuntimeRow(runtime: runtime)
                     }
                 }
             }
@@ -97,30 +64,35 @@ struct RuntimeRow: View {
 
     var body: some View {
         let caps = model.backend.capabilities(of: runtime)
+        let replaced = model.supersededEngines.contains(runtime) || EngineUpdate.superseded(among: model.runtimes, managedDirectory: model.runtimesDirectory).contains(runtime)
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(runtime.displayName).font(.headline)
                 if model.settings.defaultRuntimeID == runtime.id || (model.settings.defaultRuntimeID == nil && model.runtimes.first == runtime) {
-                    Text("Default").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Capsule().fill(Theme.accent.opacity(0.2))).foregroundStyle(Theme.accent)
+                    Tag(text: "Default")
                 }
+                if replaced { Tag(text: "Older build", color: Theme.warning) }
                 Spacer()
-                Text(runtime.architectures.map(\.rawValue).joined(separator: " + ").ifEmpty("unknown arch"))
-                    .font(.caption).foregroundStyle(.secondary)
+                Button { NSWorkspace.shared.activateFileViewerSelecting([runtime.root]) } label: { Text("Reveal") }.secondaryAction()
             }
-            Text(LogRedactor.redact(runtime.wineBinary.path)).font(.caption.monospaced()).foregroundStyle(.tertiary)
-            ForEach(caps.notes, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
-                ForEach(GraphicsBackendKind.allCases) { kind in
-                    GridRow {
-                        Text(kind.displayName).font(.callout)
-                        Text(kind.directXVersions).font(.caption).foregroundStyle(.secondary)
-                        CapabilityTag(status: caps.status(of: kind))
-                    }
+            HStack(spacing: 6) {
+                ForEach(GraphicsBackendKind.allCases.filter { caps.status(of: $0).isUsable }) { kind in
+                    Tag(text: kind.displayName, color: .secondary)
                 }
             }
+            Text(LogRedactor.redact(runtime.wineBinary.path)).font(.caption.monospaced()).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
         }
         .padding(.vertical, 6)
+    }
+}
+
+/// A small label in a capsule.
+struct Tag: View {
+    let text: String
+    var color: Color = Theme.accent
+    var body: some View {
+        Text(text).font(.system(size: 10.5, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 2)
+            .background(Capsule().fill(color.opacity(0.16))).foregroundStyle(color)
     }
 }
 
@@ -139,11 +111,9 @@ struct PrefixRow: View {
                 Text(prefix.architecture).font(.caption).foregroundStyle(.secondary)
                 if PrefixManager.hasDXVKInstalled(prefix) { CapabilityTag(status: .experimental("DXVK")).overlay(Text("")) }
                 Spacer()
-                if state.isRunning {
+                if state.isRunning || model.settingUp.contains(prefix.id) {
                     ProgressView().controlSize(.small)
-                    Text("Working…").font(.caption)
-                } else if !initialized {
-                    Button("Initialise") { model.initializePrefix(prefix) }.primaryAction(Theme.accent)
+                    Text(model.settingUp.contains(prefix.id) ? "Setting up…" : "Working…").font(.caption)
                 }
                 Button {
                     let hasDXVK = PrefixManager.hasDXVKInstalled(prefix)
@@ -160,19 +130,21 @@ struct PrefixRow: View {
                                    enabled: initialized && model.visualCppVersion(in: prefix) == nil && model.componentStatus[prefix.id] == nil) { confirmVisualCpp = true },
                         MenuChoice(title: "Move to Trash…", destructive: true, separatorBefore: true, action: onTrash),
                     ])
-                } label: { GlyphView(glyph: .more, size: 15).frame(width: 30, height: 30) }
-                .buttonStyle(.flat)
+                } label: { GlyphView(glyph: .more, size: 15) }
+                .buttonStyle(GlassCircle(size: 30))
                 .help("More")
             }
-            Text(initialized ? "Initialised" : "Not initialised — click Initialise to run wineboot")
-                .font(.caption).foregroundStyle(initialized ? Color.secondary : Theme.warning)
+            Text([model.runtimes.first { $0.id == prefix.runtimeID }?.displayName,
+                  initialized ? nil : "Set up when a game first starts in it"].compactMap { $0 }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
             if let status = model.componentStatus[prefix.id] {
                 Text(status).font(.caption).foregroundStyle(.secondary)
             } else if let version = model.visualCppVersion(in: prefix) {
                 Text("Visual C++ runtime \(version)").font(.caption).foregroundStyle(.secondary)
             }
             let users = model.games.filter { $0.prefixID == prefix.id }.map(\.name)
-            if !users.isEmpty { Text("Used by: \(users.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary) }
+            Text(users.isEmpty ? "Not used by any game" : "Used by \(users.joined(separator: ", "))")
+                .font(.caption).foregroundStyle(users.isEmpty ? .tertiary : .secondary)
             if model.engineUpdate(for: prefix) != nil {
                 HStack {
                     Text("Runs on an older game engine. Updating keeps its games, saves and settings.")

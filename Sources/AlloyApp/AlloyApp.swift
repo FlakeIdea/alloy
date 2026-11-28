@@ -104,27 +104,36 @@ struct RootView: View {
     @State private var opened: Set<SidebarItem> = [.library]
 
     var body: some View {
-        VStack(spacing: 0) {
-            TopBar()
-            ZStack {
-                ForEach(SidebarItem.allCases) { item in
-                    if opened.contains(item) || (model.selection ?? .library) == item {
-                        let shown = (model.selection ?? .library) == item
-                        page(item)
-                            .opacity(shown ? 1 : 0)
-                            .allowsHitTesting(shown)
-                            // Hidden pages' buttons and keyboard shortcuts (Return to play) must not fire.
-                            .disabled(!shown)
-                            .accessibilityHidden(!shown)
-                    }
+        ZStack(alignment: .top) {
+            ForEach(SidebarItem.allCases) { item in
+                if opened.contains(item) || (model.selection ?? .library) == item {
+                    let shown = (model.selection ?? .library) == item
+                    page(item)
+                        // The library's banner runs under the tab bar; other pages start below it.
+                        .padding(.top, item == .library ? 0 : WindowChrome.barHeight + 14)
+                        .opacity(shown ? 1 : 0)
+                        .allowsHitTesting(shown)
+                        // Hidden pages' buttons and keyboard shortcuts (Return to play) must not fire.
+                        .disabled(!shown)
+                        .accessibilityHidden(!shown)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Keeps the shortcut for the Flake page, which has no tab.
-            .background { Button("") { model.selection = .flake }.keyboardShortcut("4", modifiers: .command).hidden() }
+            FloatingTabBar()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Keeps the shortcut for the Flake page, which has no tab.
+        .background { Button("") { model.selection = .flake }.keyboardShortcut("4", modifiers: .command).hidden() }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 10) {
+                NudgeBar()
+                NowPlayingBar()
+            }
+            .padding(.horizontal, 24).padding(.bottom, 18)
+            .animation(.snappy, value: model.nudges.map(\.id))
+            .animation(.snappy, value: model.states.values.contains { $0.isRunning })
         }
         .ignoresSafeArea(edges: .top)
-        .background(Backdrop())
+        .background(AmbientBackdrop())
         .background(WindowChrome())
         .disabled(model.sheet?.isWizard == true)
         .overlay { if case .wizard(let page) = model.sheet { WizardOverlay(page: page) } }
@@ -160,6 +169,9 @@ struct RootView: View {
         } message: { Text(model.setupOfferMessage) }
         .task { await SnapshotMode.runIfRequested(model: model) }
         .task { await Updater.shared.checkIfDue(model: model) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.checkMissingGames()
+        }
     }
 }
 

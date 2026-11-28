@@ -404,10 +404,15 @@ public struct WineBackend: CompatibilityBackend {
         var notes: [String] = []
         applySync(caps.syncModes.contains(sync) ? sync : .off, runtime: runtime, prefix: prefix, to: &env, notes: &notes)
         if let added = CustomDLLs.overrides(game.customDLLs) { overrides.append(added) }
+        // Steam's overlay hooks every frame a game presents; under Wine that shows up as stutter, worst while it loads
+        // in the first minutes. Steam and the games it starts inherit this, so the overlay never loads.
+        if !options.steamOverlay { overrides.append(SteamOverlay.disabled) }
         for (key, value) in game.environment {
             if key == "WINEDLLOVERRIDES" { overrides.append(value) } else { env[key] = value }
         }
         if !overrides.isEmpty { env["WINEDLLOVERRIDES"] = overrides.joined(separator: ";") }
+        // MoltenVK prints ~150 lines each time Steam's web views start Vulkan; Alloy reads every line, so keep it to errors.
+        if options.logLevel != .verbose, env["MVK_CONFIG_LOG_LEVEL"] == nil { env["MVK_CONFIG_LOG_LEVEL"] = "1" }
         // After the game's own variables, which can't set DYLD_* (EnvironmentValidator) but can turn the guard off.
         if MetalGuard.applies(to: g.backend), let library = options.metalGuardLibrary, env[MetalGuard.switchVariable] != "0" {
             MetalGuard.insert(library, into: &env)

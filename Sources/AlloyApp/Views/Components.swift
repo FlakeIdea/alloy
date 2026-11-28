@@ -3,10 +3,9 @@ import AppKit
 import AlloyCore
 
 extension View {
-    /// A flat surface with a hairline edge. Alloy draws its own surfaces instead of system glass, so it looks like itself.
+    /// A card of dark glass over the window's art.
     func glassCard(cornerRadius: CGFloat = 20, interactive: Bool = false) -> some View {
-        background(RoundedRectangle(cornerRadius: min(cornerRadius, 14), style: .continuous).fill(Theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: min(cornerRadius, 14), style: .continuous).strokeBorder(Theme.hairline))
+        liquidGlass(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), tint: Color.black.opacity(0.32), interactive: interactive)
     }
 
     /// The main action on a page: a solid capsule.

@@ -203,6 +203,8 @@ final class AppModel: ObservableObject {
     @Published var nudges: [Nudge] = []
     /// Questions answered or dismissed this session, so they aren't asked again until Alloy opens next.
     var answeredNudges: Set<String> = []
+    /// The game the library's banner is showing, whose art is also behind the window.
+    @Published var bannerGameID: UUID?
     /// Games whose artwork is being looked up online.
     var fetchingArtwork: Set<UUID> = []
     /// Environments Alloy is setting up (`wineboot`) before a game starts in them.
@@ -365,7 +367,6 @@ final class AppModel: ObservableObject {
     func game(_ id: UUID?) -> Game? { id.flatMap { id in games.first { $0.id == id } } }
     func prefix(_ id: UUID?) -> WinePrefix? { id.flatMap { id in prefixes.first { $0.id == id } } }
     var ownPrefixes: [WinePrefix] { prefixes.filter { !$0.isReadOnly } }
-    var crossOverBottles: [WinePrefix] { prefixes.filter(\.isReadOnly) }
 
     func runtime(for game: Game) -> WineRuntime? {
         let wanted = game.runtimeID ?? prefix(game.prefixID)?.runtimeID ?? settings.defaultRuntimeID
@@ -1375,12 +1376,15 @@ final class AppModel: ObservableObject {
             var command = try backend.launchCommand(for: launched, prefix: prefix, runtime: runtime,
                                                     options: LaunchOptions(logLevel: settings.logLevel,
                                                                            loadMetricsHUD: settings.metricsShortcut,
-                                                                           shaderCacheDirectory: shaders))
+                                                                           shaderCacheDirectory: shaders,
+                                                                           steamOverlay: settings.steamOverlay))
             if let direct {
                 let arguments = direct.launch.arguments.isEmpty ? "" : " \(direct.launch.arguments)"
                 command.notes.append("Steam is already open, so Alloy starts \(direct.launch.executable)\(arguments) itself, the way Steam would, with \(game.name)'s own settings. Steam still signs it in.")
             } else if StoreLibraryScanner.startsAGame(game), GameStore.store(for: game) == .steam {
-                command.notes.append("Steam starts \(game.name). If Steam was already open elsewhere, the game runs with the settings Steam was opened with, and Alloy can't tell when it closes.")
+                let why = steamIsOpen(in: prefix) ? "Alloy couldn't find how Steam starts this game in Steam's files"
+                    : "Steam wasn't open"
+                command.notes.append("Steam starts \(game.name) (\(why)). The game runs with the settings Steam was opened with, and Alloy can't tell when it closes.")
             }
             let pending = PendingLaunch(game: game, command: command, info: info, runtime: runtime, prefix: prefix)
             let fingerprint = ExecutableValidator.fingerprint(of: game.executableURL)
@@ -1457,7 +1461,13 @@ final class AppModel: ObservableObject {
     private var steamFallback: Set<UUID> = []
 
     /// Steam is running in this environment, started by Alloy (for the store entry or a game it started).
+    /// Steam is open in this environment: started by Alloy, or found among the Mac's processes (opened some other
+    /// way, or restarted by its own update). Then games start directly with their own settings.
     func steamIsOpen(in prefix: WinePrefix) -> Bool {
+        steamSessionOpen(in: prefix) || WineProcesses.steamIsRunning(in: prefix.path)
+    }
+
+    private func steamSessionOpen(in prefix: WinePrefix) -> Bool {
         sessions.values.contains { session in
             guard session.state.isRunning, let path = session.command.environment["WINEPREFIX"],
                   URL(fileURLWithPath: path).standardizedFileURL == prefix.path.standardizedFileURL,

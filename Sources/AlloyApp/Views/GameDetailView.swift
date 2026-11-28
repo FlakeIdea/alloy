@@ -83,8 +83,9 @@ struct GameDetailView: View {
                     .padding(.top, 10)
                 }
             }
-            .padding(.horizontal, 36).padding(.top, 6).padding(.bottom, 36)
+            .padding(.horizontal, 36).padding(.top, 10).padding(.bottom, 110)
         }
+        .ignoresSafeArea(edges: .top)
         .task(id: game.executableURL) {
             let g = game, scans = model.scans
             let scanned = await Task.detached { scans.traits(for: g) }.value
@@ -97,9 +98,11 @@ struct GameDetailView: View {
         .confirmationDialog("Remove \(game.name) from Alloy?", isPresented: $confirmRemove) {
             Button("Remove", role: .destructive) { model.remove(game) }
         } message: {
-            Text("Only the entry in Alloy is removed. The game's files and its environment (with saves) stay on disk.")
+            Text("The game's files stay where they are. Alloy then asks whether to delete its environment too.")
         }
     }
+
+    var settingUp: Bool { game.prefixID.map { model.settingUp.contains($0) } ?? false }
 
     @ViewBuilder func controls(_ state: LaunchState) -> some View {
         HStack(spacing: 10) {
@@ -113,9 +116,10 @@ struct GameDetailView: View {
                     .buttonStyle(PrimaryCapsule()).disabled(true)
             } else {
                 Button { model.requestLaunch(game) } label: {
-                    Label { Text(game.isApp ? "Open" : "Play") } icon: { GlyphView(glyph: .play, size: 11) }.padding(.horizontal, 10)
+                    Label { Text(settingUp ? "Setting Up…" : game.isApp ? "Open" : "Play") } icon: { GlyphView(glyph: .play, size: 11) }.padding(.horizontal, 10)
                 }
-                .buttonStyle(PrimaryCapsule())
+                .buttonStyle(GlassCapsule(prominent: true))
+                .disabled(settingUp)
                 .keyboardShortcut(.defaultAction)
             }
             Button {
@@ -133,10 +137,8 @@ struct GameDetailView: View {
                     },
                     MenuChoice(title: "Remove from Alloy…", destructive: true, separatorBefore: true) { confirmRemove = true },
                 ])
-            } label: { GlyphView(glyph: .more, size: 15).frame(width: 32, height: 32) }
-                .buttonStyle(.flat)
-                .background(Circle().fill(Color.white.opacity(0.05)))
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.14)))
+            } label: { GlyphView(glyph: .more, size: 15) }
+                .buttonStyle(GlassCircle())
                 .help("More")
         }
     }
@@ -152,37 +154,42 @@ struct GameHero<Controls: View>: View {
     var body: some View {
         let images = model.cover(for: game)
         ZStack(alignment: .bottomLeading) {
-            HeroBackdrop(images: images, name: game.name)
+            FadingBanner(images: images, name: game.name)
             HStack(alignment: .bottom, spacing: 26) {
                 CoverArtView(images: images, name: game.name, isStore: GameStore.store(for: game) != nil && !StoreLibraryScanner.startsAGame(game))
-                    .frame(width: 120, height: 180)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.12)))
+                    .frame(width: 128, height: 192)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.15)))
                     .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
                         StatusPill(state: state)
                         if model.offersRayTracing(game) { RayTracingTag() }
                     }
-                    Text(game.name).font(.system(size: 36, weight: .heavy)).tracking(-0.9).lineLimit(2)
+                    if let logo = CoverImages.image(images.logo) {
+                        Image(nsImage: logo).resizable().aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: 360, maxHeight: 110, alignment: .leading)
+                            .shadow(color: .black.opacity(0.5), radius: 12)
+                            .accessibilityLabel(game.name)
+                    } else {
+                        Text(game.name).font(.display(46)).lineLimit(2).minimumScaleFactor(0.6)
+                    }
                     controls.padding(.top, 4)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 36).padding(.bottom, 26)
+            .padding(.horizontal, 40).padding(.bottom, 30)
         }
-        .frame(height: 300)
+        .frame(height: 440)
+        .clipped()
         .overlay(alignment: .topLeading) {
-            Button { model.selectedGameID = nil } label: {
+            Button { withAnimation(.smooth) { model.selectedGameID = nil } } label: {
                 HStack(spacing: 6) { GlyphView(glyph: .back, size: 11, weight: 2); Text("Library") }
                     .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 12).frame(height: 28)
-                    .background(Capsule().fill(.black.opacity(0.45)))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14)))
             }
-            .buttonStyle(.flat)
+            .buttonStyle(GlassCapsule(height: 30))
             .keyboardShortcut("[", modifiers: .command)
-            .padding(.leading, 36).padding(.top, 18)
+            .padding(.leading, 40).padding(.top, WindowChrome.barHeight + 18)
         }
     }
 }

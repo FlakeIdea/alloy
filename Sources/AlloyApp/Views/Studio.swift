@@ -251,9 +251,9 @@ struct GhostCapsule: ButtonStyle {
             .font(.system(size: 13, weight: .medium))
             .opacity(isEnabled ? 1 : 0.45)
             .padding(.horizontal, 14).frame(height: 32)
-            .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.12 : 0.05)))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14)))
             .contentShape(Capsule())
+            .liquidGlass(Capsule(), interactive: true)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
     }
 }
 

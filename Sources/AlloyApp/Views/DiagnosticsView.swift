@@ -7,7 +7,7 @@ struct DiagnosticsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PageHeader(title: "Diagnostics", subtitle: "Logs and troubleshooting. Reports are saved locally; nothing is uploaded.") {
+            PageHeader(title: "Diagnostics", subtitle: "Logs and troubleshooting. Nothing leaves your Mac unless you send it.") {
                 HStack {
                     GamePicker()
                     Button("Open Logs Folder") {
@@ -36,6 +36,7 @@ struct DiagnosticsView: View {
                             }
                             ForEach(findings) { FindingRow(finding: $0); Divider() }
                         }
+                        SendDiagnosticsCard(game: game).id(game.id)
                         Panel("Last session log") {
                             LogConsole(lines: model.logs[game.id] ?? []).frame(height: 320)
                         }
@@ -62,6 +63,73 @@ struct DiagnosticsView: View {
             } else {
                 EmptyStateView(symbol: "stethoscope", title: "Select a game",
                                message: "Pick a game to see its last launch result, detected problems and log.")
+            }
+        }
+    }
+}
+
+/// After the checks: whether to send the details to Flake so the developers can fix the problem.
+private struct SendDiagnosticsCard: View {
+    @EnvironmentObject var model: AppModel
+    let game: Game
+    @State private var note = ""
+    @State private var hidden = false
+    @State private var preview: String?
+
+    var body: some View {
+        if !hidden {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 14) {
+                    Icon(.export).font(.title3).frame(width: 26)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Send these details to Alloy?").font(.headline)
+                        Text("Usually issues are fixed within a week by the developers.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Text("Sends your Mac's model and macOS version, Alloy's version, this game's settings, engine, findings and log to support@flake.co.in. Your name and home folder are left out. Preview shows all of it.")
+                            .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                switch model.diagnosticsSent[game.id] {
+                case .sending?:
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Sending…").font(.callout) }
+                case .sent?:
+                    Label { Text("Sent. Thanks, the developers will look into it.") } icon: { Icon(.check) }
+                        .font(.callout).foregroundStyle(Theme.success)
+                case .failed(let reason)?:
+                    HStack {
+                        Text(reason).font(.callout).foregroundStyle(Theme.warning)
+                        Spacer()
+                        Button("Email Instead") { model.emailDiagnostics(for: game, note: note) }.secondaryAction()
+                        Button("Try Again") { model.sendDiagnostics(for: game, note: note) }.primaryAction()
+                    }
+                case nil:
+                    TextField("What happened? (optional)", text: $note, axis: .vertical)
+                        .lineLimit(1...4)
+                        .textFieldStyle(.plain)
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.06)))
+                    HStack {
+                        Button("Not Now") { withAnimation(.snappy) { hidden = true } }.secondaryAction()
+                        Spacer()
+                        Button("Preview") { preview = model.supportReport(for: game, note: note).body }.secondaryAction()
+                        Button("Send to Alloy") { model.sendDiagnostics(for: game, note: note) }.primaryAction()
+                    }
+                }
+            }
+            .padding(20)
+            .glassCard()
+            .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("What Alloy sends").font(.title3.bold())
+                    ScrollView {
+                        Text(preview ?? "").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 420)
+                    HStack { Spacer(); Button("Done") { preview = nil }.keyboardShortcut(.defaultAction).primaryAction() }
+                }
+                .padding(24).frame(width: 640)
             }
         }
     }

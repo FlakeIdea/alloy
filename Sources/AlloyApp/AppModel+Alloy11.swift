@@ -116,10 +116,12 @@ extension AppModel {
         let bytes = old.reduce(Int64(0)) { $0 + Self.folderSize($1.root.deletingLastPathComponent()) }
         let size = bytes > 0 ? " (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))" : ""
         let using = ownPrefixes.filter { p in ids.contains(p.runtimeID ?? "") }.count
-        let moves = using == 0 ? "" : " \(using == 1 ? "The environment on it moves" : "The \(using) environments on them move") to \(newest.displayName) with their games and saves."
+        let name = Self.shortEngineName(newest)
+        let moves = using == 0 ? "" : using == 1 ? " The environment on an older build moves to \(name) with its games and saves."
+            : " The \(using) environments on older builds move to \(name) with their games and saves."
         show(Nudge(id: "engines:" + ids.joined(separator: ","), kind: .oldEngines,
                    title: old.count == 1 ? "Delete the older game engine?" : "Delete \(old.count) older game engines?",
-                   message: "\(newest.displayName) replaces \(old.count == 1 ? old[0].displayName : "\(old.count) older builds")\(size).\(moves)",
+                   message: "\(name) of the game engine is installed, so the older \(old.count == 1 ? "build isn't" : "builds aren't") needed\(size).\(moves)",
                    action: "Delete Old", engineIDs: ids))
     }
 
@@ -161,6 +163,14 @@ extension AppModel {
         if !failed.isEmpty {
             alert = AlertItem(title: "Some engines weren't deleted", message: "\(failed.joined(separator: ", ")) couldn't be moved to the Trash.")
         }
+    }
+
+    /// "Build 10" from "Alloy Game Engine (DXMT 0.80) · build 10 · Wine 11.0".
+    static func shortEngineName(_ runtime: WineRuntime) -> String {
+        if let range = runtime.displayName.range(of: #"build \d+"#, options: .regularExpression) {
+            return runtime.displayName[range].capitalized
+        }
+        return runtime.displayName
     }
 
     nonisolated static func folderSize(_ url: URL) -> Int64 {

@@ -36,6 +36,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var countActiveUse: Bool
     /// Older game engines the person chose to keep when asked to remove them (their package ids).
     public var keptEngines: [String]
+    /// Let Steam put its overlay (Shift-Tab) into games. Off by default: under Wine it hooks every frame and causes
+    /// stutter, mostly in the first minutes of play.
+    public var steamOverlay: Bool
     public var backsUpSaves: Bool { backupSaves ?? true }
 
     /// The components manifest: the override, else the address the release was built with (Info.plist).
@@ -72,6 +75,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         findArtworkOnline = true
         countActiveUse = true
         keptEngines = []
+        steamOverlay = false
     }
 
     public init(from decoder: Decoder) throws {
@@ -95,6 +99,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         findArtworkOnline = try c.decodeIfPresent(Bool.self, forKey: .findArtworkOnline) ?? true
         countActiveUse = try c.decodeIfPresent(Bool.self, forKey: .countActiveUse) ?? true
         keptEngines = try c.decodeIfPresent([String].self, forKey: .keptEngines) ?? []
+        steamOverlay = try c.decodeIfPresent(Bool.self, forKey: .steamOverlay) ?? false
     }
 }
 

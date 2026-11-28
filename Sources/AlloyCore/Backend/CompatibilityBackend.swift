@@ -55,8 +55,11 @@ public struct LaunchOptions: Sendable {
     public var shaderCacheDirectory: URL?
     /// Alloy's Metal guard, loaded into games on D3DMetal (`MetalGuard`); nil to leave it out.
     public var metalGuardLibrary: URL?
+    /// Steam's in-game overlay; off unless the person turns it on (`AppSettings.steamOverlay`).
+    public var steamOverlay: Bool
     public init(logLevel: LogLevel = .standard, displayRefreshRate: Int = DisplayInfo.refreshRate(), loadMetricsHUD: Bool = false,
-                shaderCacheDirectory: URL? = nil, metalGuardLibrary: URL? = MetalGuard.bundledLibrary) {
+                shaderCacheDirectory: URL? = nil, metalGuardLibrary: URL? = MetalGuard.bundledLibrary, steamOverlay: Bool = false) {
+        self.steamOverlay = steamOverlay
         self.logLevel = logLevel
         self.displayRefreshRate = displayRefreshRate
         self.loadMetricsHUD = loadMetricsHUD

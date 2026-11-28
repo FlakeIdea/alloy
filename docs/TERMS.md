@@ -2,7 +2,7 @@
 
 # Alloy Terms of Use
 
-_Version 4, last updated 7 November 2026_
+_Version 5, last updated 29 November 2026_
 
 Alloy is free, open-source software made by Flake. These terms explain what it does, what it doesn't, and what you agree to by using it. They are written to be read.
 
@@ -48,13 +48,17 @@ The game engine, the Visual C++ runtime and Wine Mono are checked against a publ
 
 ## 8. Privacy
 
-Alloy does not collect analytics, usage data or personal information, and has no account.
+Alloy has no account and collects no personal information. It doesn't track what you do in it or which games you play.
+
+Once a day, Alloy tells flake.co.in that it was opened, so Flake knows how many people use it. It sends its version number and four yes or no answers: whether this is the first time it was counted today, this week, this month and ever. There is no ID, name or detail about your Mac, so Flake only ever sees totals. You can turn this off in Settings.
 
 After you play a game, Alloy asks whether it worked well. Only if you answer does it send anything: the game's name, your Yes or No, and, if it didn't work well, anything you write. Flake stores that with the time it arrived, not your IP address or anything else about you or your Mac, and uses it to find which games need fixing. Not Now sends nothing, and you can turn the question off in Settings.
 
-Logs and diagnostic reports stay on your Mac. Reports remove your home folder path and anything that looks like a password or token, and are shared only if you choose to send one yourself.
+Logs and diagnostic reports stay on your Mac unless you send one. Diagnostics offers to send a report to Flake after it checks a game, and Alloy suggests it when a game keeps crashing. Only when you click Send does it go to support@flake.co.in: your Mac's model, chip and macOS version, Alloy's version, the game's name, settings and files Alloy found, the engine, the findings and the end of the game's log, plus anything you write. Reports remove your home folder path and anything that looks like a password or token, and Preview shows all of it first. Flake uses reports only to fix the problem and deletes them once it is fixed.
 
-Apart from game answers you choose to send, Alloy connects to the internet only for the downloads above, to check the list of available game engines, to check whether game stores can be reached (it asks each store's sign-in server and Apple's connectivity page for an answer), and once a day, unless you turn it off in Settings, to check flake.co.in for a newer Alloy. These requests send nothing about you. Those servers see your IP address, as any website does.
+For games without artwork on your Mac, Alloy looks the game's name up in Steam's store once and downloads its banner and box art. Only the name is sent. You can turn this off in Settings.
+
+Apart from these, Alloy connects to the internet only for the downloads above, to check the list of available game engines, to check whether game stores can be reached (it asks each store's sign-in server and Apple's connectivity page for an answer), and once a day, unless you turn it off in Settings, to check flake.co.in for a newer Alloy. These requests send nothing about you. Those servers see your IP address, as any website does.
 
 Games you run may connect to the internet and your local network themselves, as they do on Windows. macOS asks you before a game first looks for devices on your local network.
 

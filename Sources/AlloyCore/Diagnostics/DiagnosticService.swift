@@ -375,7 +375,7 @@ public enum RuntimeInstallGuide {
     public static let summary = "Install a free Wine build: download wine-devel or wine-staging (osx64) from github.com/Gcenx/macOS_Wine_builds/releases, extract it and move “Wine Devel.app” or “Wine Staging.app” to /Applications. These builds run under Rosetta 2. The Homebrew wine-stable cask was disabled on 2026-09-01."
 }
 
-/// Builds a local, redacted diagnostic report. Nothing is uploaded.
+/// Builds a redacted diagnostic report. It stays on the Mac unless the person sends it from Diagnostics.
 public struct DiagnosticReport: Sendable {
     public var generatedAt = Date()
     public var system: [String: String]

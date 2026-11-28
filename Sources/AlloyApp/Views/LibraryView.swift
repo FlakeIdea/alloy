@@ -14,34 +14,40 @@ struct LibraryView: View {
             let apps = model.games.filter { $0.isApp && !isStoreApp($0) }
             let games = model.games.filter { !$0.isApp && !isStoreApp($0) }
             Group {
-                if !model.hasGameEngine && model.games.isEmpty {
+                if model.games.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
-                        Wordmark().padding(.leading, 36).padding(.top, 22)
                         PageHeader(title: "Your games", subtitle: "Library")
-                        WelcomeCard().padding(.horizontal, 36)
+                        if !model.hasGameEngine { WelcomeCard().padding(.horizontal, 36) } else { EmptyShelf() }
                         Spacer()
                     }
-                } else if model.games.isEmpty {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Wordmark().padding(.leading, 36).padding(.top, 22)
-                        PageHeader(title: "Your games", subtitle: "Library")
-                        EmptyShelf()
-                    }
+                    .padding(.top, WindowChrome.barHeight + 14)
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
-                            if let featured = spotlight(!games.isEmpty ? games : !stores.isEmpty ? stores : apps) {
-                                Spotlight(game: featured)
-                            }
+                            HeroCarousel(games: model.featuredGames.isEmpty ? Array((stores + apps).prefix(1)) : model.featuredGames)
                             VStack(alignment: .leading, spacing: 34) {
                                 if model.setupStepsLeft > 0 || model.runningSetup { WelcomeCard() }
                                 activity
+                                let recent = sorted(games).filter { $0.lastPlayed != nil }
+                                if !recent.isEmpty {
+                                    shelf(title: "Jump back in", count: recent.count) {
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 18) {
+                                                ForEach(recent.prefix(10)) { game in
+                                                    LandscapeCard(game: game).onTapGesture { withAnimation(.smooth) { model.selectedGameID = game.id } }
+                                                }
+                                            }
+                                            .padding(.vertical, 12).padding(.horizontal, 2)
+                                        }
+                                        .padding(.vertical, -12)
+                                    }
+                                }
                                 if !games.isEmpty {
                                     shelf(title: "All games", count: games.count) {
                                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 188), spacing: 24, alignment: .top)],
                                                   alignment: .leading, spacing: 30) {
                                             ForEach(sorted(games)) { game in
-                                                CoverCard(game: game).onTapGesture { model.selectedGameID = game.id }
+                                                CoverCard(game: game).onTapGesture { withAnimation(.smooth) { model.selectedGameID = game.id } }
                                             }
                                         }
                                     }
@@ -69,9 +75,10 @@ struct LibraryView: View {
                                     }
                                 }
                             }
-                            .padding(.horizontal, 36).padding(.top, 8).padding(.bottom, 40)
+                            .padding(.horizontal, 36).padding(.top, 28).padding(.bottom, 110)
                         }
                     }
+                    .ignoresSafeArea(edges: .top)
                 }
             }
             .overlay {
@@ -110,13 +117,6 @@ struct LibraryView: View {
 
     private func isStoreApp(_ game: Game) -> Bool {
         GameStore.store(for: game) != nil && !StoreLibraryScanner.startsAGame(game)
-    }
-
-    /// The game running now, else the last one played, else the newest.
-    private func spotlight(_ games: [Game]) -> Game? {
-        games.first { model.state(of: $0.id).isRunning }
-            ?? games.filter { $0.lastPlayed != nil }.max { $0.lastPlayed! < $1.lastPlayed! }
-            ?? games.last
     }
 
     /// Most recently played first, then by name.
@@ -198,22 +198,26 @@ struct AddGameMenu: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         Button {
-            popUpMenu([
-                MenuChoice(title: "Add Installed Game Folder…") { model.addingApp = false; model.pendingAdd = AppModel.chooseFolder(prompt: "Add Game") },
-                MenuChoice(title: "Install from Setup File…", enabled: model.hasGameEngine && model.setupInstallStatus == nil) {
-                    model.pendingSetup = AppModel.chooseFile(types: ["exe", "msi"], prompt: "Choose Setup")
-                },
-                MenuChoice(title: "Install from Steam, Epic or Another Store…") { model.sheet = .storeGame },
-                MenuChoice(title: "Add Windows App…", separatorBefore: true) {
-                    model.addingApp = true; model.pendingAdd = AppModel.chooseFolder(prompt: "Add App")
-                },
-            ])
+            popUpMenu(Self.choices(model))
         } label: {
             HStack(spacing: 6) { GlyphView(glyph: .add, size: 11, weight: 2); Text("Add Game") }
         }
         .buttonStyle(PrimaryCapsule())
         .controlSize(.small)
         .fixedSize()
+    }
+
+    @MainActor static func choices(_ model: AppModel) -> [MenuChoice] {
+        [
+            MenuChoice(title: "Add Installed Game Folder…") { model.addingApp = false; model.pendingAdd = AppModel.chooseFolder(prompt: "Add Game") },
+            MenuChoice(title: "Install from Setup File…", enabled: model.hasGameEngine && model.setupInstallStatus == nil) {
+                model.pendingSetup = AppModel.chooseFile(types: ["exe", "msi"], prompt: "Choose Setup")
+            },
+            MenuChoice(title: "Install from Steam, Epic or Another Store…") { model.sheet = .storeGame },
+            MenuChoice(title: "Add Windows App…", separatorBefore: true) {
+                model.addingApp = true; model.pendingAdd = AppModel.chooseFolder(prompt: "Add App")
+            },
+        ]
     }
 }
 

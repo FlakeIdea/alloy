@@ -235,7 +235,7 @@ import Testing
         let manager = PrefixManager(storageRoot: dir.url.appendingPathComponent("store"), crossOverBottlesRoot: nil)
         try manager.installDXVK(from: dir.url.appendingPathComponent("dxvk"), into: prefix)
         let cmd = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: LaunchOptions())
-        #expect(cmd.environment["WINEDLLOVERRIDES"] == "d3d11,d3d10core,dxgi=n,b;xinput1_3=n,b")
+        #expect(cmd.environment["WINEDLLOVERRIDES"] == "d3d11,d3d10core,dxgi=n,b;\(SteamOverlay.disabled);xinput1_3=n,b")
         #expect(cmd.environment["DXVK_FRAME_RATE"] == "60")
 
         try manager.uninstallDXVK(from: prefix)

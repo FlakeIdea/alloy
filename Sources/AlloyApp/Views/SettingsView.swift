@@ -47,6 +47,9 @@ struct SettingsView: View {
                     Toggle("Keep Steam in the background while you play", isOn: $draft.steamInBackground)
                     Text("While a game runs, Steam in the same environment gets the lowest priority and the Mac's efficiency cores, so it can't take processor time from the game. Steam keeps working, only slower to respond. It gets its normal priority back when you quit the game.")
                         .font(.caption).foregroundStyle(.secondary)
+                    Toggle("Steam overlay in games (Shift-Tab)", isOn: $draft.steamOverlay)
+                    Text("Off by default. Under Wine, Steam's overlay hooks every frame and causes lag spikes, mostly in the first minutes of play. Turn it on only if you need Steam chat or the web browser while playing. Takes effect the next time Steam opens.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Panel("Game saves") {
                     Toggle("Back up game saves before big changes", isOn: Binding(
@@ -60,6 +63,16 @@ struct SettingsView: View {
                 Panel("Game reports") {
                     Toggle("Ask whether a game worked well after you play it", isOn: $draft.askHowGamesRan)
                     Text("When a game closes, Alloy asks once per game (and again after its engine or graphics change). If you answer, the game's name, your answer and what you write are sent to Flake to find which games need fixing. Nothing else is sent, and nothing at all if you choose Not Now.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Panel("Artwork") {
+                    Toggle("Find game artwork online", isOn: $draft.findArtworkOnline)
+                    Text("For games without a banner or box art on this Mac, Alloy looks the game's name up in Steam's store once and keeps the images. Only the name is sent.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Panel("Usage count") {
+                    Toggle("Count my Mac in Alloy's daily user count", isOn: $draft.countActiveUse)
+                    Text("Once a day Alloy tells flake.co.in that it was opened, with its version and whether this is its first time today, this week, this month or ever. There's no ID, name or hardware detail, so Flake sees totals only.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Panel("Updates") {

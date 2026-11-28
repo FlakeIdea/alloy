@@ -226,13 +226,7 @@ struct AdvancedView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("", selection: $model.advancedTab) {
-                ForEach(AdvancedTab.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 520)
-            .padding(.top, 24)
+            AdvancedTabs().padding(.top, 8)
             Group {
                 switch model.advancedTab {
                 case .environments: EnvironmentsView()
@@ -243,6 +237,30 @@ struct AdvancedView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+/// Environments, Diagnostics, Performance and Settings, as a smaller glass capsule under the main tabs.
+private struct AdvancedTabs: View {
+    @EnvironmentObject var model: AppModel
+    @Namespace private var tabs
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(AdvancedTab.allCases) { tab in
+                let selected = model.advancedTab == tab
+                Button { withAnimation(.smooth(duration: 0.25)) { model.advancedTab = tab } } label: {
+                    Text(tab.title).font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Color.white : Color.white.opacity(0.65))
+                        .padding(.horizontal, 14).frame(height: 28)
+                        .background { if selected { Capsule().fill(Color.white.opacity(0.16)).matchedGeometryEffect(id: "tab", in: tabs) } }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.flat)
+            }
+        }
+        .padding(3)
+        .liquidGlass(Capsule(), tint: .black.opacity(0.2))
     }
 }
 
