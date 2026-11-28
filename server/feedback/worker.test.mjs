@@ -115,7 +115,7 @@ test("the admin page is locked without the password", async () => {
     const response = await page(headers);
     assert.equal(response.status, 200);
     const html = await response.text();
-    assert.ok(html.includes("Alloy game reports") && !html.includes("Secret Game"));
+    assert.ok(html.includes("<title>Alloy admin</title>") && html.includes("People using Alloy") && !html.includes("Secret Game"));
     assert.match(response.headers.get("Content-Security-Policy"), /frame-ancestors 'none'/);
     assert.equal(response.headers.get("X-Robots-Tag"), "noindex, nofollow");
   }
@@ -133,4 +133,85 @@ test("game names and reviews with markup are stored as text", async () => {
   // The page renders with textContent only.
   const html = await (await get(env, "/api/feedback/admin")).text();
   assert.ok(!/innerHTML|insertAdjacentHTML|document\.write/.test(html));
+});
+
+// MARK: Alloy 1.1: daily count and diagnostics
+
+const postTo = (env, path, body, headers = { "Content-Type": "application/json" }) =>
+  worker.fetch(new Request("https://flake.co.in" + path, {
+    method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body),
+  }), env);
+const ping = (extra = {}) => ({ firstToday: true, firstThisWeek: false, firstThisMonth: false, firstEver: false, version: "1.1", ...extra });
+
+test("the daily count keeps totals only", async () => {
+  const env = setup();
+  assert.equal((await postTo(env, "/api/feedback/usage", ping({ firstThisWeek: true, firstThisMonth: true, firstEver: true }))).status, 201);
+  assert.equal((await postTo(env, "/api/feedback/usage", ping())).status, 201);
+  assert.equal((await postTo(env, "/api/feedback/usage", ping({ version: "1.0.2" }))).status, 201);
+  const stored = env.DB.sqlite.prepare("SELECT * FROM usage ORDER BY kind, version").all().map((r) => ({ ...r }));
+  assert.deepEqual(Object.keys(stored[0]).sort(), ["count", "day", "kind", "version"]);
+  const today = new Date().toISOString().slice(0, 10);
+  assert.deepEqual(stored.map((r) => [r.kind, r.version, r.count]),
+    [["day", "1.0.2", 1], ["day", "1.1", 2], ["first", "1.1", 1], ["month", "1.1", 1], ["week", "1.1", 1]]);
+  assert.ok(stored.every((r) => r.day === today));
+
+  for (const bad of [{}, ping({ firstToday: false }), ping({ version: "<script>" }), ping({ firstEver: "yes" }), ping({ version: "" })]) {
+    assert.equal((await postTo(env, "/api/feedback/usage", bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await postTo(env, "/api/feedback/usage", "x".repeat(600))).status, 413);
+});
+
+test("the totals need the token and add up per period", async () => {
+  const env = { ...setup(), fetch: async () => new Response(JSON.stringify([
+    { assets: [{ name: "alloy-dxmt-0.80-cx26.3-10.tar.xz", download_count: 15 }, { name: "SOURCES.md", download_count: 3 }] },
+    { assets: [{ name: "alloy-dxmt-0.80-cx26.3-9.tar.xz", download_count: 12 }] }]), { status: 200 }) };
+  await postTo(env, "/api/feedback/usage", ping({ firstThisWeek: true, firstThisMonth: true, firstEver: true }));
+  await postTo(env, "/api/feedback/usage", ping({ firstThisWeek: true }));
+  assert.equal((await get(env, "/api/feedback/usage", null)).status, 401);
+  const totals = await (await get(env, "/api/feedback/usage")).json();
+  assert.equal(totals.today, 2);
+  assert.equal(totals.week, 2);
+  assert.equal(totals.month, 1);
+  assert.equal(totals.macs, 1);
+  assert.equal(totals.downloads.engine, 27);
+  assert.equal(totals.downloads.website, null);
+});
+
+test("weeks start on Monday, UTC", async () => {
+  const { periodStarts } = await import("./worker.js");
+  assert.deepEqual(periodStarts(new Date("2026-11-29T23:00:00Z")), { today: "2026-11-29", week: "2026-11-23", month: "2026-11-01" });
+  assert.deepEqual(periodStarts(new Date("2026-11-30T00:30:00Z")), { today: "2026-11-30", week: "2026-11-30", month: "2026-11-01" });
+});
+
+test("diagnostics are stored and emailed to support", async () => {
+  const sent = [];
+  class EmailMessage { constructor(from, to, raw) { Object.assign(this, { from, to, raw }); } }
+  const env = { ...setup(), EmailMessage, SUPPORT_EMAIL: { send: async (m) => sent.push(m) } };
+  const body = "# Alloy diagnostic report\n\nGame: Cyberpunk 2077 é\n" + "log line\n".repeat(20000);
+  const response = await postTo(env, "/api/feedback/diagnostics", { game: "Cyberpunk 2077", alloyVersion: "1.1", note: "Crashes with ray tracing", body });
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), { ok: true, emailed: true });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, "support@flake.co.in");
+  assert.match(sent[0].raw, /Subject: =\?UTF-8\?B\?/);
+  const attached = sent[0].raw.split("Content-Transfer-Encoding: base64\r\n\r\n")[2].split("\r\n--")[0].replace(/\r\n/g, "");
+  assert.equal(new TextDecoder().decode(Uint8Array.from(atob(attached), (c) => c.charCodeAt(0))), body.trim());
+
+  const list = await (await get(env, "/api/feedback/diagnostics")).json();
+  assert.equal(list.diagnostics.length, 1);
+  assert.equal(list.diagnostics[0].emailed, 1);
+  assert.equal(list.diagnostics[0].body, undefined);
+  const one = await (await get(env, "/api/feedback/diagnostics/" + list.diagnostics[0].id)).json();
+  assert.equal(one.body, body.trim());
+  assert.equal((await get(env, "/api/feedback/diagnostics", null)).status, 401);
+  assert.equal((await get(env, "/api/feedback/diagnostics/" + one.id, TOKEN, "DELETE")).status, 200);
+});
+
+test("diagnostics are kept even when there is no email set up, and refused when empty", async () => {
+  const env = setup();
+  const response = await postTo(env, "/api/feedback/diagnostics", { game: "Portal", alloyVersion: "1.1", note: "", body: "report" });
+  assert.deepEqual(await response.json(), { ok: true, emailed: false });
+  assert.equal((await postTo(env, "/api/feedback/diagnostics", { game: "", body: "x" })).status, 400);
+  assert.equal((await postTo(env, "/api/feedback/diagnostics", { game: "A", body: "" })).status, 400);
+  assert.equal((await postTo(env, "/api/feedback/diagnostics", { game: "A", body: "x".repeat(470_000) })).status, 413);
 });

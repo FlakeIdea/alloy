@@ -7,6 +7,17 @@
 //                                      ?limit= (up to 1000). Token needed.
 //   GET    /api/feedback/summary       Per game: how many said yes and no, and the latest report. Token needed.
 //   DELETE /api/feedback/reports/<id>  Removes one report (spam). Token needed.
+//   POST   /api/feedback/usage         Alloy's daily count: {firstToday, firstThisWeek, firstThisMonth, firstEver,
+//                                      version}. Open to everyone. Only adds one to totals for today (UTC); no id, no
+//                                      IP address, nothing that tells Macs apart is stored.
+//   GET    /api/feedback/usage         The totals: active today, this week, this month, Macs counted, downloads.
+//                                      Token needed.
+//   POST   /api/feedback/diagnostics   A diagnostic report the person chose to send from Alloy's Diagnostics:
+//                                      {game, alloyVersion, note, body}. Stored, and emailed to SUPPORT_TO when the
+//                                      Worker has an Email Routing binding SUPPORT_EMAIL. Open to everyone.
+//   GET    /api/feedback/diagnostics   Reports sent, newest first (without the body). Token needed.
+//   GET    /api/feedback/diagnostics/<id>     One report with its body. Token needed.
+//   DELETE /api/feedback/diagnostics/<id>     Removes one. Token needed.
 //
 // Everything except POST /api/feedback needs the Worker secret ADMIN_TOKEN. A browser sends it as the password of a
 // standard sign-in prompt (HTTP Basic, any user name); scripts can send "Authorization: Bearer <token>". Without it,
@@ -15,6 +26,8 @@
 export const MAX_GAME = 200;
 export const MAX_REVIEW = 2000;
 const MAX_BODY = 8192;
+export const MAX_DIAGNOSTICS = 450_000;
+export const USAGE_KINDS = { firstToday: "day", firstThisWeek: "week", firstThisMonth: "month", firstEver: "first" };
 const MIN_TOKEN = 24;
 const REALM = 'Basic realm="Alloy game reports", charset="UTF-8"';
 
@@ -44,6 +57,19 @@ async function route(request, env) {
   }
   if (path === "/api/feedback/reports" && method === "GET") return authorized(request, env, () => listReports(url, env));
   if (path === "/api/feedback/summary" && method === "GET") return authorized(request, env, () => summary(env));
+  if (path === "/api/feedback/usage") {
+    if (method === "POST") return countUse(request, env);
+    if (method === "GET") return authorized(request, env, () => usageTotals(env));
+    return json({ error: "use POST" }, 405, { Allow: "POST, GET" });
+  }
+  if (path === "/api/feedback/diagnostics") {
+    if (method === "POST") return receiveDiagnostics(request, env);
+    if (method === "GET") return authorized(request, env, () => listDiagnostics(env));
+    return json({ error: "use POST" }, 405, { Allow: "POST, GET" });
+  }
+  const diag = path.match(/^\/api\/feedback\/diagnostics\/(\d{1,15})$/);
+  if (diag && method === "GET") return authorized(request, env, () => oneDiagnostics(Number(diag[1]), env));
+  if (diag && method === "DELETE") return authorized(request, env, () => removeDiagnostics(Number(diag[1]), env));
   const one = path.match(/^\/api\/feedback\/reports\/(\d{1,15})$/);
   if (one && method === "DELETE") return authorized(request, env, () => removeReport(Number(one[1]), env));
   return json({ error: "not found" }, 404);
@@ -91,6 +117,187 @@ async function submit(request, env) {
     .bind(new Date().toISOString(), report.game, report.worked ? 1 : 0, report.review)
     .run();
   return json({ ok: true }, 201);
+}
+
+// MARK: Daily count
+
+/** Reads a JSON body of at most `limit` characters, or answers why not. */
+async function readJSON(request, limit) {
+  if (!(request.headers.get("Content-Type") || "").toLowerCase().startsWith("application/json")) {
+    return { response: json({ error: "send JSON" }, 415) };
+  }
+  if (Number(request.headers.get("Content-Length") || 0) > limit) return { response: json({ error: "too large" }, 413) };
+  const text = await request.text();
+  if (text.length > limit) return { response: json({ error: "too large" }, 413) };
+  try {
+    const body = JSON.parse(text);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return { response: json({ error: "expected a JSON object" }, 400) };
+    return { body };
+  } catch { return { response: json({ error: "not valid JSON" }, 400) }; }
+}
+
+export function validateUsage(body) {
+  const kinds = [];
+  for (const [field, kind] of Object.entries(USAGE_KINDS)) {
+    if (typeof body[field] !== "boolean") return { error: `${field} must be true or false` };
+    if (body[field]) kinds.push(kind);
+  }
+  const version = typeof body.version === "string" ? body.version.trim() : "";
+  if (!/^[0-9A-Za-z.\- ()]{1,20}$/.test(version)) return { error: "version is not a version" };
+  if (!kinds.includes("day")) return { error: "only a first count of the day is counted" };
+  return { kinds, version };
+}
+
+async function countUse(request, env) {
+  const { body, response } = await readJSON(request, 512);
+  if (response) return response;
+  const { kinds, version, error } = validateUsage(body);
+  if (error) return json({ error }, 400);
+  const day = new Date().toISOString().slice(0, 10);
+  for (const kind of kinds) {
+    await env.DB.prepare(
+      `INSERT INTO usage (day, kind, version, count) VALUES (?1, ?2, ?3, 1)
+       ON CONFLICT (day, kind, version) DO UPDATE SET count = count + 1`).bind(day, kind, version).run();
+  }
+  return json({ ok: true }, 201);
+}
+
+/** Monday of this ISO week and the first of this month, UTC, as YYYY-MM-DD. */
+export function periodStarts(now = new Date()) {
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const monday = new Date(today.getTime() - ((today.getUTCDay() + 6) % 7) * 86_400_000);
+  const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  return { today: today.toISOString().slice(0, 10), week: monday.toISOString().slice(0, 10), month: month.toISOString().slice(0, 10) };
+}
+
+async function usageTotals(env, now = new Date()) {
+  const p = periodStarts(now);
+  const sum = async (kind, from) => {
+    const { results } = await env.DB.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM usage WHERE kind = ?1 AND day >= ?2")
+      .bind(kind, from).all();
+    return Number(results[0].n);
+  };
+  const daily = (await env.DB.prepare(
+    "SELECT day, SUM(count) AS n FROM usage WHERE kind = 'day' AND day >= ?1 GROUP BY day ORDER BY day")
+    .bind(new Date(now.getTime() - 29 * 86_400_000).toISOString().slice(0, 10)).all()).results;
+  const versions = (await env.DB.prepare(
+    "SELECT version, SUM(count) AS n FROM usage WHERE kind = 'month' AND day >= ?1 GROUP BY version ORDER BY n DESC")
+    .bind(p.month).all()).results;
+  return json({
+    today: await sum("day", p.today), week: await sum("week", p.week), month: await sum("month", p.month),
+    macs: await sum("first", "0000-00-00"), daily, versions, downloads: await downloads(env),
+  });
+}
+
+/** Downloads counted elsewhere: the game engine on GitHub (every Mac that set Alloy up downloads it once per engine
+ *  update) and, when GOATCOUNTER_SITE and GOATCOUNTER_TOKEN are set, clicks on the website's download buttons. */
+async function downloads(env) {
+  const out = { engine: null, website: null };
+  const fetcher = env.fetch || fetch;
+  try {
+    const repo = env.ENGINE_REPO || "FlakeIdea/alloy-engine";
+    const response = await fetcher(`https://api.github.com/repos/${repo}/releases?per_page=100`,
+      { headers: { "User-Agent": "alloy-feedback", Accept: "application/vnd.github+json" } });
+    if (response.ok) {
+      let total = 0;
+      for (const release of await response.json()) {
+        for (const asset of release.assets || []) if (/\.tar\.xz$/.test(asset.name)) total += asset.download_count || 0;
+      }
+      out.engine = total;
+    }
+  } catch {}
+  if (env.GOATCOUNTER_SITE && env.GOATCOUNTER_TOKEN) {
+    try {
+      const response = await fetcher(`https://${env.GOATCOUNTER_SITE}.goatcounter.com/api/v0/stats/hits?start=2020-01-01&limit=100`,
+        { headers: { Authorization: "Bearer " + env.GOATCOUNTER_TOKEN, "Content-Type": "application/json" } });
+      if (response.ok) {
+        const body = await response.json();
+        out.website = (body.hits || []).filter((h) => /download/i.test(h.path || ""))
+          .reduce((n, h) => n + Number(h.count ?? h.count_unique ?? 0), 0);
+      }
+    } catch {}
+  }
+  return out;
+}
+
+// MARK: Diagnostics sent from Alloy
+
+export function validateDiagnostics(body) {
+  const text = (v, max) => (typeof v === "string" ? v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim() : "").slice(0, max);
+  const report = { game: text(body.game, MAX_GAME), alloyVersion: text(body.alloyVersion, 40), note: text(body.note, 4000),
+                   body: text(body.body, MAX_DIAGNOSTICS) };
+  if (!report.game) return { error: "game is required" };
+  if (!report.body) return { error: "body is required" };
+  return { report };
+}
+
+async function receiveDiagnostics(request, env) {
+  const { body, response } = await readJSON(request, MAX_DIAGNOSTICS + 10_000);
+  if (response) return response;
+  const { report, error } = validateDiagnostics(body);
+  if (error) return json({ error }, 400);
+  const created = new Date().toISOString();
+  const result = await env.DB.prepare(
+    "INSERT INTO diagnostics (created_at, game, alloy_version, note, body, emailed) VALUES (?1, ?2, ?3, ?4, ?5, 0)")
+    .bind(created, report.game, report.alloyVersion, report.note, report.body).run();
+  let emailed = false;
+  if (env.SUPPORT_EMAIL) {
+    try {
+      await sendEmail(env, report, created);
+      emailed = true;
+      const { results } = await env.DB.prepare("SELECT MAX(id) AS id FROM diagnostics").all();
+      await env.DB.prepare("UPDATE diagnostics SET emailed = 1 WHERE id = ?1").bind(results[0].id).run();
+    } catch (e) { console.error("email failed: " + (e && e.message)); }
+  }
+  return json({ ok: true, emailed }, 201);
+}
+
+/** A plain-text email with the report attached, sent through Cloudflare Email Routing (`send_email` binding). */
+export function emailText(report, created, from, to) {
+  const b64 = (s) => {
+    const bytes = new TextEncoder().encode(s);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+  };
+  const wrap = (s) => s.replace(/.{1,76}/g, (line) => line + "\r\n");
+  const subject = `Alloy diagnostics: ${report.game} (Alloy ${report.alloyVersion || "?"})`.replace(/[\r\n]/g, " ");
+  const boundary = "alloy-" + crypto.randomUUID();
+  const intro = `Sent from Alloy's Diagnostics at ${created}.\n\nGame: ${report.game}\nAlloy: ${report.alloyVersion}\n\n`
+    + (report.note ? `What happened, in their words:\n${report.note}\n\n` : "") + "The full report is attached.\n";
+  const name = report.game.replace(/[^A-Za-z0-9 ._-]/g, "").slice(0, 60).trim() || "game";
+  return [
+    `From: Alloy diagnostics <${from}>`, `To: ${to}`, `Subject: =?UTF-8?B?${b64(subject)}?=`,
+    `Date: ${new Date(created).toUTCString()}`, `Message-ID: <${crypto.randomUUID()}@${from.split("@")[1]}>`,
+    "MIME-Version: 1.0", `Content-Type: multipart/mixed; boundary="${boundary}"`, "",
+    `--${boundary}`, "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: base64", "", wrap(b64(intro)),
+    `--${boundary}`, `Content-Type: text/markdown; charset=utf-8; name="Alloy report - ${name}.md"`,
+    `Content-Disposition: attachment; filename="Alloy report - ${name}.md"`, "Content-Transfer-Encoding: base64", "",
+    wrap(b64(report.body)), `--${boundary}--`, "",
+  ].join("\r\n");
+}
+
+async function sendEmail(env, report, created) {
+  const from = env.SUPPORT_FROM || "alloy@flake.co.in";
+  const to = env.SUPPORT_TO || "support@flake.co.in";
+  const EmailMessage = env.EmailMessage || (await import("cloudflare:email")).EmailMessage;
+  await env.SUPPORT_EMAIL.send(new EmailMessage(from, to, emailText(report, created, from, to)));
+}
+
+async function listDiagnostics(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, created_at, game, alloy_version, note, emailed, length(body) AS size FROM diagnostics ORDER BY id DESC LIMIT 500").all();
+  return json({ diagnostics: results });
+}
+
+async function oneDiagnostics(id, env) {
+  const { results } = await env.DB.prepare("SELECT * FROM diagnostics WHERE id = ?1").bind(id).all();
+  return results.length ? json(results[0]) : json({ error: "no such report" }, 404);
+}
+
+async function removeDiagnostics(id, env) {
+  const result = await env.DB.prepare("DELETE FROM diagnostics WHERE id = ?1").bind(id).run();
+  return (result.meta && result.meta.changes) ? json({ ok: true }) : json({ error: "no such report" }, 404);
 }
 
 // MARK: Reading reports
@@ -191,7 +398,7 @@ const ADMIN_HTML = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Alloy game reports</title>
+<title>Alloy admin</title>
 <style>
   :root { --bg: #f7f7f8; --card: #fff; --text: #1d1d1f; --muted: #6e6e73; --line: #e3e3e6; --accent: #3a6df0;
           --yes: #1f8a4c; --no: #c23b32; --chip: #eef0f4; color-scheme: light; }
@@ -231,13 +438,46 @@ const ADMIN_HTML = `<!doctype html>
   .muted { color: var(--muted); }
   .error { color: var(--no); }
   [hidden] { display: none !important; }
+  .bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; margin-top: 12px; }
+  .bars div { flex: 1; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 2px; opacity: .85; }
+  .axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-top: 4px; }
+  dialog { max-width: min(960px, 94vw); width: 100%; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--text); padding: 0; }
+  dialog header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); gap: 12px; }
+  dialog pre { margin: 0; padding: 16px; max-height: 70vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, Menlo, monospace; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Alloy game reports</h1>
-  <p class="lead">Answers to “Did the game work well?” sent from Alloy after someone plays a game.</p>
+  <h1>Alloy</h1>
+  <p class="lead">How many Macs use Alloy, diagnostics people chose to send, and answers to “Did the game work well?”.</p>
 
+  <h2>People using Alloy</h2>
+  <p class="muted" style="margin-top:-4px">Counted once a day per Mac, with no id: these are totals, not people we can tell apart. Days, weeks and months are UTC. Macs counted starts with Alloy 1.1.</p>
+  <div class="stats">
+    <div class="card stat"><b id="uToday">–</b><span>active today</span></div>
+    <div class="card stat"><b id="uWeek">–</b><span>active this week</span></div>
+    <div class="card stat"><b id="uMonth">–</b><span>active this month</span></div>
+    <div class="card stat"><b id="uMacs">–</b><span>Macs counted (since 1.1)</span></div>
+    <div class="card stat"><b id="uEngine">–</b><span>engine downloads (GitHub)</span></div>
+    <div class="card stat"><b id="uSite">–</b><span>website downloads</span></div>
+  </div>
+  <div class="card" style="margin-top:10px">
+    <span class="muted">Active each day, last 30 days</span>
+    <div class="bars" id="uBars"></div>
+    <div class="axis"><span id="uFrom"></span><span id="uVersions"></span><span>today</span></div>
+  </div>
+
+  <h2>Diagnostics sent from Alloy</h2>
+  <div class="card scroll">
+    <table>
+      <thead><tr><th>When</th><th>Game</th><th>Alloy</th><th>What happened</th><th>Emailed</th><th></th></tr></thead>
+      <tbody id="diags"></tbody>
+    </table>
+    <p id="diagsEmpty" class="muted" hidden>None yet.</p>
+  </div>
+  <dialog id="diagView"><header><b id="diagTitle"></b><span class="row"><button class="plain" id="diagCopy" type="button">Copy</button><button class="plain" id="diagClose" type="button">Close</button></span></header><pre id="diagBody"></pre></dialog>
+
+  <h2>Game reports</h2>
   <section id="app">
     <div class="row">
       <input id="search" type="search" placeholder="Filter by game name" aria-label="Filter by game name">
@@ -336,10 +576,50 @@ const ADMIN_HTML = `<!doctype html>
     return tr;
   }
 
+  async function loadUsage() {
+    const u = await call("/usage");
+    $("uToday").textContent = u.today; $("uWeek").textContent = u.week; $("uMonth").textContent = u.month; $("uMacs").textContent = u.macs;
+    $("uEngine").textContent = u.downloads.engine ?? "–";
+    $("uSite").textContent = u.downloads.website ?? "set GOATCOUNTER_TOKEN";
+    const byDay = new Map(u.daily.map((d) => [d.day, d.n])), bars = $("uBars"); bars.replaceChildren();
+    const days = [...Array(30)].map((_, i) => new Date(Date.now() - (29 - i) * 86400000).toISOString().slice(0, 10));
+    const most = Math.max(1, ...days.map((d) => byDay.get(d) || 0));
+    for (const d of days) { const b = el("div"); b.style.height = ((byDay.get(d) || 0) / most * 100) + "%"; b.title = d + ": " + (byDay.get(d) || 0); bars.append(b); }
+    $("uFrom").textContent = days[0];
+    $("uVersions").textContent = u.versions.length ? "This month: " + u.versions.map((v) => "Alloy " + v.version + " " + v.n).join(" · ") : "";
+  }
+
+  async function loadDiagnostics() {
+    const list = (await call("/diagnostics")).diagnostics, tbody = $("diags"); tbody.replaceChildren();
+    $("diagsEmpty").hidden = list.length > 0;
+    for (const d of list) {
+      const tr = el("tr"), actions = el("td"), view = el("button", "View", "link"), del = el("button", "Delete", "link");
+      view.type = del.type = "button";
+      view.onclick = async () => {
+        try {
+          const full = await call("/diagnostics/" + d.id);
+          $("diagTitle").textContent = full.game + " · Alloy " + full.alloy_version + " · " + when(full.created_at);
+          $("diagBody").textContent = (full.note ? "What happened: " + full.note + "\n\n" : "") + full.body;
+          $("diagView").showModal();
+        } catch (e) { $("error").textContent = e.message; }
+      };
+      del.onclick = async () => {
+        if (!confirm("Delete this diagnostic report? This can’t be undone.")) return;
+        try { await call("/diagnostics/" + d.id, { method: "DELETE" }); tr.remove(); } catch (e) { $("error").textContent = e.message; }
+      };
+      actions.append(view, del);
+      tr.append(el("td", when(d.created_at), "when"), el("td", d.game), el("td", d.alloy_version, "num"),
+                el("td", d.note || "", "review"), el("td", d.emailed ? "Yes" : "No"), actions);
+      tbody.append(tr);
+    }
+  }
+
   async function refresh() {
     $("error").textContent = "";
-    try { await Promise.all([loadSummary(), loadReports(true)]); } catch (e) { $("error").textContent = e.message; }
+    try { await Promise.all([loadUsage(), loadDiagnostics(), loadSummary(), loadReports(true)]); } catch (e) { $("error").textContent = e.message; }
   }
+  $("diagClose").onclick = () => $("diagView").close();
+  $("diagCopy").onclick = () => navigator.clipboard.writeText($("diagBody").textContent);
 
   function csv() {
     const quote = (v) => { const s = v == null ? "" : String(v); return /^[=+\\-@\\t\\r]/.test(s) ? '"\\'' + s.replace(/"/g, '""') + '"' : '"' + s.replace(/"/g, '""') + '"'; };
