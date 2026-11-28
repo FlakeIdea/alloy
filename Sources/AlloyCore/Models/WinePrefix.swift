@@ -148,8 +148,11 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var displayName: String {
-        if let customName { return version.map { "\(customName) · Wine \($0)" } ?? customName }
-        return version.map { "\(kind.displayName) \($0)" } ?? kind.displayName
+        // Game Porting Toolkit's Wine says "7.7 (Game Porting Toolkit 1.1)" whatever the toolkit's version; that note is
+        // left out (the toolkit's real version is in its name).
+        let shown = version?.replacingOccurrences(of: #"\s*\(Game Porting Toolkit[^)]*\)"#, with: "", options: .regularExpression)
+        if let customName { return shown.map { "\(customName) · Wine \($0)" } ?? customName }
+        return shown.map { "\(kind.displayName) \($0)" } ?? kind.displayName
     }
 
     public var requiresRosetta: Bool {

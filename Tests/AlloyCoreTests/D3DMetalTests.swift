@@ -51,7 +51,7 @@ import Testing
                                   versionProbe: { _ in "7.7" })
         let found = try #require(backend.discoverRuntimes().first)
         #expect(found.hasD3DMetal)
-        #expect(found.displayName == "Alloy · GPTK 3.0 · Wine 7.7")
+        #expect(found.displayName == "GPTK 3.0 · Wine 7.7")
         #expect(backend.capabilities(of: found).status(of: .d3dMetal) == .available)
         #expect(D3DMetalImporter.manifest(for: found)?.d3dMetalVersion == "3.0")
     }
@@ -101,7 +101,7 @@ import Testing
                                   versionProbe: { _ in "11.0" })
         let found = try #require(backend.discoverRuntimes().first)
         #expect(found.kind == .custom)
-        #expect(found.displayName == "Alloy · CrossOver 26.3 source build · Wine 11.0")
+        #expect(found.displayName == "CrossOver 26.3 source build · Wine 11.0")
         #expect(D3DMetalImporter.isLayerableBase(found) && D3DMetalImporter.isPlainManagedBuild(found))
         #expect(throws: AlloyError.self) {
             try WineBuildImporter.importBuild(root: dir.url.appendingPathComponent("nope"), name: "x", source: "t", runtimesDirectory: runtimes)

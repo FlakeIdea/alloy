@@ -28,4 +28,16 @@ public enum EngineUpdate {
         if let own = marker(current), own.installedAt >= newestMarker.installedAt { return nil }
         return newest
     }
+
+    /// Game engines from Alloy's packages that a newer one of the same kind replaces: what Alloy offers to remove
+    /// after it installs a new engine. Engines made on this Mac (D3DMetal) or found elsewhere are never included.
+    public static func superseded(among runtimes: [WineRuntime], managedDirectory: URL,
+                                  marker: (WineRuntime) -> RuntimeInstaller.Marker? = { EngineUpdate.marker(of: $0) }) -> [WineRuntime] {
+        let packaged = runtimes.filter { marker($0) != nil }
+        guard let newest = packaged.filter({ $0.hasDXMT && !$0.hasD3DMetal })
+                .max(by: { marker($0)!.installedAt < marker($1)!.installedAt }) else { return [] }
+        return packaged.filter { r in
+            r.id != newest.id && newer(than: r, among: runtimes, managedDirectory: managedDirectory, marker: marker)?.id == newest.id
+        }
+    }
 }

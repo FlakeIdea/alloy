@@ -35,6 +35,20 @@ import Testing
         #expect(update(elsewhere) == nil)     // only engines in Alloy's own folder
     }
 
+    @Test func offersToRemoveOnlyOlderPackagedBuildsOfTheNewestEngine() {
+        let dir = TempDir()
+        let managed = dir.url.appendingPathComponent("Runtimes")
+        let built = engine(dir, "dxmt-0-80-local")
+        let first = engine(dir, "alloy-dxmt-1"), old = engine(dir, "alloy-dxmt-2"), new = engine(dir, "alloy-dxmt-3")
+        let d3dm = engine(dir, "d3dmetal-4", d3dMetal: true)
+        let wine10 = engine(dir, "dxmt-wine10", version: "10.0")
+        let markers = [first.id: marker("dxmt-0.80-cx26.3-1", 50), old.id: marker("dxmt-0.80-cx26.3-2", 100),
+                       new.id: marker("dxmt-0.80-cx26.3-3", 200), wine10.id: marker("dxmt-0.80-wine10-1", 10)]
+        let gone = EngineUpdate.superseded(among: [built, first, old, new, d3dm, wine10], managedDirectory: managed) { markers[$0.id] }
+        #expect(Set(gone.map(\.id)) == [first.id, old.id])
+        #expect(EngineUpdate.superseded(among: [new, built], managedDirectory: managed) { markers[$0.id] }.isEmpty)
+    }
+
     @Test func readsThePackageMarkerBesideTheEngine() throws {
         let dir = TempDir()
         let r = engine(dir, "alloy-dxmt-3")

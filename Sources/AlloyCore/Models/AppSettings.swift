@@ -28,6 +28,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var backupSaves: Bool?
     /// After a game ends, ask whether it worked well (`GameFeedback`); answers are sent to Flake only when given.
     public var askHowGamesRan: Bool
+    /// Look up banners and box art for games without any on the Mac, on Steam's public store (`OnlineArtwork`):
+    /// sends the game's name only.
+    public var findArtworkOnline: Bool
+    /// Once a day, add one to Flake's count of Macs using Alloy (`UsageCount`). Nothing that identifies the Mac or
+    /// the person is sent or stored.
+    public var countActiveUse: Bool
+    /// Older game engines the person chose to keep when asked to remove them (their package ids).
+    public var keptEngines: [String]
     public var backsUpSaves: Bool { backupSaves ?? true }
 
     /// The components manifest: the override, else the address the release was built with (Info.plist).
@@ -61,6 +69,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         rayTracingOverlay = true
         backupSaves = nil
         askHowGamesRan = true
+        findArtworkOnline = true
+        countActiveUse = true
+        keptEngines = []
     }
 
     public init(from decoder: Decoder) throws {
@@ -81,6 +92,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         rayTracingOverlay = try c.decodeIfPresent(Bool.self, forKey: .rayTracingOverlay) ?? true
         backupSaves = try c.decodeIfPresent(Bool.self, forKey: .backupSaves)
         askHowGamesRan = try c.decodeIfPresent(Bool.self, forKey: .askHowGamesRan) ?? true
+        findArtworkOnline = try c.decodeIfPresent(Bool.self, forKey: .findArtworkOnline) ?? true
+        countActiveUse = try c.decodeIfPresent(Bool.self, forKey: .countActiveUse) ?? true
+        keptEngines = try c.decodeIfPresent([String].self, forKey: .keptEngines) ?? []
     }
 }
 

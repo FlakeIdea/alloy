@@ -59,7 +59,9 @@ public struct WineBackend: CompatibilityBackend {
                 let name = app.deletingPathExtension().lastPathComponent.lowercased()
                 guard name.contains("wine") || name.contains("game porting toolkit") else { continue }
                 // CrossOver is deliberately excluded: its Wine is licensed with the CrossOver product.
-                consider(root: app.appendingPathComponent("Contents/Resources/wine"), kind: Self.kind(forAppName: name))
+                let kind = Self.kind(forAppName: name)
+                consider(root: app.appendingPathComponent("Contents/Resources/wine"), kind: kind,
+                         name: kind == .gamePortingToolkit ? Self.toolkitName(app: app) : nil)
             }
         }
         for root in installRoots {
@@ -75,7 +77,7 @@ public struct WineBackend: CompatibilityBackend {
                 let layer = manifest?.translationLayer.flatMap(TranslationLayer.init(rawValue:)) ?? .d3dMetal
                 let kind: RuntimeKind = layer == .d3dMetal ? .gamePortingToolkit : .custom
                 consider(root: folder.appendingPathComponent("wine"), kind: kind,
-                         name: manifest.map { "Alloy · \($0.name)" })
+                         name: manifest.map { Self.engineName($0.name, folder: folder) })
             }
         }
         return found
@@ -123,6 +125,31 @@ public struct WineBackend: CompatibilityBackend {
                            hasFrameLatencyOption: hasLatency,
                            hasScrollSpeedOption: winemac.range(of: Data(ScrollSpeed.variable.utf8)) != nil,
                            hasLargeAddressOption: ntdll.range(of: Data(LargeAddressSpace.variable.utf8)) != nil)
+    }
+
+    /// "Game Porting Toolkit 3.0-3 · D3DMetal 3.0", from the app's and D3DMetal's own version numbers. Its Wine
+    /// reports itself as "7.7 (Game Porting Toolkit 1.1)" whatever the toolkit's version, so that isn't used.
+    static func toolkitName(app: URL) -> String {
+        func version(_ plist: URL) -> String? {
+            (NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        var name = "Game Porting Toolkit"
+        if let v = version(app.appendingPathComponent("Contents/Info.plist")) { name += " \(v)" }
+        let framework = app.appendingPathComponent("Contents/Resources/wine/lib/external/D3DMetal.framework")
+        let plist = [framework.appendingPathComponent("Resources/Info.plist"), framework.appendingPathComponent("Versions/A/Resources/Info.plist"),
+                     framework.appendingPathComponent("Info.plist")].first { FileManager.default.fileExists(atPath: $0.path) }
+        if let plist, let v = version(plist) { name += " · D3DMetal \(v)" }
+        return name
+    }
+
+    /// An engine in Alloy's own folder, with its build number when it came as a package ("… · build 10"), so
+    /// several builds of the same engine can be told apart.
+    static func engineName(_ name: String, folder: URL) -> String {
+        let marker = folder.appendingPathComponent(RuntimeInstaller.markerName)
+        guard let data = FileManager.default.contents(atPath: marker.path),
+              let id = (try? RuntimeInstaller.decoder.decode(RuntimeInstaller.Marker.self, from: data))?.id,
+              let build = id.split(separator: "-").last, build.allSatisfy(\.isNumber) else { return name }
+        return "\(name) · build \(build)"
     }
 
     static func kind(forAppName name: String) -> RuntimeKind {
