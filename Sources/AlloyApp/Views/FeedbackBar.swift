@@ -1,8 +1,8 @@
 import AlloyCore
 import SwiftUI
 
-/// "Did the game work well?" along the bottom of the Games page once a game has closed. Yes sends at once; No opens a
-/// box to say what went wrong; Not Now sends nothing and asks again after the next time the game is played.
+/// "Did the game work well?" along the bottom of the window once a game has closed. Yes sends at once; No opens a
+/// box to say what went wrong; Not Now sends nothing and keeps the question under Messages from Alloy.
 struct FeedbackBar: View {
     @EnvironmentObject var model: AppModel
     let pending: PendingFeedback
@@ -54,7 +54,9 @@ struct FeedbackBar: View {
                 .font(.caption).foregroundStyle(.tertiary)
         }
         .padding(16)
-        .glassCard(cornerRadius: 18)
+        .frame(maxWidth: 760)
+        .liquidGlass(RoundedRectangle(cornerRadius: 22, style: .continuous), tint: .black.opacity(0.5))
+        .shadow(color: .black.opacity(0.3), radius: 20, y: 8)
     }
 }
 
@@ -67,6 +69,7 @@ struct FeedbackThanks: View {
             Spacer()
         }
         .padding(14)
-        .glassCard(cornerRadius: 18)
+        .frame(maxWidth: 760)
+        .liquidGlass(RoundedRectangle(cornerRadius: 22, style: .continuous), tint: .black.opacity(0.5))
     }
 }

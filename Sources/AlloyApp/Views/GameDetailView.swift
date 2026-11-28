@@ -84,6 +84,7 @@ struct GameDetailView: View {
                 }
             }
             .padding(.horizontal, 36).padding(.top, 10).padding(.bottom, 110)
+            .centeredColumn(1100)
         }
         .ignoresSafeArea(edges: .top)
         .task(id: game.executableURL) {
@@ -150,6 +151,7 @@ struct GameHero<Controls: View>: View {
     let game: Game
     let state: LaunchState
     @ViewBuilder var controls: Controls
+    @Environment(\.windowHeight) private var windowHeight
 
     var body: some View {
         let images = model.cover(for: game)
@@ -179,8 +181,9 @@ struct GameHero<Controls: View>: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 40).padding(.bottom, 30)
+            .centeredColumn(1100)
         }
-        .frame(height: 440)
+        .frame(height: min(max(windowHeight * 0.5, 360), 600))
         .clipped()
         .overlay(alignment: .topLeading) {
             Button { withAnimation(.smooth) { model.selectedGameID = nil } } label: {
@@ -394,7 +397,7 @@ struct GraphicsCard: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("MetalFX scaling")
-                            Text(metalFXScalingNote(sharp: sharp)).font(.caption).foregroundStyle(.secondary)
+                            Text(metalFXScalingNote(sharp: sharp)).caption()
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
@@ -410,7 +413,7 @@ struct GraphicsCard: View {
                         Text("Compatibility mode")
                         Text(game.isApp ? "Turn on if the app's window is blank or draws incorrectly."
                              : "Turn on if the game won't start or draws incorrectly. Slower than the default Metal graphics.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .caption()
                     }
                     Spacer()
                     Toggle("Compatibility mode", isOn: Binding(get: { game.graphics.backend.isCompatibilityMode },
@@ -425,7 +428,7 @@ struct GraphicsCard: View {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Frame generation")
-                            Text(status.summary).font(.caption).foregroundStyle(.secondary)
+                            Text(status.summary).caption()
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
@@ -463,7 +466,7 @@ struct ScrollingCard: View {
                         Text("Scroll speed")
                         Text(caps.scrollSpeed ? ScrollSpeed.help
                              : "Needs the newer game engine. When it's installed, this page offers to move the game onto it.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .caption().fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     Picker("Scroll speed", selection: Binding(get: { game.scrollSpeedPercent },
@@ -592,7 +595,7 @@ struct DotNetRow: View {
                 Text(WindowsComponent.dotNet.displayName).bold()
                 Text(installed ? "Installed in \(prefix.name)."
                      : gameNeedsIt ? "This game is a .NET program, so it needs this." : "Only for games and launchers written in C# or XNA.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .caption()
             }
             Spacer()
             if status == nil && !installed {
@@ -624,13 +627,13 @@ struct VisualCppRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Microsoft Visual C++ 2015–2022 runtime").bold()
                 if let status {
-                    Text(status).font(.caption).foregroundStyle(.secondary)
+                    Text(status).caption()
                 } else if let version {
-                    Text("Installed in \(prefix.name) (\(version)).").font(.caption).foregroundStyle(.secondary)
+                    Text("Installed in \(prefix.name) (\(version)).").caption()
                 } else {
                     Text(gameNeedsIt ? "This game comes with Microsoft's installer, so it most likely needs it. Games without it ask for “Visual C++” or report a missing MSVCP140.dll."
                                      : "Needed by most recent games. Games without it ask for “Visual C++” or report a missing MSVCP140.dll.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .caption()
                 }
             }
             Spacer()
@@ -684,7 +687,7 @@ struct UpgradeBanner: View {
                 }
                 if needsNewEnvironment, let runtime = choice.runtime {
                     Text("Switching makes a new environment on \(runtime.displayName). The current environment stays on disk with its saves.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .caption()
                 }
             }
             Spacer()
@@ -732,15 +735,23 @@ struct GameEditor: View {
                             Text($0.relativePath).tag($0.relativePath)
                         }
                     }
+                    Text("The program Alloy starts. Change it if the game has a separate launcher or a 64-bit version.")
+                        .caption()
                     Picker("Environment", selection: $draft.prefixID) {
                         Text("None").tag(UUID?.none)
                         ForEach(model.ownPrefixes) { Text($0.name).tag(UUID?.some($0.id)) }
                     }
-                    Picker("Wine runtime", selection: $draft.runtimeID) {
-                        Text("Default").tag(String?.none)
+                    Text("The Windows setup the game runs in, with its own C: drive, registry and saves. Games in the same environment share them, like Steam games do.")
+                        .caption()
+                    Picker("Engine", selection: $draft.runtimeID) {
+                        Text("The environment's engine").tag(String?.none)
                         ForEach(model.runtimes) { Text($0.displayName).tag(String?.some($0.id)) }
                     }
+                    Text("Leave this on the environment's engine. To use a graphics path from another engine, pick it under Graphics backend below and Alloy moves the game for you.")
+                        .caption()
                     TextField("Launch arguments", text: $argumentText, prompt: Text("e.g. -dx11 -windowed"))
+                    Text("Extra words added after the program's name when it starts, as a game's shortcut would on Windows. Leave empty unless a guide tells you to add one.")
+                        .caption()
                     HStack {
                         Text("Artwork")
                         Spacer()
@@ -775,11 +786,13 @@ struct GameEditor: View {
                                 }
                             }
                         }
+                        Text("How the game's DirectX graphics become Metal. DXMT is fastest for DirectX 10 and 11; D3DMetal (from Apple) runs DirectX 11 and 12; Compatibility (WineD3D) is slower but works with more old games. Picking one switches the game straight away.")
+                            .caption()
                         if model.importingD3DMetal {
-                            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Adding D3DMetal…").font(.caption).foregroundStyle(.secondary) }
+                            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Adding D3DMetal…").caption() }
                         } else if let switched, switched == draft.graphics.backend {
                             Text("\(draft.name) now runs on \(switched.displayName) in its own environment. Alloy sets it up when you press Play; the previous environment stays with its saves.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .caption()
                         }
                         if case .experimental(let note) = caps.status(of: draft.graphics.backend) {
                             Label { Text(note) } icon: { Icon("exclamationmark.triangle") }.font(.caption).foregroundStyle(Theme.warning)
@@ -787,12 +800,14 @@ struct GameEditor: View {
                         Picker("Preset", selection: $draft.graphics.preset) {
                             ForEach(QualityPreset.allCases) { Text($0.displayName).tag($0) }
                         }
-                        Text(draft.graphics.preset.summary).font(.caption).foregroundStyle(.secondary)
+                        Text(draft.graphics.preset.summary).caption()
                         Picker("Target frame rate", selection: $draft.graphics.targetFPS) {
                             ForEach(targetChoices(current: draft.graphics.targetFPS), id: \.self) { fps in
                                 Text("\(fps) FPS (\(String(format: "%.2f", 1000.0 / Double(fps))) ms)").tag(fps)
                             }
                         }
+                        Text("The frame rate the preset aims for. Lower it to keep a game steady on a busy scene, or to save battery.")
+                            .caption()
                         if FrameRateCap.isSupported(by: draft.graphics.backend) {
                             Picker("Frame rate cap", selection: $draft.graphics.frameRateCap) {
                                 Text("Display maximum (\(DisplayInfo.refreshRate()) FPS)").tag(FrameRateCap.displayMaximum)
@@ -802,12 +817,14 @@ struct GameEditor: View {
                                 Text("Off").tag(FrameRateCap.off)
                             }
                             Text("A game that renders faster than the display shows its frames unevenly, which looks like stutter. The display maximum is the smoothest; the in-game limit can stay on Unlimited.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .caption()
                         }
                         Toggle("Force DirectX 11 (-dx11, Unreal Engine)", isOn: $draft.graphics.forceDX11)
+                        Text("Asks the game to use DirectX 11 instead of 12. Many Unreal Engine games then run on DXMT, which is often faster and steadier than DirectX 12.")
+                            .caption()
                         if caps.metalFXUpscaling.contains(draft.graphics.backend) {
                             Toggle("DLSS → MetalFX", isOn: $draft.graphics.dlss)
-                            Text(dlssNote(caps)).font(.caption).foregroundStyle(.secondary)
+                            Text(dlssNote(caps)).caption()
                         }
                         if caps.metalFXSpatialUpscaling.contains(draft.graphics.backend) {
                             Picker("MetalFX upscaling", selection: $draft.graphics.metalFXSpatialFactor) {
@@ -816,39 +833,43 @@ struct GameEditor: View {
                                     Text(MetalFXSpatialUpscaling.displayName(factor)).tag(Double?.some(factor))
                                 }
                             }
-                            Text(spatialNote).font(.caption).foregroundStyle(.secondary)
+                            Text(spatialNote).caption()
                         }
                         if caps.frameQueue.contains(draft.graphics.backend) {
                             Picker("Frames prepared ahead", selection: $draft.graphics.frameQueue) {
                                 ForEach(FrameQueue.allCases) { Text($0.displayName).tag($0) }
                             }
-                            Text(FrameQueue.help).font(.caption).foregroundStyle(.secondary)
+                            Text(FrameQueue.help).caption()
                         }
                         if caps.supportsMetalHUD {
                             Toggle("Show metrics when the game starts", isOn: $draft.graphics.metalHUD)
                             Text(model.settings.metricsShortcut
                                  ? "Metrics show FPS, frame time, memory and resolution. Press \(MetricsHotKey.display) while playing to show or hide them. \(MetricsHUD.resolutionHelp)"
                                  : "Metrics show FPS, frame time, memory and resolution. Turn on the metrics shortcut in Settings to show them while playing. \(MetricsHUD.resolutionHelp)")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .caption()
                         }
                         if caps.supportsAVXAdvertisement {
                             Toggle("Advertise AVX to the game (Rosetta 2)", isOn: $draft.graphics.advertiseAVX)
+                            Text("Tells the game the processor supports AVX, which Rosetta 2 can translate. Some newer games refuse to start without it. Leave on.")
+                                .caption()
                         }
                         // Shown for 32-bit games, and when the traits aren't known yet.
                         if caps.largeAddressSpace && (traits.map { $0.machine == .x86 } ?? true) {
                             Toggle("More memory for 32-bit games", isOn: $draft.largeAddressSpace)
-                            Text(LargeAddressSpace.help).font(.caption).foregroundStyle(.secondary)
+                            Text(LargeAddressSpace.help).caption()
                         }
                         if caps.rayTracing.contains(draft.graphics.backend) {
                             Toggle("Hardware ray tracing (DirectX 12 games)", isOn: $draft.rayTracing)
-                            Text(RayTracing.help).font(.caption).foregroundStyle(.secondary)
+                            Text(RayTracing.help).caption()
                         } else if RayTracing.thisMacHasHardwareRayTracing && draft.graphics.backend == .dxmt {
-                            Text(RayTracing.needsD3DMetal).font(.caption).foregroundStyle(.secondary)
+                            Text(RayTracing.needsD3DMetal).caption()
                         }
                         if caps.syncModes.count > 1 {
                             Picker("Synchronisation", selection: $draft.graphics.syncMode) {
                                 ForEach(caps.syncModes, id: \.self) { Text($0.displayName).tag($0) }
                             }
+                            Text("How the game's threads wait for each other. The default (MSync) is the fastest on macOS. Try another only if a game freezes or crashes at the same moment every time.")
+                                .caption()
                         }
                         if draft.graphics.backend == .dxvk {
                             TextField("DXVK shader cache folder", text: Binding(
@@ -857,7 +878,7 @@ struct GameEditor: View {
                         }
                     }
                     Text("These are launch-level settings. In-game settings (shadows, textures, resolution) are set inside the game; the Performance page records and compares them.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .caption()
                 } else {
                     Text("Install a Wine runtime to see the graphics options it supports.").foregroundStyle(Theme.warning)
                 }
@@ -1002,7 +1023,7 @@ struct ExtraDLLsPanel: View {
                     HStack(spacing: 10) {
                         Icon(.box).foregroundStyle(.secondary)
                         Text(dll.name).font(.system(.callout, design: .monospaced))
-                        Text(dll.architectureName).font(.caption).foregroundStyle(.secondary)
+                        Text(dll.architectureName).caption()
                         Spacer()
                         Button("Remove") { model.removeDLL(dll, from: game) }.secondaryAction()
                     }

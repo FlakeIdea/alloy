@@ -235,7 +235,8 @@ struct AdvancedView: View {
                 case .settings: SettingsView()
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .centeredColumn()
+            .frame(maxHeight: .infinity)
         }
     }
 }

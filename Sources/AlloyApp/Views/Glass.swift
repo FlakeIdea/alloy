@@ -74,6 +74,16 @@ private struct CapsuleSurface: ViewModifier {
     }
 }
 
+private struct WindowHeightKey: EnvironmentKey { static let defaultValue: CGFloat = 800 }
+
+extension EnvironmentValues {
+    /// The window's height. Banners size from this rather than their scroll view, which shrinks when a bar shows at the bottom.
+    var windowHeight: CGFloat {
+        get { self[WindowHeightKey.self] }
+        set { self[WindowHeightKey.self] = newValue }
+    }
+}
+
 /// A round glass button holding one icon.
 struct GlassCircle: ButtonStyle {
     var size: CGFloat = 38
@@ -85,6 +95,26 @@ struct GlassCircle: ButtonStyle {
             .liquidGlass(Circle(), interactive: true)
             .scaleEffect(configuration.isPressed ? 0.94 : 1)
     }
+}
+
+extension View {
+    /// A column of at most `maxWidth`, centred in the window, so pages don't stretch across a wide display.
+    func centeredColumn(_ maxWidth: CGFloat = 1040) -> some View {
+        frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
+    }
+}
+
+/// The grey line under an option that says what it does. Wraps instead of widening its form.
+struct CaptionStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content.font(.caption).foregroundStyle(.secondary)
+            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 620, alignment: .leading)
+    }
+}
+
+extension View {
+    func caption() -> some View { modifier(CaptionStyle()) }
 }
 
 extension Font {
@@ -152,6 +182,7 @@ struct FloatingTabBar: View {
                 GlassGroup(spacing: 10) {
                     HStack(spacing: 10) {
                         GlassUpdatePill()
+                        MessagesButton()
                         GlassEnginePill()
                         GlassAddButton()
                     }
@@ -159,7 +190,6 @@ struct FloatingTabBar: View {
             }
             .padding(.trailing, 18)
         }
-        .padding(.leading, WindowChrome.leadingInset)
         .frame(height: WindowChrome.barHeight + 10)
         .padding(.top, 4)
     }
@@ -234,6 +264,7 @@ private struct GlassAddButton: View {
 /// The library's top: the featured games, one at a time, across the whole window, with a serif title, a line about
 /// the game and glass buttons, and dots to move between them. It changes by itself every few seconds.
 struct HeroCarousel: View {
+    @Environment(\.windowHeight) private var windowHeight
     @EnvironmentObject var model: AppModel
     let games: [Game]
     @State private var index = 0
@@ -263,7 +294,7 @@ struct HeroCarousel: View {
                 .padding(.bottom, 22)
             }
         }
-        .frame(height: 500)
+        .frame(height: min(max(windowHeight * 0.62, 400), 720))
         .clipped()
         .onHover { hovering = $0 }
         .onReceive(timer) { _ in
@@ -288,11 +319,13 @@ private struct HeroSlide: View {
                 Text(running ? "PLAYING NOW" : game.lastPlayed == nil ? "READY TO PLAY" : "CONTINUE PLAYING")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1.6).foregroundStyle(.white.opacity(0.75))
                 if let logo = CoverImages.image(images.logo) {
-                    Image(nsImage: logo).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: 380, maxHeight: 120, alignment: .leading)
+                    Image(nsImage: logo).resizable().aspectRatio(contentMode: .fit)
+                        .containerRelativeFrame(.horizontal) { width, _ in min(width * 0.32, 460) }
+                        .frame(maxHeight: 140, alignment: .leading)
                         .shadow(color: .black.opacity(0.5), radius: 14)
                         .accessibilityLabel(game.name)
                 } else {
-                    Text(game.name).font(.display(58)).lineLimit(2).minimumScaleFactor(0.6)
+                    Text(game.name).font(.display(64)).lineLimit(2).minimumScaleFactor(0.5)
                         .shadow(color: .black.opacity(0.4), radius: 12)
                 }
                 Text(metadata).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.8))
@@ -316,7 +349,8 @@ private struct HeroSlide: View {
                 .padding(.top, 6)
             }
             .padding(.horizontal, 44).padding(.bottom, 64)
-            .frame(maxWidth: 720, alignment: .leading)
+            .frame(maxWidth: 1320, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -383,7 +417,8 @@ struct LandscapeCard: View {
         let images = model.cover(for: game)
         let running = model.state(of: game.id).isRunning
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        ZStack(alignment: .bottomLeading) {
+        Color.clear.aspectRatio(16 / 9, contentMode: .fit).overlay(alignment: .bottomLeading) {
+          ZStack(alignment: .bottomLeading) {
             BannerImage(images: images, name: game.name)
             LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .bottom, endPoint: .center)
             HStack(spacing: 10) {
@@ -401,8 +436,9 @@ struct LandscapeCard: View {
                 }
             }
             .padding(14)
+          }
         }
-        .frame(width: 320, height: 180)
+        .containerRelativeFrame(.horizontal, count: 3, span: 1, spacing: 18)
         .clipShape(shape)
         .overlay(shape.strokeBorder(.white.opacity(hovering ? 0.4 : 0.1), lineWidth: 1))
         .overlay(alignment: .topLeading) {
@@ -468,7 +504,7 @@ struct NudgeBar: View {
     var body: some View {
         if let nudge = model.nudges.first {
             HStack(alignment: .center, spacing: 14) {
-                GlyphView(glyph: icon(nudge.kind), size: 18).foregroundStyle(nudge.kind == .crashing ? Theme.warning : .white)
+                GlyphView(glyph: Self.icon(nudge.kind), size: 18).foregroundStyle(nudge.kind == .crashing ? Theme.warning : .white)
                     .frame(width: 26)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(nudge.title).font(.system(size: 13, weight: .semibold))
@@ -483,7 +519,7 @@ struct NudgeBar: View {
                                 .buttonStyle(GlassCapsule(height: 32))
                             if nudge.kind == .crashing, let game = model.game(nudge.gameID) {
                                 Button("Email Instead") {
-                                    withAnimation(.snappy) { model.dismiss(nudge) }
+                                    withAnimation(.snappy) { model.decline(nudge) }
                                     model.emailDiagnostics(for: game, note: "\(game.name) didn't open several times in a row.")
                                 }
                                 .buttonStyle(GlassCapsule(height: 32))
@@ -503,7 +539,7 @@ struct NudgeBar: View {
         }
     }
 
-    func icon(_ kind: Nudge.Kind) -> Glyph {
+    static func icon(_ kind: Nudge.Kind) -> Glyph {
         switch kind {
         case .oldEngines: return .box
         case .removeEnvironment, .missingGame: return .trash

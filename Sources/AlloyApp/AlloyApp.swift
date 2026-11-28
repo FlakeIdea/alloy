@@ -102,6 +102,9 @@ struct RootView: View {
     @EnvironmentObject var model: AppModel
     /// Pages already opened stay alive, hidden, so switching back to them is instant instead of rebuilt.
     @State private var opened: Set<SidebarItem> = [.library]
+    /// Height of the bars along the bottom of the window.
+    @State private var bottomBars: CGFloat = 0
+    @State private var windowHeight: CGFloat = 800
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -121,15 +124,23 @@ struct RootView: View {
             FloatingTabBar()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { windowHeight = $0 }
+        .environment(\.windowHeight, windowHeight)
         // Keeps the shortcut for the Flake page, which has no tab.
         .background { Button("") { model.selection = .flake }.keyboardShortcut("4", modifiers: .command).hidden() }
+        // Pages scroll clear of the bars along the bottom, so the bars never cover the end of a page.
+        .contentMargins(.bottom, bottomBars, for: .scrollContent)
         .overlay(alignment: .bottom) {
+            // One question at a time, above the game that's playing; the rest wait their turn.
             VStack(spacing: 10) {
-                NudgeBar()
+                BottomQuestion()
                 NowPlayingBar()
             }
             .padding(.horizontal, 24).padding(.bottom, 18)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBars = $0 }
             .animation(.snappy, value: model.nudges.map(\.id))
+            .animation(.snappy, value: model.pendingFeedback)
+            .animation(.snappy, value: model.feedbackThanked)
             .animation(.snappy, value: model.states.values.contains { $0.isRunning })
         }
         .ignoresSafeArea(edges: .top)
@@ -179,9 +190,9 @@ extension RootView {
     @ViewBuilder func page(_ item: SidebarItem) -> some View {
         switch item {
         case .library: LibraryView()
-        case .setup: SetupView()
+        case .setup: SetupView().centeredColumn()
         case .advanced: AdvancedView()
-        case .flake: FlakeView()
+        case .flake: FlakeView().centeredColumn()
         }
     }
 }
@@ -231,6 +242,17 @@ enum SnapshotMode {
         let home = { model.selection = .library; model.selectedGameID = nil }
         pages.append(("feedback", { home(); model.pendingFeedback = example }))
         pages.append(("feedback-review", { home(); var review = example; review.opensReview = true; model.pendingFeedback = review }))
+        // Two questions at once: only one shows along the bottom, the other waits under Messages.
+        let nudge = Nudge(id: "example", kind: .oldEngines, title: "Delete the older game engine?",
+                          message: "Build 10 of the game engine is installed, so the older build isn't needed (1.2 GB).",
+                          action: "Delete Old", engineIDs: ["example"])
+        pages.append(("feedback-and-nudge", { home(); model.nudges = [nudge]; model.pendingFeedback = example }))
+        pages.append(("messages", {
+            home(); model.nudges = []
+            model.messages = [nudge]
+            model.waitingQuestions = [PendingFeedback(gameID: UUID(), gameName: "Example Game", setup: "")]
+            model.showingMessages = true
+        }))
         // ALLOY_SNAPSHOT_GAME picks which game's page is captured; otherwise the first in the library.
         let pick = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_GAME"]
         if let game = model.games.first(where: { $0.name == pick }) ?? model.games.first {
@@ -241,6 +263,7 @@ enum SnapshotMode {
             if name == "game" { model.sheet = nil; model.selection = .library; try? await Task.sleep(for: .seconds(0.5)) }
             if model.sheet != nil, name != "game" { model.sheet = nil; try? await Task.sleep(for: .seconds(0.6)) }
             if model.pendingFeedback != nil { model.pendingFeedback = nil; try? await Task.sleep(for: .seconds(0.6)) }
+            if model.showingMessages { model.showingMessages = false; try? await Task.sleep(for: .seconds(0.5)) }
             // A window with a sheet attached can't be captured on its own, so the page behind is captured first.
             let behind = URL(fileURLWithPath: dir).appendingPathComponent("behind-capture.png")
             if let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),
@@ -250,6 +273,9 @@ enum SnapshotMode {
             // The main window's capture includes an open sheet and the wizard; a sheet window on its own does not capture.
             guard let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) else { continue }
             let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
+            if name == "messages", let popover = NSApplication.shared.windows.first(where: { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }) {
+                _ = capture(window: popover, to: URL(fileURLWithPath: dir).appendingPathComponent("messages-popover.png"))
+            }
             if let sheet = window.attachedSheet, compose(behind: behind, window: window, sheet: sheet, to: url) { continue }
             if capture(window: window, to: url) { continue }
             guard let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }

@@ -11,7 +11,7 @@ import AlloyCore
 /// Alloy's icon set, drawn on a 24-point grid with one stroke weight.
 enum Glyph: Hashable {
     case library, setup, advanced, add, play, stop, restart, more, back, battery, balanced, sharp, store, check, alert, guide
-    case shield, lock, trash, minus, export, bolt, box, wait, offline, doc, pulse, cross, ring, list, frames, mac
+    case shield, lock, trash, minus, export, bolt, box, wait, offline, doc, pulse, cross, ring, list, frames, mac, message
 
     func path(in rect: CGRect) -> Path {
         let s = min(rect.width, rect.height) / 24
@@ -119,6 +119,14 @@ enum Glyph: Hashable {
             path.addPath(r(3, 7, 11, 11, 1.5)); path.move(to: p(17, 7)); path.addLine(to: p(17, 18)); path.move(to: p(20.5, 8.5)); path.addLine(to: p(20.5, 16.5))
         case .mac:
             path.addPath(r(4, 4.5, 16, 11, 1.5)); path.move(to: p(2, 19.5)); path.addLine(to: p(22, 19.5))
+        case .message:
+            // A speech bubble with its tail at the bottom left.
+            path.move(to: p(7, 4)); path.addLine(to: p(17, 4))
+            path.addQuadCurve(to: p(21, 8), control: p(21, 4)); path.addLine(to: p(21, 13))
+            path.addQuadCurve(to: p(17, 17), control: p(21, 17)); path.addLine(to: p(11, 17))
+            path.addLine(to: p(6.5, 20.5)); path.addLine(to: p(7, 17))
+            path.addQuadCurve(to: p(3, 13), control: p(3, 17)); path.addLine(to: p(3, 8))
+            path.addQuadCurve(to: p(7, 4), control: p(3, 4))
         }
         return path
     }

@@ -17,6 +17,9 @@ struct EnvironmentsView: View {
                 }
                 .padding(.horizontal, -28)
 
+                Text("Every game runs in an environment: its own Windows setup with a C: drive, registry and saves. Alloy makes and sets them up by itself when you add or start a game, so this page is only a list. Use a row's menu to open its folder, run Windows tools or move it to the Trash.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
                 if let id = model.backingUpSaves {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)

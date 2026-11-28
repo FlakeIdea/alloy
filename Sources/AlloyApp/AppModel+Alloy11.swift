@@ -3,8 +3,8 @@ import Foundation
 import AlloyCore
 
 /// A quiet question along the bottom of the window. Nothing happens unless the person clicks its button.
-struct Nudge: Identifiable, Equatable {
-    enum Kind: Equatable { case oldEngines, removeEnvironment, missingGame, crashing, done }
+struct Nudge: Identifiable, Equatable, Codable {
+    enum Kind: String, Codable { case oldEngines, removeEnvironment, missingGame, crashing, done }
     /// Stable per question, so a dismissed one isn't asked again this session.
     let id: String
     let kind: Kind
@@ -25,24 +25,26 @@ extension AppModel {
     // MARK: Nudges
 
     func show(_ nudge: Nudge) {
-        guard !answeredNudges.contains(nudge.id), !nudges.contains(where: { $0.id == nudge.id }) else { return }
+        guard !answeredNudges.contains(nudge.id), !nudges.contains(where: { $0.id == nudge.id }),
+              !messages.contains(where: { $0.id == nudge.id }) else { return }
         nudges.append(nudge)
     }
 
-    /// Not now: the question goes away until Alloy opens again.
+    /// Not Now: the question leaves the bottom of the window and waits under Messages from Alloy.
     func dismiss(_ nudge: Nudge) {
-        answeredNudges.insert(nudge.id)
         nudges.removeAll { $0.id == nudge.id }
-        if nudge.kind == .oldEngines {
-            // Keep: asked again only when an even newer engine arrives.
-            settings.keptEngines = Array(Set(settings.keptEngines + nudge.engineIDs)).sorted()
-            try? JSONFileStore<AppSettings>(fileURL: AppSettings.supportDirectory.appendingPathComponent("settings.json")).save(settings)
-        }
+        guard nudge.kind != .done else { return }
+        keepForLater(nudge)
+        saveMessages()
     }
 
     func accept(_ nudge: Nudge) {
         answeredNudges.insert(nudge.id)
         nudges.removeAll { $0.id == nudge.id }
+        if messages.contains(where: { $0.id == nudge.id }) {
+            messages.removeAll { $0.id == nudge.id }
+            saveMessages()
+        }
         switch nudge.kind {
         case .oldEngines:
             removeOldEngines(nudge.engineIDs)
@@ -71,6 +73,7 @@ extension AppModel {
         guard result.suggest, let game = game(gameID) else { return }
         // Asked again on the next streak, not twice for the same one.
         answeredNudges.remove("crashing:\(gameID.uuidString)")
+        messages.removeAll { $0.id == "crashing:\(gameID.uuidString)" }
         show(Nudge(id: "crashing:\(gameID.uuidString)", kind: .crashing, title: "\(game.name) keeps crashing",
                    message: CrashStreak.message, action: "Send Diagnostics Report", gameID: gameID))
     }
@@ -99,6 +102,7 @@ extension AppModel {
                 pendingBackendSwitch = nil
             }
         }
+        pruneMessages()
         offerToRemoveOldEngines()
     }
 
@@ -113,6 +117,11 @@ extension AppModel {
         guard !old.isEmpty, engineProgress == nil,
               let newest = EngineUpdate.newer(than: old[0], among: runtimes, managedDirectory: runtimesDirectory) else { return }
         let ids = old.map(\.id).sorted()
+        // A message about an earlier set of old builds is out of date now.
+        if messages.contains(where: { $0.kind == .oldEngines && $0.engineIDs != ids }) {
+            messages.removeAll { $0.kind == .oldEngines && $0.engineIDs != ids }
+            saveMessages()
+        }
         let bytes = old.reduce(Int64(0)) { $0 + Self.folderSize($1.root.deletingLastPathComponent()) }
         let size = bytes > 0 ? " (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))" : ""
         let using = ownPrefixes.filter { p in ids.contains(p.runtimeID ?? "") }.count
@@ -206,6 +215,7 @@ extension AppModel {
 
     /// Games whose folder is gone (deleted or moved). A folder on a disk that isn't plugged in doesn't count.
     func checkMissingGames() {
+        pruneMessages()
         let fm = FileManager.default
         for game in games where !fm.fileExists(atPath: game.folder.path) {
             let parts = game.folder.standardizedFileURL.pathComponents

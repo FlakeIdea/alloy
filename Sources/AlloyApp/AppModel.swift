@@ -88,8 +88,8 @@ enum AppSheet: Identifiable, Equatable {
 }
 
 /// "Did the game work well?", asked along the bottom of the Games page after a game ends (`FeedbackBar`).
-struct PendingFeedback: Identifiable, Equatable {
-    let id = UUID()
+struct PendingFeedback: Identifiable, Equatable, Codable {
+    var id = UUID()
     let gameID: UUID
     let gameName: String
     /// The engine and graphics path it ran on (`FeedbackPolicy.setup`).
@@ -201,6 +201,12 @@ final class AppModel: ObservableObject {
     /// Quiet questions shown along the bottom of the window (`NudgeBar`): an old engine to delete, an environment
     /// whose game is gone. The first is shown; answering or dismissing it shows the next.
     @Published var nudges: [Nudge] = []
+    /// Questions put off with Not Now, kept under Messages from Alloy until they're answered (`messages.json`).
+    @Published var messages: [Nudge] = []
+    /// "Did the game work well?" questions that weren't answered, also under Messages from Alloy.
+    @Published var waitingQuestions: [PendingFeedback] = []
+    /// The Messages from Alloy popover is open.
+    @Published var showingMessages = false
     /// Questions answered or dismissed this session, so they aren't asked again until Alloy opens next.
     var answeredNudges: Set<String> = []
     /// The game the library's banner is showing, whose art is also behind the window.
@@ -234,6 +240,7 @@ final class AppModel: ObservableObject {
         for game in games { if let saved = scans.saved(for: game) { traits[game.id] = saved } }
         benchmarks = benchmarkStore.runs
         prefixes = prefixManager.allPrefixes
+        loadMessages()
         refreshRuntimes()
         importStoreGames()
         sendQueuedFeedback()
@@ -1607,19 +1614,26 @@ final class AppModel: ObservableObject {
               FeedbackPolicy.shouldAsk(enabled: settings.askHowGamesRan, isStoreApp: isStoreApp || game.isApp,
                                        gameID: game.id, setup: setup, memory: feedback)
         else { return }
-        // The latest game replaces an unanswered question about an earlier one, which is asked again after that game's next run.
+        // An unanswered question about an earlier game moves to Messages from Alloy.
+        if let earlier = pendingFeedback { keepForLater(earlier) }
+        waitingQuestions.removeAll { $0.gameID == game.id }
+        saveMessages()
         feedbackThanked = false
         pendingFeedback = PendingFeedback(gameID: game.id, gameName: game.name, setup: setup)
     }
 
-    /// Not Now: nothing is sent or remembered, so the question comes back after the game is played again.
+    /// Not Now: nothing is sent; the question waits under Messages from Alloy.
     func dismissFeedback() {
+        if let pending = pendingFeedback { keepForLater(pending) }
         pendingFeedback = nil
+        saveMessages()
     }
 
     /// Records the answer (so this game isn't asked about again on the same setup) and sends it.
     func answerFeedback(_ pending: PendingFeedback, worked: Bool, review: String?) {
-        pendingFeedback = nil
+        if pendingFeedback?.id == pending.id { pendingFeedback = nil }
+        waitingQuestions.removeAll { $0.id == pending.id }
+        saveMessages()
         feedbackThanked = true
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))

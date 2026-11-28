@@ -1,0 +1,165 @@
+import AlloyCore
+import SwiftUI
+
+/// The question along the bottom of the window: "Did the game work well?" first, since the game just closed, then
+/// the oldest nudge. Only one shows at a time so they never stack on top of each other.
+struct BottomQuestion: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        if let pending = model.pendingFeedback {
+            FeedbackBar(pending: pending).id(pending.id)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if model.feedbackThanked {
+            FeedbackThanks()
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else {
+            NudgeBar()
+        }
+    }
+}
+
+/// Next to Ready in the top bar. Opens the questions put off with Not Now.
+struct MessagesButton: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject private var updater = Updater.shared
+
+    var body: some View {
+        let count = model.messageCount
+        Button { model.showingMessages.toggle() } label: {
+            HStack(spacing: 7) {
+                GlyphView(glyph: .message, size: 14)
+                // With an update offered too, the bar is short of room at the smallest window size.
+                if updater.available == nil { Text("Messages").font(.system(size: 12, weight: .medium)) }
+                if count > 0 {
+                    Text("\(count)").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.onFill)
+                        .frame(minWidth: 16, minHeight: 16).background(Circle().fill(Color.white))
+                }
+            }
+        }
+        .buttonStyle(GlassCapsule(height: 32))
+        .help(count == 0 ? "Messages from Alloy" : "Messages from Alloy: \(count) waiting")
+        .accessibilityLabel(count == 0 ? "Messages from Alloy" : "Messages from Alloy, \(count) waiting")
+        .popover(isPresented: $model.showingMessages, arrowEdge: .bottom) {
+            MessagesPopover().environmentObject(model)
+        }
+    }
+}
+
+struct MessagesPopover: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Messages from Alloy").font(.system(size: 15, weight: .semibold))
+                Text("Questions you put off with Not Now stay here until you answer them.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            Divider()
+            if model.messageCount == 0 {
+                VStack(spacing: 8) {
+                    GlyphView(glyph: .message, size: 22).foregroundStyle(.secondary)
+                    Text("No messages").font(.system(size: 13, weight: .medium))
+                    Text("You're all caught up.").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 28)
+            } else {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(model.waitingQuestions) { QuestionRow(question: $0) }
+                        ForEach(model.messages) { MessageRow(message: $0) }
+                    }
+                    .padding(12)
+                    .animation(.snappy, value: model.messages.map(\.id))
+                    .animation(.snappy, value: model.waitingQuestions.map(\.id))
+                }
+                .frame(maxHeight: 460)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(width: 440)
+    }
+}
+
+private struct MessageCard<Content: View>: View {
+    let glyph: Glyph
+    var warning = false
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            GlyphView(glyph: glyph, size: 16).foregroundStyle(warning ? Theme.warning : .primary)
+                .frame(width: 22).padding(.top, 1)
+            VStack(alignment: .leading, spacing: 8) { content }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.08)))
+        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+    }
+}
+
+private struct MessageRow: View {
+    @EnvironmentObject var model: AppModel
+    let message: Nudge
+
+    var body: some View {
+        MessageCard(glyph: NudgeBar.icon(message.kind), warning: message.kind == .crashing) {
+            Text(message.title).font(.system(size: 13, weight: .semibold))
+            Text(message.message).font(.system(size: 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Spacer()
+                Button(AppModel.declineLabel(for: message.kind, count: message.engineIDs.count)) { model.decline(message) }
+                if message.kind == .crashing, let game = model.game(message.gameID) {
+                    Button("Email Instead") {
+                        model.decline(message)
+                        model.emailDiagnostics(for: game, note: "\(game.name) didn't open several times in a row.")
+                    }
+                }
+                Button(message.action) { model.accept(message) }.buttonStyle(.borderedProminent)
+            }
+            .controlSize(.small)
+        }
+    }
+}
+
+private struct QuestionRow: View {
+    @EnvironmentObject var model: AppModel
+    let question: PendingFeedback
+    @State private var writing = false
+    @State private var review = ""
+
+    var body: some View {
+        MessageCard(glyph: .play) {
+            Text("Did \(question.gameName) work well?").font(.system(size: 13, weight: .semibold))
+            Text("Your answer goes to Flake with the game's name\(writing ? " and what you write" : ""). Nothing else is sent.")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if writing {
+                TextField("What went wrong? (optional)", text: $review, axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(2...5)
+                    .onChange(of: review) { _, text in
+                        if text.count > GameReport.maxReviewLength { review = String(text.prefix(GameReport.maxReviewLength)) }
+                    }
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Dismiss") { model.decline(question) }
+                if writing {
+                    Button("Send") { model.answerFeedback(question, worked: false, review: review) }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button("No") { withAnimation(.snappy) { writing = true } }
+                    Button("Yes") { model.answerFeedback(question, worked: true, review: nil) }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .controlSize(.small)
+        }
+    }
+}
