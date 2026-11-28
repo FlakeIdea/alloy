@@ -181,6 +181,7 @@ struct RootView: View {
             if model.setupNeedsRosetta { Button("Read Apple's Licence") { NSWorkspace.shared.open(Rosetta.licenceURL) } }
             Button("Not Now", role: .cancel) {}
         } message: { Text(model.setupOfferMessage) }
+        .task { SmoothWheel.start() }
         .task { await SnapshotMode.runIfRequested(model: model) }
         .task { await Updater.shared.checkIfDue(model: model) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -367,10 +368,13 @@ enum SnapshotMode {
             let idleFrom = Date().timeIntervalSince1970
             try? await Task.sleep(for: .seconds(3))
             FileHandle.standardError.write(Data(String(format: "scroll %@-idle from=%.2f to=%.2f\n", name, idleFrom, Date().timeIntervalSince1970).utf8))
-            let events = ProcessInfo.processInfo.environment["ALLOY_SCROLL_EVENTS"] == "1"
+            // ALLOY_SCROLL_EVENTS=wheel sends a mouse wheel's notches instead (line steps with no scroll phases).
+            let mode = ProcessInfo.processInfo.environment["ALLOY_SCROLL_EVENTS"]
+            let events = mode == "1" || mode == "wheel"
+            let wheel = mode == "wheel"
             // ALLOY_SCROLL_HOVER=1 leaves hover effects on during the scroll, to compare.
             let hoverGate = ProcessInfo.processInfo.environment["ALLOY_SCROLL_HOVER"] == nil
-            let frames = FrameCounter(view: content)
+            let frames = FrameCounter(view: content, scroll: scroll)
             if events {
                 let point = CGPoint(x: window.frame.midX, y: (screen.frame.maxY - window.frame.midY) + 120)
                 CGWarpMouseCursorPosition(point)
@@ -381,7 +385,17 @@ enum SnapshotMode {
                 let phase = step % 200
                 let y = Double(phase < 100 ? phase : 200 - phase) * 9
                 let start = CFAbsoluteTimeGetCurrent()
-                if events {
+                if wheel {
+                    // About 40 notches a second, delivered through the window as AppKit would.
+                    if step % 3 == 0, let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                                        wheel1: phase < 100 ? -1 : 1, wheel2: 0, wheel3: 0) {
+                        cg.location = NSEvent.mouseLocation.flipped(in: screen)
+                        if let event = NSEvent(cgEvent: cg) {
+                            HoverGate.scrolled()
+                            if ProcessInfo.processInfo.environment["ALLOY_SCROLL_RAW_WHEEL"] != nil { window.sendEvent(event) } else { SmoothWheel.deliver(event, to: window) }
+                        }
+                    }
+                } else if events {
                     if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: phase < 100 ? -9 : 9, wheel2: 0, wheel3: 0) {
                         cg.location = NSEvent.mouseLocation.flipped(in: screen)
                         if let event = NSEvent(cgEvent: cg) { HoverGate.scrolled(); scroll.scrollWheel(with: event) }
@@ -398,9 +412,9 @@ enum SnapshotMode {
             }
             frames.stop()
             let sorted = times.sorted()
-            let line = String(format: "scroll %@ from=%.2f to=%.2f median=%.1fms p95=%.1fms max=%.1fms over16=%d missed=%d/%d\n", name, began, Date().timeIntervalSince1970,
+            let line = String(format: "scroll %@ from=%.2f to=%.2f median=%.1fms p95=%.1fms max=%.1fms over16=%d missed=%d/%d", name, began, Date().timeIntervalSince1970,
                               sorted[sorted.count / 2], sorted[Int(Double(sorted.count) * 0.95)], sorted.last!, times.filter { $0 > 16.7 }.count,
-                              frames.missed, frames.count)
+                              frames.missed, frames.count) + " " + frames.movement + "\n"
             FileHandle.standardError.write(Data(line.utf8))
         }
         if windowed { window.setFrame(original, display: false) } else {
@@ -415,7 +429,12 @@ enum SnapshotMode {
         private var link: CADisplayLink?
         private var last: CFTimeInterval = 0
         private(set) var count = 0, missed = 0
-        init(view: NSView) {
+        /// How far the page moved on each refresh, to tell smooth movement from jumps.
+        private(set) var moves: [Double] = []
+        private weak var scroll: NSScrollView?
+        private var lastY: Double?
+        init(view: NSView, scroll: NSScrollView? = nil) {
+            self.scroll = scroll
             super.init()
             link = view.displayLink(target: self, selector: #selector(tick(_:)))
             link?.add(to: .main, forMode: .common)
@@ -424,6 +443,15 @@ enum SnapshotMode {
             let interval = link.targetTimestamp - link.timestamp
             if last > 0, link.timestamp - last > interval * 1.5 { missed += 1 }
             last = link.timestamp; count += 1
+            if let y = scroll?.contentView.bounds.origin.y {
+                if let lastY { moves.append(abs(y - lastY)) }
+                lastY = y
+            }
+        }
+        /// Refreshes where the page moved, the share of those that jumped more than 12 points, and the largest jump.
+        var movement: String {
+            let moving = moves.filter { $0 > 0.01 }
+            return String(format: "moving=%d jumps=%d biggest=%.0fpt", moving.count, moving.filter { $0 > 12 }.count, moving.max() ?? 0)
         }
         func stop() { link?.invalidate() }
     }
