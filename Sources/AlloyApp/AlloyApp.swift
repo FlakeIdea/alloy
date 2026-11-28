@@ -85,6 +85,8 @@ enum Theme {
     static let background = Color(white: 0.09)
     /// The main window's flat near-black canvas.
     static let canvas = Color(white: 0.045)
+    /// Content cards: a neutral graphite that stays the same whatever art is behind the window.
+    static let card = Color(red: 0.105, green: 0.105, blue: 0.11).opacity(0.94)
     /// Cards and panels on the canvas.
     static let surface = Color.white.opacity(0.035)
     /// One-pixel edges and dividers.
@@ -113,6 +115,13 @@ struct RootView: View {
                         .disabled(!shown)
                         .accessibilityHidden(!shown)
                 }
+            }
+            // Darkens the top edge so the floating bar stays readable over content scrolling under it. The Games pages
+            // keep their art untouched up to the window's edge.
+            if (model.selection ?? .library) != .library {
+                LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.25), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: WindowChrome.barHeight + 46)
+                    .allowsHitTesting(false)
             }
             FloatingTabBar()
         }
@@ -197,14 +206,20 @@ private struct WizardOverlay: View {
     let page: WizardPage
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
         ZStack {
-            Color.black.opacity(0.5).ignoresSafeArea()
+            // Plain graphite, like Setup and Advanced.
+            ZStack {
+                Theme.canvas
+                GraphiteBackdrop()
+            }
+            .ignoresSafeArea()
             SetupWizardPanel(start: page)
-                .background(Color(white: 0.13), in: shape)
+                .background(Color(red: 0.085, green: 0.085, blue: 0.09).opacity(0.97), in: shape)
                 .clipShape(shape)
-                .overlay(shape.strokeBorder(.white.opacity(0.08)))
-                .shadow(color: .black.opacity(0.5), radius: 30, y: 10)
+                .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.18), .white.opacity(0.04)],
+                                                           startPoint: .top, endPoint: .bottom)))
+                .shadow(color: .black.opacity(0.55), radius: 40, y: 16)
                 .id(page)
         }
     }
@@ -249,6 +264,7 @@ enum SnapshotMode {
         // ALLOY_SNAPSHOT_GAME picks which game's page is captured; otherwise the first in the library.
         let pick = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_GAME"]
         if let game = model.games.first(where: { $0.name == pick }) ?? model.games.first {
+            pages.append(("advanced-performance-game", { model.showAdvanced(.performance); model.selectedGameID = game.id }))
             // Opening a game must follow the switch to Library, which clears the open game.
             pages.append(("game", { model.selectedGameID = game.id }))
         }

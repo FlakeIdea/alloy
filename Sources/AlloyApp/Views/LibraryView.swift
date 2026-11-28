@@ -8,7 +8,7 @@ struct LibraryView: View {
 
     var body: some View {
         if let game = model.game(model.selectedGameID) {
-            GameDetailView(game: game)
+            GameDetailView(game: game).environment(\.glassCards, true)
         } else {
             let stores = model.games.filter(isStoreApp)
             let apps = model.games.filter { $0.isApp && !isStoreApp($0) }

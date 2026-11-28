@@ -108,8 +108,7 @@ extension AppModel {
 
     /// Engine builds that the newest one replaces, minus the ones the person chose to keep.
     var supersededEngines: [WineRuntime] {
-        EngineUpdate.superseded(among: runtimes, managedDirectory: runtimesDirectory)
-            .filter { !settings.keptEngines.contains($0.id) }
+        replacedEngines.filter { !settings.keptEngines.contains($0.id) }
     }
 
     func offerToRemoveOldEngines() {

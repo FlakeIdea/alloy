@@ -108,7 +108,7 @@ struct AlertItem: Identifiable {
 final class AppModel: ObservableObject {
     @Published var settings: AppSettings
     @Published private(set) var games: [Game] = []
-    @Published private(set) var runtimes: [WineRuntime] = []
+    @Published private(set) var runtimes: [WineRuntime] = [] { didSet { engineCache.clear() } }
     @Published private(set) var prefixes: [WinePrefix] = []
     @Published var selection: SidebarItem? = .library
     @Published var advancedTab: AdvancedTab = .environments
@@ -207,6 +207,8 @@ final class AppModel: ObservableObject {
     @Published var waitingQuestions: [PendingFeedback] = []
     /// The Messages from Alloy popover is open.
     @Published var showingMessages = false
+    let componentCache = ComponentCache()
+    let engineCache = EngineCache()
     /// Questions answered or dismissed this session, so they aren't asked again until Alloy opens next.
     var answeredNudges: Set<String> = []
     /// The game the library's banner is showing, whose art is also behind the window.
@@ -253,7 +255,8 @@ final class AppModel: ObservableObject {
                     self.settings.acceptedTermsVersion = Terms.version
                     saveSettings()
                 } else {
-                    sheet = .wizard(.welcome)
+                    // Updating from a version with older terms: straight to what changed, not the first-time welcome.
+                    sheet = .wizard(acceptedOlderTerms ? .terms : .welcome)
                 }
             }
         }
@@ -513,7 +516,19 @@ final class AppModel: ObservableObject {
     /// The newer game engine this environment can move to, if one is installed.
     func engineUpdate(for prefix: WinePrefix) -> WineRuntime? {
         guard !prefix.isReadOnly, let current = runtimes.first(where: { $0.id == prefix.runtimeID }) else { return nil }
-        return EngineUpdate.newer(than: current, among: runtimes, managedDirectory: runtimesDirectory)
+        // Reads each engine's package marker on disk, so it's worked out once per change to the engines.
+        if let known = engineCache.newer[current.id] { return known }
+        let newer = EngineUpdate.newer(than: current, among: runtimes, managedDirectory: runtimesDirectory)
+        engineCache.newer[current.id] = .some(newer)
+        return newer
+    }
+
+    /// Engine builds a newer installed build replaces.
+    var replacedEngines: [WineRuntime] {
+        if let known = engineCache.replaced { return known }
+        let replaced = EngineUpdate.superseded(among: runtimes, managedDirectory: runtimesDirectory)
+        engineCache.replaced = replaced
+        return replaced
     }
 
     /// Something is running in this environment (a game, Steam, an installer).
@@ -1017,10 +1032,10 @@ final class AppModel: ObservableObject {
         let prefix = prefix(game.prefixID)
         return finding.fixes.filter {
             if [.installVisualCpp, .installDotNet, .stopEnvironment].contains($0), prefix == nil || prefix?.isReadOnly == true { return false }
-            if $0 == .installVisualCpp, let prefix, !VisualCppRuntime.canInstall(in: prefix) { return false }
+            if $0 == .installVisualCpp, let prefix, !canInstallVisualCpp(in: prefix) { return false }
             return $0.applies(to: game, capabilities: capabilities(for: game), traits: traits[game.id],
-                              visualCppInstalled: prefix.map { WindowsComponent.visualCpp.isInstalled(in: $0) } ?? true,
-                              dotNetInstalled: prefix.map { WindowsComponent.dotNet.isInstalled(in: $0) } ?? true,
+                              visualCppInstalled: prefix.map { isInstalled(.visualCpp, in: $0) } ?? true,
+                              dotNetInstalled: prefix.map { isInstalled(.dotNet, in: $0) } ?? true,
                               hasD3DMetal: hasD3DMetal)
         }
     }
@@ -1165,10 +1180,6 @@ final class AppModel: ObservableObject {
 
     // MARK: Visual C++
 
-    /// Installed version of the 64-bit runtime in this environment, or nil.
-    func visualCppVersion(in prefix: WinePrefix) -> String? {
-        visualCppInstalled[prefix.id] ?? VisualCppRuntime.installedVersion(.x64, in: prefix)
-    }
 
     var visualCppDownloads: URL { AppSettings.supportDirectory.appendingPathComponent("Downloads/vcredist") }
 

@@ -8,6 +8,9 @@ private struct SavedMessages: Codable {
 }
 
 extension AppModel {
+    /// Agreed to an earlier version of the terms (so this is an update, not a first run).
+    var acceptedOlderTerms: Bool { (settings.acceptedTermsVersion ?? 0) > 0 && (settings.acceptedTermsVersion ?? 0) < Terms.version }
+
     /// Questions waiting under Messages from Alloy.
     var messageCount: Int { messages.count + waitingQuestions.count }
 

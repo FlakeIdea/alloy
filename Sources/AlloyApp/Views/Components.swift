@@ -3,9 +3,9 @@ import AppKit
 import AlloyCore
 
 extension View {
-    /// A card of dark glass over the window's art.
+    /// A card for page content: dark glass over the art on a game's page, solid graphite everywhere else.
     func glassCard(cornerRadius: CGFloat = 20, interactive: Bool = false) -> some View {
-        liquidGlass(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), tint: Color.black.opacity(0.32), interactive: interactive)
+        modifier(ContentCard(cornerRadius: cornerRadius, interactive: interactive))
     }
 
     /// The main action on a page: a solid capsule.
@@ -13,6 +13,39 @@ extension View {
 
     /// A secondary action: a hairline capsule.
     func secondaryAction() -> some View { buttonStyle(GhostCapsule()) }
+}
+
+private struct ContentCard: ViewModifier {
+    let cornerRadius: CGFloat
+    let interactive: Bool
+    @Environment(\.glassCards) private var glassCards
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if glassCards {
+            // Tinted darker than the controls so text in it stays readable over bright art.
+            content.liquidGlass(shape, tint: .black.opacity(0.5), interactive: interactive)
+        } else {
+            // A raised graphite card: lit slightly from above, with a fine bright top edge and a soft shadow under it.
+            content
+                .background(shape.fill(LinearGradient(colors: [Color(white: 0.155), Color(white: 0.118)],
+                                                      startPoint: .top, endPoint: .bottom)).opacity(0.97))
+                .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.13), .white.opacity(0.035)],
+                                                           startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                .compositingGroup()
+                .shadow(color: .black.opacity(0.32), radius: 14, y: 8)
+        }
+    }
+}
+
+private struct GlassCardsKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// Content cards are glass (a game's page, over its art) rather than solid.
+    var glassCards: Bool {
+        get { self[GlassCardsKey.self] }
+        set { self[GlassCardsKey.self] = newValue }
+    }
 }
 
 struct PageHeader<Trailing: View>: View {
@@ -80,9 +113,9 @@ struct StatusPill: View {
             Text(state.summary).font(.system(size: 10.5, weight: .medium, design: .monospaced)).tracking(1).textCase(.uppercase)
         }
         .padding(.horizontal, 10).frame(height: 22)
-        .background(Capsule().fill(.black.opacity(0.35)))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12)))
-        .foregroundStyle(.secondary)
+        .background(Capsule().fill(.black.opacity(0.62)))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16)))
+        .foregroundStyle(.white.opacity(0.88))
     }
 }
 

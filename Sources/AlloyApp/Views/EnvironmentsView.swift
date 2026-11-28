@@ -67,7 +67,7 @@ struct RuntimeRow: View {
 
     var body: some View {
         let caps = model.backend.capabilities(of: runtime)
-        let replaced = model.supersededEngines.contains(runtime) || EngineUpdate.superseded(among: model.runtimes, managedDirectory: model.runtimesDirectory).contains(runtime)
+        let replaced = model.replacedEngines.contains(runtime)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(runtime.displayName).font(.headline)

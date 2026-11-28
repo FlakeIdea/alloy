@@ -202,7 +202,11 @@ struct SetupCard<Content: View>: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
-            Icon(symbol).font(.title).foregroundStyle(Theme.gradient).frame(width: 40)
+            Icon(symbol).font(.title3).foregroundStyle(.white.opacity(0.92))
+                .frame(width: 42, height: 42)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(white: 0.24), Color(white: 0.16)], startPoint: .top, endPoint: .bottom)))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(.white.opacity(0.1)))
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(title).font(.title3.bold())

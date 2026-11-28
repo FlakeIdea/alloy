@@ -586,7 +586,7 @@ struct DotNetRow: View {
     @State private var confirm = false
 
     var body: some View {
-        let installed = WindowsComponent.dotNet.isInstalled(in: prefix)
+        let installed = model.isInstalled(.dotNet, in: prefix)
         let status = model.componentStatus[prefix.id]
         HStack(alignment: .top, spacing: 12) {
             Icon(installed ? "checkmark.seal.fill" : "shippingbox")

@@ -14,10 +14,9 @@ struct SetupWizardPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             WizardSteps(current: page)
-                .padding(.top, 20).padding(.bottom, 14)
+                .padding(.top, 26).padding(.bottom, 18)
                 .frame(maxWidth: .infinity)
-                .background(Theme.accent.opacity(0.05))
-            Divider()
+            Rectangle().fill(.white.opacity(0.06)).frame(height: 1)
             Group {
                 switch page {
                 case .welcome: welcome
@@ -27,8 +26,8 @@ struct SetupWizardPanel: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            Divider()
-            footer.controlSize(.large).padding(20)
+            Rectangle().fill(.white.opacity(0.06)).frame(height: 1)
+            footer.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 20)
         }
         .frame(width: 680, height: 620)
         .onAppear {
@@ -42,7 +41,8 @@ struct SetupWizardPanel: View {
     var welcome: some View {
         VStack(spacing: 14) {
             Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 112, height: 112)
-            Text("Welcome to Alloy").font(.largeTitle.bold())
+                .shadow(color: .black.opacity(0.4), radius: 18, y: 8)
+            Text("Welcome to Alloy").font(.display(40))
             MadeByFlake(size: 12)
             Text("Alloy runs Windows games on your Mac. Setup takes a few minutes: read the terms, then one button "
                  + "installs the game engine and the Windows parts games need.")
@@ -59,7 +59,7 @@ struct SetupWizardPanel: View {
     var terms: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(Terms.title).font(.title2.bold())
+                Text(model.acceptedOlderTerms ? "Our terms have changed" : Terms.title).font(.display(28))
                 Text("Version \(Terms.version), last updated \(Terms.updated)").font(.callout).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 28).padding(.top, 20).padding(.bottom, 8)
@@ -95,7 +95,7 @@ struct SetupWizardPanel: View {
         VStack(spacing: 16) {
             Icon("checkmark").font(.system(size: 30, weight: .bold)).foregroundStyle(Theme.onFill)
                 .frame(width: 68, height: 68).background(Circle().fill(Theme.fill))
-            Text("You're ready to play").font(.largeTitle.bold())
+            Text("You're ready to play").font(.display(40))
             VStack(alignment: .leading, spacing: 16) {
                 numbered(1, "Add a game", "Games → Add Game, or drag a game's folder, .exe or setup file onto the Games page.")
                 numbered(2, "Press Play", "The first start shows exactly which file will run.")
@@ -133,11 +133,16 @@ struct SetupWizardPanel: View {
                 Text("Choosing “Agree” means you accept these terms.").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Quit") { NSApplication.shared.terminate(nil) }
-                Button("Agree") { model.acceptTerms(); page = .install }
+                Button("Agree") {
+                    let upgrading = model.acceptedOlderTerms
+                    model.acceptTerms()
+                    // Someone updating Alloy who already has everything installed goes straight back to their games.
+                    if upgrading && allDone { model.sheet = nil } else { page = .install }
+                }
                     .keyboardShortcut(.defaultAction).primaryAction()
             case .install:
                 if model.runningSetup {
-                    Text("Setup keeps going if you close this window. Setup in the sidebar shows its progress.")
+                    Text("Setup keeps going if you hide this. The Setup tab shows its progress.")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button("Hide") { model.sheet = nil }

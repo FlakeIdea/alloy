@@ -7,24 +7,43 @@ import AlloyCore
 // same shapes are drawn with the system's translucent material.
 
 extension View {
-    /// Liquid Glass in `shape` on macOS 26 and later; a translucent material with a hairline edge before that.
-    @ViewBuilder
+    /// Liquid Glass in `shape` on macOS 26 and later; a translucent material before that. Glass carries text, so it's
+    /// tinted dark by default and given a dark rim and a light top edge, which keeps labels readable over bright
+    /// art (the same changes Apple made to its own glass in iOS 27). Reduce Transparency and Increase Contrast give
+    /// a solid surface instead.
     func liquidGlass<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
-        if #available(macOS 26, *) {
-            glassEffect(Self.glass(tint: tint, interactive: interactive), in: shape)
+        modifier(LegibleGlass(shape: shape, tint: tint ?? .black.opacity(0.42), interactive: interactive))
+    }
+}
+
+private struct LegibleGlass<S: Shape>: ViewModifier {
+    let shape: S
+    let tint: Color
+    let interactive: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        if reduceTransparency || contrast == .increased {
+            content
+                .background(shape.fill(Color(white: 0.13)))
+                .overlay(shape.stroke(Color.white.opacity(contrast == .increased ? 0.5 : 0.16), lineWidth: 1))
         } else {
-            background(.ultraThinMaterial, in: shape)
-                .background(tint.map { shape.fill($0) })
-                .overlay(shape.stroke(Color.white.opacity(0.12), lineWidth: 1))
+            glass(content)
+                .overlay(shape.stroke(Color.black.opacity(0.28), lineWidth: 1))
+                .overlay(shape.stroke(LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.02)],
+                                                     startPoint: .top, endPoint: .bottom), lineWidth: 0.75).padding(0.75))
         }
     }
 
-    @available(macOS 26, *)
-    private static func glass(tint: Color?, interactive: Bool) -> Glass {
-        var glass = Glass.regular
-        if let tint { glass = glass.tint(tint) }
-        if interactive { glass = glass.interactive() }
-        return glass
+    private func glass(_ content: Content) -> AnyView {
+        if #available(macOS 26, *) {
+            var glass = Glass.regular.tint(tint)
+            if interactive { glass = glass.interactive() }
+            return AnyView(content.glassEffect(glass, in: shape))
+        } else {
+            return AnyView(content.background(shape.fill(tint)).background(.ultraThinMaterial, in: shape))
+        }
     }
 }
 
@@ -52,6 +71,7 @@ struct GlassCapsule: ButtonStyle {
         configuration.label
             .font(.system(size: 13.5, weight: .semibold))
             .foregroundStyle(prominent ? Theme.onFill : Color.white)
+            .shadow(color: .black.opacity(prominent ? 0 : 0.35), radius: 1.5, y: 0.5)
             .padding(.horizontal, prominent ? 22 : 16).frame(height: height)
             .contentShape(Capsule())
             .modifier(CapsuleSurface(prominent: prominent, tint: tint))
@@ -131,15 +151,43 @@ struct AmbientBackdrop: View {
     var body: some View {
         ZStack {
             Theme.canvas
-            if let game = model.backdropGame, let image = CoverImages.blurred(model.cover(for: game).hero ?? model.cover(for: game).portrait) {
+            // Game art only behind the Games pages. Setup, Advanced and the rest keep a plain graphite, so their colours
+            // don't change with whichever game was last shown.
+            if (model.selection ?? .library) == .library, let game = model.backdropGame,
+               let image = CoverImages.blurred(model.cover(for: game).hero ?? model.cover(for: game).portrait) {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
                     .opacity(0.45).saturation(1.1)
                     .transition(.opacity)
+                LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+            } else {
+                GraphiteBackdrop(texture: model.featuredGames.first.flatMap {
+                    CoverImages.blurred(model.cover(for: $0).hero ?? model.cover(for: $0).portrait)
+                })
+                .transition(.opacity)
             }
-            LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
         .animation(.smooth(duration: 0.8), value: model.backdropGame?.id)
+        .animation(.smooth(duration: 0.3), value: model.selection)
+    }
+}
+
+/// Behind Setup, Advanced and the other plain pages: graphite with depth. A soft light from the top, and the latest
+/// game's art blurred and drained of colour as a faint texture, so the page isn't a flat grey but never takes on a tint.
+struct GraphiteBackdrop: View {
+    var texture: NSImage?
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(white: 0.105), Color(white: 0.06), Color(white: 0.04)], startPoint: .top, endPoint: .bottom)
+            if let texture {
+                Image(nsImage: texture).resizable().aspectRatio(contentMode: .fill)
+                    .saturation(0).opacity(0.16).blendMode(.screen)
+            }
+            RadialGradient(colors: [Color.white.opacity(0.09), .clear], center: .top, startRadius: 0, endRadius: 700)
+            RadialGradient(colors: [Color.white.opacity(0.035), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 600)
+        }
+        .ignoresSafeArea()
     }
 }
 
@@ -174,6 +222,7 @@ struct FloatingTabBar: View {
                 HStack(spacing: 4) {
                     ForEach(Array(items.enumerated()), id: \.element) { index, item in tab(item, index: index) }
                 }
+                .animation(.smooth(duration: 0.3), value: model.selection)
                 .padding(4)
                 .liquidGlass(Capsule(), tint: .black.opacity(0.18))
             }
@@ -197,10 +246,9 @@ struct FloatingTabBar: View {
     private func tab(_ item: SidebarItem, index: Int) -> some View {
         let selected = (model.selection ?? .library) == item
         return Button {
-            withAnimation(.smooth(duration: 0.3)) {
-                if item == .library, model.selection == .library { model.selectedGameID = nil }
-                model.selection = item
-            }
+            // Only the tab capsule animates. Fading whole pages in and out was the slow part of switching.
+            if item == .library, model.selection == .library { model.selectedGameID = nil }
+            model.selection = item
         } label: {
             HStack(spacing: 6) {
                 Text(item.title).font(.system(size: 13, weight: selected ? .semibold : .medium))
