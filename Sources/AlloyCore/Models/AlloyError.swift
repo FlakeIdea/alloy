@@ -37,7 +37,7 @@ public enum AlloyError: Error, LocalizedError, Equatable, Sendable {
         case .prefixReadOnly(let name):
             return "\(name) is an external environment (for example a CrossOver bottle). Alloy does not modify it."
         case .prefixNotInitialized(let name):
-            return "The environment \(name) has not been initialised yet. Use “Initialise” on the Environments page first."
+            return "The environment \(name) isn’t set up yet. Alloy sets it up when a game starts in it."
         case .prefixRuntimeMismatch(let prefix, let created, let requested):
             return "\(prefix) was created with \(created). Running it with \(requested) can corrupt it. Create a separate environment for that runtime."
         case .invalidEnvironmentKey(let key):

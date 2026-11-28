@@ -161,13 +161,18 @@ final class AppModel: ObservableObject {
     /// Low Power Mode or heat slowing the Mac, explained; checked every few seconds.
     @Published private(set) var macConditions: String? = MacConditions.current
     /// Box art found for each game, looked up once per game and artwork setting.
-    private var covers: [UUID: (key: String, images: CoverArt.Images)] = [:]
+    var covers: [UUID: (key: String, images: CoverArt.Images)] = [:]
 
     func cover(for game: Game) -> CoverArt.Images {
         let key = "\(game.artwork?.path ?? "")|\(game.arguments.joined(separator: " "))|\(game.prefixID?.uuidString ?? "")"
         if let cached = covers[game.id], cached.key == key { return cached.images }
-        let images = CoverArt.images(for: game, prefix: prefix(game.prefixID))
+        var images = CoverArt.images(for: game, prefix: prefix(game.prefixID))
+        let online = OnlineArtwork.saved(for: game.id, supportDirectory: AppSettings.supportDirectory)
+        images.portrait = images.portrait ?? online.portrait
+        images.hero = images.hero ?? online.hero
+        images.logo = images.logo ?? online.logo
         covers[game.id] = (key, images)
+        if images.hero == nil || images.portrait == nil { lookUpArtwork(for: game) }
         return images
     }
     /// What each opened game needs, from its files (scanned off the main thread).
@@ -193,6 +198,21 @@ final class AppModel: ObservableObject {
     @Published var pendingSetup: URL?
     /// Versions confirmed by an install in this session; Wine writes its registry file up to 30 s later.
     @Published private(set) var visualCppInstalled: [UUID: String] = [:]
+    /// Quiet questions shown along the bottom of the window (`NudgeBar`): an old engine to delete, an environment
+    /// whose game is gone. The first is shown; answering or dismissing it shows the next.
+    @Published var nudges: [Nudge] = []
+    /// Questions answered or dismissed this session, so they aren't asked again until Alloy opens next.
+    var answeredNudges: Set<String> = []
+    /// Games whose artwork is being looked up online.
+    var fetchingArtwork: Set<UUID> = []
+    /// Environments Alloy is setting up (`wineboot`) before a game starts in them.
+    @Published var settingUp: Set<UUID> = []
+    /// What happened to diagnostics sent from the Diagnostics page, per game.
+    @Published var diagnosticsSent: [UUID: DiagnosticsSendState] = [:]
+    /// A graphics path chosen before its engine was ready (D3DMetal being added): applied once it is.
+    var pendingBackendSwitch: (gameID: UUID, kind: GraphicsBackendKind)?
+    /// Starts in a row that didn't open, per game (`CrashStreak`).
+    var failedStarts: [UUID: Int] = [:]
 
     init() {
         // Data saved under the app's former names (Metalgate, WildRun) moves to Alloy's folder, once.
@@ -216,6 +236,8 @@ final class AppModel: ObservableObject {
         importStoreGames()
         sendQueuedFeedback()
         if ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] == nil {
+            countUseIfDue()
+            checkMissingGames()
             if (settings.acceptedTermsVersion ?? 0) < Terms.version {
                 // People who installed with the .pkg agreed on its licence page.
                 if (Terms.acceptedByInstaller() ?? 0) >= Terms.version {
@@ -469,7 +491,10 @@ final class AppModel: ObservableObject {
         let backend = self.backend
         Task.detached {
             let found = backend.discoverRuntimes()
-            await MainActor.run { self.runtimes = found }
+            await MainActor.run {
+                self.runtimes = found
+                self.runtimesChanged()
+            }
         }
     }
 
@@ -530,15 +555,34 @@ final class AppModel: ObservableObject {
     }
 
     /// Runs `wineboot --init`. Only the macOS Wine loader runs; no user-supplied Windows program.
-    func initializePrefix(_ prefix: WinePrefix) {
+    func initializePrefix(_ prefix: WinePrefix) { setUp(prefix, then: nil) }
+
+    /// Waiting starts, per environment, for the set-up to finish.
+    private var afterSetUp: [UUID: [@MainActor () -> Void]] = [:]
+
+    /// Sets the environment up (`wineboot --init`) and runs `then` when it is done. Asked twice, it runs once.
+    func setUp(_ prefix: WinePrefix, then: (@MainActor () -> Void)?) {
+        if let then { afterSetUp[prefix.id, default: []].append(then) }
+        guard !settingUp.contains(prefix.id) else { return }
         guard let runtime = runtimes.first(where: { $0.id == prefix.runtimeID }) ?? runtimes.first else {
+            afterSetUp[prefix.id] = nil
             offerEngine(orExplain: "No Wine runtime"); return
         }
         do {
             let command = try backend.initializePrefixCommand(prefix: prefix, runtime: runtime)
             let session = try launcher.launch(gameID: prefix.id, gameName: "prefix-\(prefix.name)", command: command)
-            track(session, id: prefix.id) { [weak self] _ in self?.refreshPrefixes() }
-        } catch { report(error, title: "Could not initialise \(prefix.name)") }
+            settingUp.insert(prefix.id)
+            track(session, id: prefix.id) { [weak self] _ in
+                guard let self else { return }
+                self.settingUp.remove(prefix.id)
+                self.refreshPrefixes()
+                let waiting = self.afterSetUp.removeValue(forKey: prefix.id) ?? []
+                for next in waiting { next() }
+            }
+        } catch {
+            afterSetUp[prefix.id] = nil
+            report(error, title: "Could not set up \(prefix.name)")
+        }
     }
 
     /// Builds an Alloy-managed D3DMetal runtime from Apple's Game Porting Toolkit redistributable that the
@@ -593,7 +637,11 @@ final class AppModel: ObservableObject {
                                                         base: base, redist: redist, runtimesDirectory: runtimesDirectory)
                 await MainActor.run { self.importingD3DMetal = false; self.refreshRuntimes() }
             } catch {
-                await MainActor.run { self.importingD3DMetal = false; self.report(error, title: "D3DMetal import failed") }
+                await MainActor.run {
+                    self.importingD3DMetal = false
+                    self.pendingBackendSwitch = nil
+                    self.report(error, title: "D3DMetal import failed")
+                }
             }
         }
     }
@@ -1245,6 +1293,12 @@ final class AppModel: ObservableObject {
 
     /// Removes only the library entry; the game's files are untouched.
     func remove(_ game: Game) {
+        removeKeepingEnvironment(game)
+        offerToRemoveEnvironment(of: game, because: .removed)
+    }
+
+    /// Removes only the library entry and Alloy's own data for it (scan, shaders, downloaded artwork).
+    func removeKeepingEnvironment(_ game: Game) {
         launcher.stop(gameID: game.id)
         do { try library.remove(id: game.id); games = library.games }
         catch { report(error, title: "Could not remove game"); return }
@@ -1252,6 +1306,9 @@ final class AppModel: ObservableObject {
         // Its saved shaders are Alloy's own data, made again if the game is added back. Moved to the Trash.
         let shaders = ShaderCache.directory(for: game.id, supportDirectory: AppSettings.supportDirectory)
         if FileManager.default.fileExists(atPath: shaders.path) { try? FileManager.default.trashItem(at: shaders, resultingItemURL: nil) }
+        OnlineArtwork.forget(game.id, supportDirectory: AppSettings.supportDirectory)
+        covers[game.id] = nil
+        nudges.removeAll { $0.gameID == game.id && $0.kind != .removeEnvironment }
         if selectedGameID == game.id { selectedGameID = nil }
     }
 
@@ -1283,6 +1340,22 @@ final class AppModel: ObservableObject {
         if !wineUpdateTried.contains(prefix.id), !isRunning(in: prefix), prefix.needsWineUpdate(for: runtime) {
             updateWine(in: prefix, runtime: runtime) { [weak self] in self?.requestLaunch(game, extraArguments: extraArguments) }
             return
+        }
+        // A new environment (after a switch of graphics path, or a first start) is set up here, then the game starts.
+        if !prefix.isInitialized() {
+            setUp(prefix) { [weak self] in
+                guard let self, let p = self.prefix(prefix.id), p.isInitialized() else {
+                    self?.alert = AlertItem(title: "\(prefix.name) couldn't be set up", message: "Wine stopped before the environment was ready. Open Diagnostics for the log.")
+                    return
+                }
+                self.requestLaunch(game, extraArguments: extraArguments)
+            }
+            return
+        }
+        // DXVK lives in the environment: added from the folder chosen in Settings.
+        if game.graphics.backend == .dxvk, !PrefixManager.hasDXVKInstalled(prefix), settings.dxvkLocation != nil {
+            installDXVK(into: prefix)
+            guard PrefixManager.hasDXVKInstalled(prefix) else { return }
         }
         if extraArguments.isEmpty, !preparing.contains(game.id), !steamFallback.contains(game.id), !steamIsOpen(in: prefix),
            directSteamGame(game, prefix: prefix) != nil, let steam = steamEntry(in: prefix) {
@@ -1498,6 +1571,9 @@ final class AppModel: ObservableObject {
             track(session, id: game.id) { [weak self] session in
                 if usedDLSS, DLSSSafety.shouldTurnOff(after: session.state, ranFor: Date().timeIntervalSince(started)) {
                     self?.turnOffDLSSAfterCrash(game.id)
+                }
+                if store == nil || StoreLibraryScanner.startsAGame(game) {
+                    self?.recordRun(of: game.id, ended: session.state, ranFor: Date().timeIntervalSince(started))
                 }
                 self?.findings[game.id] = DiagnosticService.analyze(log: session.fullLog, exitState: session.state,
                                                                     requestedGraphics: backendKind)

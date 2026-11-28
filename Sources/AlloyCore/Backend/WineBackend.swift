@@ -335,7 +335,7 @@ public struct WineBackend: CompatibilityBackend {
         }
         if g.backend == .dxvk && !PrefixManager.hasDXVKInstalled(prefix) {
             throw AlloyError.graphicsBackendUnavailable(backend: g.backend.displayName,
-                reason: "DXVK DLLs are not installed in \(prefix.name). Install them from the Environments page.")
+                reason: "DXVK DLLs are not installed in \(prefix.name). Choose your DXVK folder in Settings and Alloy adds them when the game starts.")
         }
 
         var env = baseEnvironment(prefix: prefix, runtime: runtime, logLevel: options.logLevel)

@@ -282,7 +282,7 @@ public enum DiagnosticService {
         if let prefix, !prefix.isInitialized() {
             result.append(DiagnosticFinding(kind: .badPath, severity: .warning, title: "Prefix not initialised",
                 detail: "\(prefix.name) has not been set up yet.",
-                suggestion: "Open Environments and click Initialise.", subject: "prefix", evidence: nil))
+                suggestion: "Start the game: Alloy sets the environment up first.", subject: "prefix", evidence: nil))
         }
         if let prefix, prefix.isInitialized(), !prefix.isReadOnly, VisualCppRuntime.installedVersion(.x64, in: prefix) == nil,
            VisualCppRuntime.gameShipsInstaller(game) {

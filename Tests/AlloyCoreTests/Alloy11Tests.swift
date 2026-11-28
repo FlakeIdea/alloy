@@ -101,3 +101,28 @@ import Testing
         #expect(!text.contains(NSHomeDirectory()))
     }
 }
+
+@Suite struct CrashStreakTests {
+    @Test func suggestsSendingOnceAfterThreeFailedStartsInARow() {
+        var count = 0
+        var suggested: [Bool] = []
+        for state in [LaunchState.exited(code: 1), .terminatedBySignal(11), .failed("no"), .exited(code: 3), .terminatedBySignal(6)] {
+            let r = CrashStreak.record(state, ranFor: 5, count: count)
+            count = r.count
+            suggested.append(r.suggest)
+        }
+        #expect(suggested == [false, false, true, false, false])
+    }
+
+    @Test func aGoodRunOrStoppingItResetsTheCount() {
+        #expect(CrashStreak.record(.exited(code: 0), ranFor: 5, count: 1) == (0, false))
+        #expect(CrashStreak.record(.exited(code: 1), ranFor: 600, count: 1) == (0, false))
+        // Stopped by the person (SIGTERM, SIGKILL) isn't a crash.
+        #expect(CrashStreak.record(.terminatedBySignal(15), ranFor: 5, count: 1) == (0, false))
+        #expect(CrashStreak.record(.terminatedBySignal(9), ranFor: 5, count: 1) == (0, false))
+    }
+
+    @Test func saysWhenProblemsAreUsuallyFixed() {
+        #expect(CrashStreak.message.contains("Usually problems are fixed within a week"))
+    }
+}
