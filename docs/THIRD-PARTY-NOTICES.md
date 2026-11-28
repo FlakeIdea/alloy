@@ -2,7 +2,7 @@
 
 # Third-party notices
 
-Alloy's own app uses only Apple's system frameworks. It runs the game engine as a separate program and links none of its code.
+Alloy's own app uses only Apple's system frameworks, plus the store logo outlines listed below. It runs the game engine as a separate program and links none of its code.
 
 ## Alloy
 
@@ -11,6 +11,7 @@ Free software by Flake. You can use, study, change and share it under the GPL; i
 | Component | Licence | Use |
 |---|---|---|
 | [Alloy](https://github.com/FlakeIdea/alloy) | GPL-3.0 | This app and its command-line tool, alloyctl. |
+| [Simple Icons](https://simpleicons.org) | CC0-1.0 | Outlines of the game store logos. The logos are trademarks of their owners, shown only to name each store. |
 
 ## The game engine
 

@@ -67,7 +67,7 @@ struct LicencesSheet: View {
                                                 .fixedSize(horizontal: false, vertical: true)
                                         }
                                         Spacer(minLength: 12)
-                                        Text(component.licence).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                        Text(component.licence).font(.caption).foregroundStyle(.secondary)
                                             .multilineTextAlignment(.trailing).frame(maxWidth: 190, alignment: .trailing)
                                     }
                                     .padding(.vertical, 8)

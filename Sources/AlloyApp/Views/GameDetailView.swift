@@ -561,7 +561,7 @@ struct ModeTile: View {
                 GlyphView(glyph: mode.glyph, size: 20, weight: 1.5)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(mode.displayName).font(.system(size: 14, weight: .bold))
-                    Text(selected ? "On" : "Off").font(.system(size: 10, weight: .medium, design: .monospaced)).tracking(1)
+                    Text(selected ? "On" : "Off").font(.system(size: 10, weight: .medium)).tracking(1)
                         .textCase(.uppercase).opacity(0.6)
                 }
                 Spacer(minLength: 0)
@@ -888,9 +888,9 @@ struct GameEditor: View {
                 Label { Text("Advanced: wrong values can stop a game from starting. DYLD_* and Alloy-managed variables are blocked.") } icon: { Icon("exclamationmark.triangle") }.font(.caption).foregroundStyle(Theme.warning)
                 ForEach(draft.environment.keys.sorted(), id: \.self) { key in
                     HStack {
-                        Text(key).font(.system(.body, design: .monospaced))
+                        Text(key).font(.body)
                         Text("=")
-                        Text(draft.environment[key] ?? "").font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+                        Text(draft.environment[key] ?? "").font(.body).foregroundStyle(.secondary)
                         Spacer()
                         Button { draft.environment[key] = nil } label: { Icon("minus.circle") }.buttonStyle(.flat)
                     }
@@ -1022,7 +1022,7 @@ struct ExtraDLLsPanel: View {
                 ForEach(game.customDLLs) { dll in
                     HStack(spacing: 10) {
                         Icon(.box).foregroundStyle(.secondary)
-                        Text(dll.name).font(.system(.callout, design: .monospaced))
+                        Text(dll.name).font(.callout)
                         Text(dll.architectureName).caption()
                         Spacer()
                         Button("Remove") { model.removeDLL(dll, from: game) }.secondaryAction()

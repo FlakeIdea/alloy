@@ -33,6 +33,8 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
     /// DirectX 12 games are offered the Mac's ray tracing hardware where the graphics path has it (`RayTracing`).
     /// On unless the person turns it off.
     public var rayTracing = true
+    /// A game store or launcher the person added themselves (`CustomStore`), shown with the other stores.
+    public var isCustomStore = false
 
     public init(id: UUID = UUID(),
                 name: String,
@@ -82,6 +84,7 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
         scrollSpeedPercent = try c.decodeIfPresent(Int.self, forKey: .scrollSpeedPercent) ?? ScrollSpeed.standard
         largeAddressSpace = try c.decodeIfPresent(Bool.self, forKey: .largeAddressSpace) ?? true
         rayTracing = try c.decodeIfPresent(Bool.self, forKey: .rayTracing) ?? true
+        isCustomStore = try c.decodeIfPresent(Bool.self, forKey: .isCustomStore) ?? false
     }
 
     public var executableURL: URL {

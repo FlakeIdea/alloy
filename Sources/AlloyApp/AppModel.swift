@@ -207,6 +207,10 @@ final class AppModel: ObservableObject {
     @Published var waitingQuestions: [PendingFeedback] = []
     /// The Messages from Alloy popover is open.
     @Published var showingMessages = false
+    /// Progress of a store the person is adding themselves.
+    @Published var customStoreStatus: String?
+    /// The Add Another Store sheet is open.
+    @Published var addingCustomStore = false
     let componentCache = ComponentCache()
     let engineCache = EngineCache()
     /// Questions answered or dismissed this session, so they aren't asked again until Alloy opens next.
@@ -358,7 +362,7 @@ final class AppModel: ObservableObject {
 
     /// Nothing to run a game with. When that is because setup isn't finished, offers to finish it on the spot;
     /// otherwise (a custom Wine folder that went away) explains.
-    private func offerEngine(orExplain title: String) {
+    func offerEngine(orExplain title: String) {
         if setupStepsLeft > 0 || runningSetup { offerSetupInPlace() } else { alert = AlertItem(title: title, message: RuntimeInstallGuide.summary) }
     }
 

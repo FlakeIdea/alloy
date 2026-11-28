@@ -7,43 +7,73 @@ import AlloyCore
 // same shapes are drawn with the system's translucent material.
 
 extension View {
-    /// Liquid Glass in `shape` on macOS 26 and later; a translucent material before that. Glass carries text, so it's
-    /// tinted dark by default and given a dark rim and a light top edge, which keeps labels readable over bright
-    /// art (the same changes Apple made to its own glass in iOS 27). Reduce Transparency and Increase Contrast give
-    /// a solid surface instead.
+    /// Liquid Glass in `shape` on macOS 26 and later; a translucent material with a hairline edge before that.
+    /// Reduce Transparency and Increase Contrast give a solid surface instead.
     func liquidGlass<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
-        modifier(LegibleGlass(shape: shape, tint: tint ?? .black.opacity(0.42), interactive: interactive))
+        modifier(LiquidGlass(shape: shape, tint: tint, interactive: interactive))
+    }
+
+    /// Content cards' glass: a flat translucent tint over the art with a fine light edge, as macOS draws glass in a
+    /// window that isn't in front. Steady to read, and cheap to redraw while a page scrolls.
+    func solidGlass<S: Shape>(_ shape: S, tint: Color = .black.opacity(0.46)) -> some View {
+        modifier(SolidGlass(shape: shape, tint: tint))
     }
 }
 
-private struct LegibleGlass<S: Shape>: ViewModifier {
+private struct LiquidGlass<S: Shape>: ViewModifier {
     let shape: S
-    let tint: Color
+    let tint: Color?
     let interactive: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
         if reduceTransparency || contrast == .increased {
-            content
-                .background(shape.fill(Color(white: 0.13)))
-                .overlay(shape.stroke(Color.white.opacity(contrast == .increased ? 0.5 : 0.16), lineWidth: 1))
+            SolidSurface(shape: shape, contrast: contrast).apply(to: content)
+        } else if #available(macOS 26, *) {
+            content.glassEffect(glass, in: shape)
         } else {
-            glass(content)
-                .overlay(shape.stroke(Color.black.opacity(0.28), lineWidth: 1))
-                .overlay(shape.stroke(LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.02)],
-                                                     startPoint: .top, endPoint: .bottom), lineWidth: 0.75).padding(0.75))
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .background(tint.map { shape.fill($0) })
+                .overlay(shape.stroke(Color.white.opacity(0.12), lineWidth: 1))
         }
     }
 
-    private func glass(_ content: Content) -> AnyView {
-        if #available(macOS 26, *) {
-            var glass = Glass.regular.tint(tint)
-            if interactive { glass = glass.interactive() }
-            return AnyView(content.glassEffect(glass, in: shape))
+    @available(macOS 26, *)
+    private var glass: Glass {
+        var glass = Glass.regular
+        if let tint { glass = glass.tint(tint) }
+        if interactive { glass = glass.interactive() }
+        return glass
+    }
+}
+
+private struct SolidGlass<S: Shape>: ViewModifier {
+    let shape: S
+    let tint: Color
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        if reduceTransparency || contrast == .increased {
+            SolidSurface(shape: shape, contrast: contrast).apply(to: content)
         } else {
-            return AnyView(content.background(shape.fill(tint)).background(.ultraThinMaterial, in: shape))
+            content
+                .background(shape.fill(tint))
+                .overlay(shape.stroke(Color.white.opacity(0.14), lineWidth: 1))
         }
+    }
+}
+
+/// An opaque surface for Reduce Transparency and Increase Contrast.
+private struct SolidSurface<S: Shape> {
+    let shape: S
+    let contrast: ColorSchemeContrast
+    func apply<V: View>(to content: V) -> some View {
+        content
+            .background(shape.fill(Color(white: 0.13)))
+            .overlay(shape.stroke(Color.white.opacity(contrast == .increased ? 0.5 : 0.16), lineWidth: 1))
     }
 }
 
@@ -139,7 +169,7 @@ extension View {
 
 extension Font {
     /// The big titles over game art.
-    static func display(_ size: CGFloat) -> Font { .system(size: size, weight: .regular, design: .serif) }
+    static func display(_ size: CGFloat) -> Font { .system(size: size, weight: .bold) }
 }
 
 // MARK: - Window backdrop
@@ -151,24 +181,19 @@ struct AmbientBackdrop: View {
     var body: some View {
         ZStack {
             Theme.canvas
-            // Game art only behind the Games pages. Setup, Advanced and the rest keep a plain graphite, so their colours
-            // don't change with whichever game was last shown.
-            if (model.selection ?? .library) == .library, let game = model.backdropGame,
+            // The current game's art behind every page; graphite until there's a game.
+            if let game = model.backdropGame,
                let image = CoverImages.blurred(model.cover(for: game).hero ?? model.cover(for: game).portrait) {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
                     .opacity(0.45).saturation(1.1)
                     .transition(.opacity)
                 LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
             } else {
-                GraphiteBackdrop(texture: model.featuredGames.first.flatMap {
-                    CoverImages.blurred(model.cover(for: $0).hero ?? model.cover(for: $0).portrait)
-                })
-                .transition(.opacity)
+                GraphiteBackdrop().transition(.opacity)
             }
         }
         .ignoresSafeArea()
         .animation(.smooth(duration: 0.8), value: model.backdropGame?.id)
-        .animation(.smooth(duration: 0.3), value: model.selection)
     }
 }
 
@@ -182,7 +207,7 @@ struct GraphiteBackdrop: View {
             LinearGradient(colors: [Color(white: 0.105), Color(white: 0.06), Color(white: 0.04)], startPoint: .top, endPoint: .bottom)
             if let texture {
                 Image(nsImage: texture).resizable().aspectRatio(contentMode: .fill)
-                    .saturation(0).opacity(0.16).blendMode(.screen)
+                    .saturation(0).opacity(0.1)
             }
             RadialGradient(colors: [Color.white.opacity(0.09), .clear], center: .top, startRadius: 0, endRadius: 700)
             RadialGradient(colors: [Color.white.opacity(0.035), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 600)
@@ -365,7 +390,7 @@ private struct HeroSlide: View {
             FadingBanner(images: images, name: game.name)
             VStack(alignment: .leading, spacing: 12) {
                 Text(running ? "PLAYING NOW" : game.lastPlayed == nil ? "READY TO PLAY" : "CONTINUE PLAYING")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1.6).foregroundStyle(.white.opacity(0.75))
+                    .font(.system(size: 11, weight: .semibold)).tracking(1.6).foregroundStyle(.white.opacity(0.75))
                 if let logo = CoverImages.image(images.logo) {
                     Image(nsImage: logo).resizable().aspectRatio(contentMode: .fit)
                         .containerRelativeFrame(.horizontal) { width, _ in min(width * 0.32, 460) }
@@ -492,7 +517,7 @@ struct LandscapeCard: View {
         .overlay(alignment: .topLeading) {
             if running {
                 HStack(spacing: 5) { Circle().fill(Theme.success).frame(width: 6, height: 6); Text("PLAYING") }
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced)).tracking(1)
+                    .font(.system(size: 9.5, weight: .bold)).tracking(1)
                     .padding(.horizontal, 9).frame(height: 22).liquidGlass(Capsule()).padding(10)
             }
         }

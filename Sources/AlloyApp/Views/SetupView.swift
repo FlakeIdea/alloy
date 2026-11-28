@@ -109,9 +109,27 @@ struct SetupView: View {
                     if store != GameStore.allCases.last { Divider().opacity(0.4) }
                 }
             }
+            ForEach(model.customStores) { game in
+                Divider().opacity(0.4)
+                HStack(spacing: 12) {
+                    CustomStoreBadge(size: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(game.name).font(.headline)
+                        Text("Added by you").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("In your library").font(.caption.bold()).foregroundStyle(Theme.success)
+                }
+                .padding(.vertical, 9)
+            }
+            if let status = model.customStoreStatus {
+                HStack(spacing: 6) { ProgressView().controlSize(.mini); Text(status).font(.caption).foregroundStyle(.secondary) }
+            }
             HStack {
                 if model.checkingStores { ProgressView().controlSize(.small); Text("Checking this network…").foregroundStyle(.secondary) }
                 Spacer()
+                Button("Add Another Store…") { model.addingCustomStore = true }
+                    .disabled(!model.hasGameEngine || model.customStoreStatus != nil).secondaryAction()
                 Button("Check Network") { model.checkStoreConnectivity() }.disabled(model.checkingStores).secondaryAction()
             }
         }
@@ -123,6 +141,7 @@ struct SetupView: View {
         let status = model.storeInstallStatus[store]
         let network = model.storeConnectivity[store]
         return HStack(alignment: .top, spacing: 12) {
+            StoreLogo(store: store, installed: installed, size: 34)
             VStack(alignment: .leading, spacing: 3) {
                 Text(store.displayName).font(.headline)
                 Text(store.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -204,8 +223,7 @@ struct SetupCard<Content: View>: View {
         HStack(alignment: .top, spacing: 16) {
             Icon(symbol).font(.title3).foregroundStyle(.white.opacity(0.92))
                 .frame(width: 42, height: 42)
-                .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(white: 0.24), Color(white: 0.16)], startPoint: .top, endPoint: .bottom)))
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.white.opacity(0.08)))
                 .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(.white.opacity(0.1)))
             VStack(alignment: .leading, spacing: 10) {
                 HStack {

@@ -88,7 +88,7 @@ struct FlakeView: View {
                 HStack(alignment: .center, spacing: 28) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("In the works")
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced)).tracking(1.2).textCase(.uppercase)
+                            .font(.system(size: 10.5, weight: .medium)).tracking(1.2).textCase(.uppercase)
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .overlay(Capsule().strokeBorder(Color.white.opacity(0.25)))
                             .foregroundStyle(.secondary)
@@ -135,7 +135,7 @@ struct FlakeView: View {
 
     private func belief(_ number: String, _ title: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(number).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.tertiary)
+            Text(number).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
             Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
             Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)

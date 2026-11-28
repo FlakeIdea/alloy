@@ -57,7 +57,7 @@ struct PerformanceView: View {
                                         Text(step.category).bold()
                                         Text(step.advice).font(.callout).foregroundStyle(.secondary)
                                         if let cvar = step.unrealCVar {
-                                            Text("Unreal: \(cvar)").font(.caption.monospaced()).foregroundStyle(.tertiary)
+                                            Text("Unreal: \(cvar)").font(.caption).foregroundStyle(.tertiary)
                                         }
                                     }
                                 }

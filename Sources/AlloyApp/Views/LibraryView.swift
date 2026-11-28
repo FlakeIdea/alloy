@@ -8,7 +8,7 @@ struct LibraryView: View {
 
     var body: some View {
         if let game = model.game(model.selectedGameID) {
-            GameDetailView(game: game).environment(\.glassCards, true)
+            GameDetailView(game: game)
         } else {
             let stores = model.games.filter(isStoreApp)
             let apps = model.games.filter { $0.isApp && !isStoreApp($0) }
@@ -63,16 +63,8 @@ struct LibraryView: View {
                                         }
                                     }
                                 }
-                                if !stores.isEmpty {
-                                    shelf(title: "Stores", count: stores.count) {
-                                        ScrollView(.horizontal, showsIndicators: false) {
-                                            HStack(spacing: 14) {
-                                                ForEach(stores) { game in
-                                                    StoreTile(game: game).onTapGesture { model.selectedGameID = game.id }
-                                                }
-                                            }
-                                        }
-                                    }
+                                if model.hasGameEngine || !stores.isEmpty {
+                                    shelf(title: "Stores", count: stores.count) { StoresShelf() }
                                 }
                             }
                             .padding(.horizontal, 36).padding(.top, 28).padding(.bottom, 110)
@@ -99,7 +91,7 @@ struct LibraryView: View {
     }
 
     private func isStoreApp(_ game: Game) -> Bool {
-        GameStore.store(for: game) != nil && !StoreLibraryScanner.startsAGame(game)
+        game.isCustomStore || (GameStore.store(for: game) != nil && !StoreLibraryScanner.startsAGame(game))
     }
 
     /// Most recently played first, then by name.
@@ -116,7 +108,7 @@ struct LibraryView: View {
 
     /// Installs and store downloads in progress.
     @ViewBuilder private var activity: some View {
-        if let status = model.setupInstallStatus ?? model.storeInstallStatus.values.first {
+        if let status = model.setupInstallStatus ?? model.customStoreStatus ?? model.storeInstallStatus.values.first {
             HStack(spacing: 12) {
                 ProgressView().controlSize(.small)
                 Text(status).font(.callout).foregroundStyle(.secondary).lineLimit(2)
@@ -133,7 +125,7 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(title).font(.system(size: 20, weight: .bold)).tracking(-0.3)
-                Text(String(format: "%02d", count)).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.tertiary)
+                Text(String(format: "%02d", count)).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
                 Rectangle().fill(Theme.hairline).frame(height: 1).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] }
             }
             content()
@@ -162,7 +154,7 @@ private struct EmptyShelf: View {
     private func way(_ number: String, _ title: String, _ text: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(number).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.tertiary)
+                Text(number).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
                 Text(title).font(.system(size: 17, weight: .bold))
                 Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
@@ -279,7 +271,7 @@ struct ArtworkView: View {
                     if let symbol {
                         Icon(symbol).font(.system(size: 46, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
                     } else {
-                        Text(initials).font(.system(size: 42, weight: .heavy, design: .rounded)).foregroundStyle(.white.opacity(0.85))
+                        Text(initials).font(.system(size: 42, weight: .heavy)).foregroundStyle(.white.opacity(0.85))
                     }
                 }
             }

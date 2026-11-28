@@ -3,7 +3,7 @@ import AppKit
 import AlloyCore
 
 extension View {
-    /// A card for page content: dark glass over the art on a game's page, solid graphite everywhere else.
+    /// A card for page content: a dark tint over the window's art, the same on every page.
     func glassCard(cornerRadius: CGFloat = 20, interactive: Bool = false) -> some View {
         modifier(ContentCard(cornerRadius: cornerRadius, interactive: interactive))
     }
@@ -23,8 +23,8 @@ private struct ContentCard: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if glassCards {
-            // Tinted darker than the controls so text in it stays readable over bright art.
-            content.liquidGlass(shape, tint: .black.opacity(0.5), interactive: interactive)
+            // Darker than the controls, so text in it stays readable over bright art.
+            content.solidGlass(shape)
         } else {
             // A raised graphite card: lit slightly from above, with a fine bright top edge and a soft shadow under it.
             content
@@ -38,10 +38,10 @@ private struct ContentCard: ViewModifier {
     }
 }
 
-private struct GlassCardsKey: EnvironmentKey { static let defaultValue = false }
+private struct GlassCardsKey: EnvironmentKey { static let defaultValue = true }
 
 extension EnvironmentValues {
-    /// Content cards are glass (a game's page, over its art) rather than solid.
+    /// Content cards are tinted over the art (the default) rather than solid graphite.
     var glassCards: Bool {
         get { self[GlassCardsKey.self] }
         set { self[GlassCardsKey.self] = newValue }
@@ -110,7 +110,7 @@ struct StatusPill: View {
         }()
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(state.summary).font(.system(size: 10.5, weight: .medium, design: .monospaced)).tracking(1).textCase(.uppercase)
+            Text(state.summary).font(.system(size: 10.5, weight: .medium)).tracking(1).textCase(.uppercase)
         }
         .padding(.horizontal, 10).frame(height: 22)
         .background(Capsule().fill(.black.opacity(0.62)))
@@ -221,7 +221,7 @@ struct FindingRow: View {
                     Text(finding.suggestion).font(.callout).foregroundStyle(Theme.accent)
                 }
                 if let evidence = finding.evidence {
-                    Text(evidence).font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(2)
+                    Text(evidence).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(2)
                 }
             }
         }

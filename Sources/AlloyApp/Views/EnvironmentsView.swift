@@ -83,7 +83,7 @@ struct RuntimeRow: View {
                     Tag(text: kind.displayName, color: .secondary)
                 }
             }
-            Text(LogRedactor.redact(runtime.wineBinary.path)).font(.caption.monospaced()).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+            Text(LogRedactor.redact(runtime.wineBinary.path)).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
         }
         .padding(.vertical, 6)
     }

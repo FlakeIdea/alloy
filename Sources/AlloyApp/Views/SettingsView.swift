@@ -117,7 +117,7 @@ struct SettingsView: View {
                 Panel("Custom Wine installs") {
                     ForEach(draft.customRuntimeRoots, id: \.self) { root in
                         HStack {
-                            Text(LogRedactor.redact(root.path)).font(.callout.monospaced())
+                            Text(LogRedactor.redact(root.path)).font(.callout)
                             Spacer()
                             Button { draft.customRuntimeRoots.removeAll { $0 == root } } label: { Icon("minus.circle") }
                                 .buttonStyle(.flat)
@@ -154,7 +154,7 @@ struct SettingsView: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                Text(LogRedactor.redact(path)).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text(LogRedactor.redact(path)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
             Button("Change…", action: choose)

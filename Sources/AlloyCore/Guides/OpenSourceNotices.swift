@@ -22,6 +22,7 @@ public enum OpenSourceNotices {
     public static let groups: [Group] = [
         Group(title: "Alloy", note: "Free software by Flake. You can use, study, change and share it under the GPL; its source code is on GitHub.", components: [
             Component(name: "Alloy", licence: "GPL-3.0", use: "This app and its command-line tool, alloyctl.", url: "https://github.com/FlakeIdea/alloy"),
+            Component(name: "Simple Icons", licence: "CC0-1.0", use: "Outlines of the game store logos. The logos are trademarks of their owners, shown only to name each store.", url: "https://simpleicons.org"),
         ]),
         Group(title: "The game engine", note: "A separate download, installed from Setup. Its licences/ folder holds every licence text, and its source is published with each release.", components: [
             Component(name: "Wine", licence: "LGPL-2.1 or later", use: "Runs Windows programs. Built from the open-source parts of CrossOver 26.3 that CodeWeavers publishes, with Alloy's patches.", url: "https://www.winehq.org"),
@@ -47,7 +48,7 @@ public enum OpenSourceNotices {
         ]),
     ]
 
-    public static let intro = "Alloy's own app uses only Apple's system frameworks. It runs the game engine as a separate program and links none of its code."
+    public static let intro = "Alloy's own app uses only Apple's system frameworks, plus the store logo outlines listed below. It runs the game engine as a separate program and links none of its code."
 
     public static var markdown: String {
         var out = "<!-- Generated from Sources/AlloyCore/Guides/OpenSourceNotices.swift by `alloyctl write-docs docs`. Edit that file instead. -->\n\n"

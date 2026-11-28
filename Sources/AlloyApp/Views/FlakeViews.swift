@@ -157,7 +157,7 @@ struct TimelineSteps: View {
                             circle(for: stop.id)
                             VStack(spacing: 3) {
                                 Text(stop.label)
-                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 10.5, weight: .medium))
                                     .tracking(1.2).textCase(.uppercase)
                                     .foregroundStyle(stop.id == current ? .primary : .secondary)
                                 if let title = stop.title { Text(title).font(.headline) }
@@ -231,7 +231,7 @@ struct AboutAlloyView: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 Text("What's next")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced)).tracking(1.2).textCase(.uppercase)
+                    .font(.system(size: 10.5, weight: .medium)).tracking(1.2).textCase(.uppercase)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 18) {
                     FlakeWireframe().frame(width: 150, height: 96)

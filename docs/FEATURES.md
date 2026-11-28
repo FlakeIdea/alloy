@@ -94,6 +94,13 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
   Instead as a fallback (Worker route tested locally; **unverified** on Cloudflare)
 - A game that fails to open three times in a row suggests sending the report
 
+### Stores
+- Every supported store shows on the Games page with its logo (Simple Icons outlines, CC0): in its colours once
+  installed, greyed out with a click to install until then
+- Add Another Store installs any store or launcher from its installer file or an https download link, into its own
+  environment, after a warning about trusting the source (download checked to be a Windows installer; flow
+  **unverified** with a real third-party store)
+
 ### Messages from Alloy
 - One question at a time along the bottom of the window. Not Now keeps it, and unanswered game questions, under the
   Messages button next to Ready until answered; kept across restarts and dropped once what they ask about is gone

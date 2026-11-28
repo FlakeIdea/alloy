@@ -226,11 +226,11 @@ extension PlayMode {
 
 // MARK: - Type
 
-/// Small uppercase labels in a monospaced face, as on flake.co.in.
+/// Small uppercase labels above a section.
 struct Kicker: View {
     let text: String
     var body: some View {
-        Text(text).font(.system(size: 10.5, weight: .medium, design: .monospaced)).tracking(1.4).textCase(.uppercase)
+        Text(text).font(.system(size: 10.5, weight: .medium)).tracking(1.4).textCase(.uppercase)
             .foregroundStyle(.secondary)
     }
 }
@@ -544,7 +544,7 @@ struct CoverCard: View {
                 .overlay(alignment: .topLeading) {
                     if running {
                         HStack(spacing: 5) { Circle().fill(Theme.success).frame(width: 6, height: 6); Text("PLAYING") }
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced)).tracking(1)
+                            .font(.system(size: 9.5, weight: .bold)).tracking(1)
                             .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(Capsule().fill(.black.opacity(0.7))).padding(8)
                     }
@@ -553,7 +553,7 @@ struct CoverCard: View {
                 .offset(y: hovering ? -3 : 0)
             VStack(alignment: .leading, spacing: 3) {
                 Text(game.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                Text(subtitle).font(.system(size: 10, weight: .medium, design: .monospaced)).tracking(0.8)
+                Text(subtitle).font(.system(size: 10, weight: .medium)).tracking(0.8)
                     .textCase(.uppercase).foregroundStyle(.tertiary).lineLimit(1)
             }
         }

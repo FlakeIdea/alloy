@@ -4,8 +4,13 @@ A new look, and far fewer trips to the Advanced page.
 
 ## New look
 - Rebuilt around your games: their banner art fills the window and fades into the page, with Liquid Glass controls on top (macOS 26 and later; earlier macOS uses the system's translucent material).
+- Pages use tinted glass cards that stay easy to read over bright game art, and one font throughout. Reduce Transparency and Increase Contrast make them solid.
 - If a game has no artwork on your Mac, Alloy looks up its banner, logo and box art on Steam's store once. Only the game's name is sent, and you can turn this off in Settings.
 - Pages are centred and scale with the window. Every setting now says what it does.
+
+## Stores
+- Every store shows on the Games page with its logo: in colour once installed, greyed out until then. Click a greyed-out store to install it.
+- New: Add Another Store. Install any game store or launcher from its installer file or download link, into its own environment. Alloy warns you to install only from sources you trust.
 
 ## Messages from Alloy
 - A new Messages button next to Ready. Anything you put off with Not Now waits there until you deal with it, including "Did the game work well?" questions you didn't answer.
@@ -23,6 +28,7 @@ A new look, and far fewer trips to the Advanced page.
 - If Steam is already open, Alloy finds it reliably, so games start directly instead of going through Steam.
 - Graphics logging is quieter while you play.
 - The library banner stops cycling while a game is running.
+- Switching between Games, Setup and Advanced is much faster, and scrolling in full screen is smoother.
 - Includes the frame generation and RTX 4090 / DLSS fixes, and the Metal guard that stops Cyberpunk 2077 crashing with ray tracing on D3DMetal.
 
 ## Getting help

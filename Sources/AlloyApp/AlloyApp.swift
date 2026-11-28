@@ -159,6 +159,7 @@ struct RootView: View {
             }
         }
         .sheet(item: $model.pendingLaunch) { LaunchConfirmationSheet(pending: $0) }
+        .sheet(isPresented: $model.addingCustomStore) { CustomStoreSheet() }
         .sheet(item: Binding(get: { model.pendingAdd.map(IdentifiedURL.init) }, set: { model.pendingAdd = $0?.url })) {
             AddGameSheet(initial: $0.url, isApp: model.addingApp)
         }
@@ -235,6 +236,7 @@ enum SnapshotMode {
         // Screen Recording access.
         #if DEBUG
         if ProcessInfo.processInfo.environment["ALLOY_TIMING"] != nil { await timeTabs(model: model); return }
+        if ProcessInfo.processInfo.environment["ALLOY_SCROLL_TIMING"] != nil { await timeScrolling(model: model); return }
         // Development aid: `ALLOY_SHOW_RT_OVERLAY=1` plays the ray tracing overlay shortly after Alloy opens.
         if ProcessInfo.processInfo.environment["ALLOY_SHOW_RT_OVERLAY"] != nil { RayTracingOverlay.shared.show(after: 1.5, for: 6) }
         guard let dir = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] else { return }
@@ -246,6 +248,16 @@ enum SnapshotMode {
         pages.append(("terms", { model.sheet = .terms }))
         pages.append(("licences", { model.sheet = .licences }))
         pages.append(("store-game", { model.sheet = .storeGame }))
+        pages.append(("custom-store", { model.selection = .library; model.addingCustomStore = true }))
+        pages.append(("stores-shelf", {
+            // The shelf on its own, as the library's scroll position can't be set reliably from here.
+            let renderer = ImageRenderer(content: StoresShelf().environmentObject(model)
+                .padding(24).frame(width: 1000).background(Color(white: 0.08)).environment(\.colorScheme, .dark))
+            renderer.scale = 2
+            if let image = renderer.nsImage, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("stores-shelf-alone.png"))
+            }
+        }))
         let example = PendingFeedback(gameID: UUID(), gameName: "Example Game", setup: "")
         let home = { model.selection = .library; model.selectedGameID = nil }
         pages.append(("feedback", { home(); model.pendingFeedback = example }))
@@ -273,6 +285,7 @@ enum SnapshotMode {
             if model.sheet != nil, name != "game" { model.sheet = nil; try? await Task.sleep(for: .seconds(0.6)) }
             if model.pendingFeedback != nil { model.pendingFeedback = nil; try? await Task.sleep(for: .seconds(0.6)) }
             if model.showingMessages { model.showingMessages = false; try? await Task.sleep(for: .seconds(0.5)) }
+            if model.addingCustomStore { model.addingCustomStore = false; try? await Task.sleep(for: .seconds(0.6)) }
             // A window with a sheet attached can't be captured on its own, so the page behind is captured first.
             let behind = URL(fileURLWithPath: dir).appendingPathComponent("behind-capture.png")
             if let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),
@@ -320,6 +333,50 @@ enum SnapshotMode {
 
     #if DEBUG
     /// Development aid: `ALLOY_TIMING=1` switches between the tabs and prints how long each switch took to draw.
+    /// Scrolls the library and a game's page in a window the size of the screen and reports the slowest frames.
+    static func timeScrolling(model: AppModel) async {
+        try? await Task.sleep(for: .seconds(3))
+        model.sheet = nil
+        guard let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),
+              let screen = window.screen ?? NSScreen.main else { return }
+        let original = window.frame
+        defer { window.setFrame(original, display: false) }
+        window.setFrame(screen.frame, display: true)
+        try? await Task.sleep(for: .seconds(1.5))
+        var pages: [(String, () -> Void)] = [("library", { model.selection = .library; model.selectedGameID = nil }),
+                                             ("setup", { model.selection = .setup })]
+        if let game = model.games.first(where: { $0.name == ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_GAME"] }) ?? model.games.first {
+            pages.insert(("game", { model.selection = .library; model.selectedGameID = game.id }), at: 1)
+        }
+        for (name, show) in pages {
+            show()
+            try? await Task.sleep(for: .seconds(1.5))
+            func scrollViews(_ view: NSView) -> [NSScrollView] {
+                (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+            }
+            guard let content = window.contentView,
+                  let scroll = scrollViews(content).filter({ !$0.isHidden && $0.window != nil && $0.documentView != nil && $0.frame.height > 300 && $0.alphaValue > 0 })
+                    .max(by: { $0.documentView!.frame.height < $1.documentView!.frame.height }) else { continue }
+            var times: [Double] = []
+            for step in 0..<160 {
+                let y = Double(step < 80 ? step : 160 - step) * 18
+                let start = CFAbsoluteTimeGetCurrent()
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                window.displayIfNeeded()
+                CATransaction.flush()
+                times.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+                await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            }
+            let sorted = times.sorted()
+            let line = String(format: "scroll %@ median=%.1fms p95=%.1fms max=%.1fms over16=%d\n", name,
+                              sorted[sorted.count / 2], sorted[Int(Double(sorted.count) * 0.95)], sorted.last!, times.filter { $0 > 16.7 }.count)
+            FileHandle.standardError.write(Data(line.utf8))
+        }
+        window.setFrame(original, display: false)
+        NSApplication.shared.terminate(nil)
+    }
+
     static func timeTabs(model: AppModel) async {
         try? await Task.sleep(for: .seconds(3))
         model.sheet = nil
