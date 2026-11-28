@@ -5,7 +5,7 @@ A new look, and far fewer trips to the Advanced page.
 ## New look
 - Rebuilt around your games: their banner art fills the window and fades into the page, with Liquid Glass controls on top (macOS 26 and later; earlier macOS uses the system's translucent material).
 - Pages use frosted glass cards that take on the colour of the game's art, and one font throughout.
-- Setup, Advanced and the other pages are tinted with the colour of the game on the Games page's banner, and change with it. Reduce Transparency and Increase Contrast make them solid.
+- Every page shows the blurred art of the game on the Games page's banner, and changes as the banner moves on to your other games. Graphite when there's no game yet. Reduce Transparency and Increase Contrast make them solid.
 - If a game has no artwork on your Mac, Alloy looks up its banner, logo and box art on Steam's store once. Only the game's name is sent, and you can turn this off in Settings.
 - Pages are centred and scale with the window. Every setting now says what it does.
 

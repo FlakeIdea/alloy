@@ -238,6 +238,7 @@ enum SnapshotMode {
         #if DEBUG
         if ProcessInfo.processInfo.environment["ALLOY_TIMING"] != nil { await timeTabs(model: model); return }
         if ProcessInfo.processInfo.environment["ALLOY_SCROLL_TIMING"] != nil { await timeScrolling(model: model); return }
+        if ProcessInfo.processInfo.environment["ALLOY_BANNER_CHECK"] != nil { await checkBannerBackdrop(model: model); return }
         // Development aid: `ALLOY_SHOW_RT_OVERLAY=1` plays the ray tracing overlay shortly after Alloy opens.
         if ProcessInfo.processInfo.environment["ALLOY_SHOW_RT_OVERLAY"] != nil { RayTracingOverlay.shared.show(after: 1.5, for: 6) }
         guard let dir = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] else { return }
@@ -420,6 +421,24 @@ enum SnapshotMode {
         if windowed { window.setFrame(original, display: false) } else {
             window.toggleFullScreen(nil)
             try? await Task.sleep(for: .seconds(2))
+        }
+        NSApplication.shared.terminate(nil)
+    }
+
+    /// Development aid: `ALLOY_BANNER_CHECK=1` leaves the pointer on the library's banner, switches to Setup the way a
+    /// click on its tab would, and prints which game's art is behind the window as the banner moves on.
+    static func checkBannerBackdrop(model: AppModel) async {
+        try? await Task.sleep(for: .seconds(3))
+        model.sheet = nil
+        NSApp.activate(ignoringOtherApps: true)
+        guard let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),
+              let screen = window.screen ?? NSScreen.main else { return }
+        CGWarpMouseCursorPosition(CGPoint(x: window.frame.minX + 300, y: screen.frame.maxY - window.frame.maxY + 220))
+        try? await Task.sleep(for: .seconds(2))
+        model.selection = .setup
+        for second in stride(from: 0, through: 40, by: 4) {
+            FileHandle.standardError.write(Data("backdrop \(second)s \(model.backdropGame?.name ?? "none")\n".utf8))
+            try? await Task.sleep(for: .seconds(4))
         }
         NSApplication.shared.terminate(nil)
     }
