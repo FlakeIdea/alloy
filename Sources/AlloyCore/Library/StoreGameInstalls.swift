@@ -77,9 +77,18 @@ public struct StoreDownload: Equatable, Identifiable, Sendable {
     public var store: GameStore
     public var id: String
     public var name: String
-    /// 0…1 when the store records it (Steam does; Epic's manifest doesn't).
+    /// 0…1 when it can be told: from the bytes already on disk against the size the store expects.
     public var fraction: Double?
     public var paused: Bool
+    /// Bytes on disk so far and the size when done, when known.
+    public var doneBytes: Int64?
+    public var totalBytes: Int64?
+
+    public init(store: GameStore, id: String, name: String, fraction: Double?, paused: Bool,
+                doneBytes: Int64? = nil, totalBytes: Int64? = nil) {
+        self.store = store; self.id = id; self.name = name; self.fraction = fraction; self.paused = paused
+        self.doneBytes = doneBytes; self.totalBytes = totalBytes
+    }
 }
 
 public enum StoreDownloads {
@@ -91,8 +100,11 @@ public enum StoreDownloads {
         }
     }
 
-    /// Steam writes `steamapps/appmanifest_<id>.acf` as soon as a download starts. Until the game is fully installed
-    /// (StateFlags bit 4) the manifest carries `BytesDownloaded` and `BytesToDownload`; bit 512 means paused.
+    /// Steam writes `steamapps/appmanifest_<id>.acf` as soon as a download starts and, while Steam runs, doesn't update
+    /// its `BytesDownloaded` until the download ends or pauses, so that alone reads 0% throughout. The files Steam is
+    /// writing grow on disk, though: in `steamapps/downloading/<id>` and, for a new install, in `common/<installdir>`.
+    /// Steam creates them at full size first, so only the space really used counts (allocated, not apparent, size),
+    /// measured against `BytesToStage`, the size once installed. Bit 4 of StateFlags means installed, 512 paused.
     static func steam(in prefix: WinePrefix, fileManager: FileManager) -> [StoreDownload] {
         guard let steam = StoreInstaller.executable(of: .steam, in: prefix) else { return [] }
         let apps = steam.deletingLastPathComponent().appendingPathComponent("steamapps")
@@ -103,16 +115,27 @@ public enum StoreDownloads {
                 let v = StoreLibraryScanner.vdfValues(text)
                 guard let id = v["appid"], !id.isEmpty, id.allSatisfy(\.isNumber), id != "228980",
                       let flags = v["StateFlags"].flatMap(Int.init), flags & 4 == 0 else { return nil }
-                let total = v["BytesToDownload"].flatMap(Double.init) ?? 0
-                let done = v["BytesDownloaded"].flatMap(Double.init) ?? 0
+                let toDownload = v["BytesToDownload"].flatMap(Double.init) ?? 0
+                let downloaded = v["BytesDownloaded"].flatMap(Double.init) ?? 0
+                var fraction = toDownload > 0 ? min(1, downloaded / toDownload) : nil
+                var done: Int64?, total: Int64?
+                if let stage = v["BytesToStage"].flatMap(Int64.init), stage > 0 {
+                    var onDisk = allocatedSize(apps.appendingPathComponent("downloading").appendingPathComponent(id), fileManager: fileManager)
+                    // A new install (nothing on disk yet) also counts what Steam has already moved into place.
+                    if v["SizeOnDisk"] == "0", let folder = v["installdir"], isPlainName(folder) {
+                        onDisk += allocatedSize(apps.appendingPathComponent("common").appendingPathComponent(folder), fileManager: fileManager)
+                    }
+                    let measured = min(0.99, Double(onDisk) / Double(stage))
+                    if measured > (fraction ?? 0) { fraction = measured; done = min(onDisk, stage); total = stage }
+                }
                 return StoreDownload(store: .steam, id: id, name: v["name"].flatMap { $0.isEmpty ? nil : $0 } ?? "Steam app \(id)",
-                                     fraction: total > 0 ? min(1, done / total) : nil, paused: flags & 512 != 0)
+                                     fraction: fraction, paused: flags & 512 != 0, doneBytes: done, totalBytes: total)
             }
             .sorted { $0.name < $1.name }
     }
 
     /// Epic's launcher writes the game's `.item` manifest when an install starts, with `bIsIncompleteInstall` set
-    /// until it finishes.
+    /// until it finishes. Progress is what is in its `InstallLocation` so far against its `InstallSize`.
     static func epic(in prefix: WinePrefix, fileManager: FileManager) -> [StoreDownload] {
         let folder = prefix.path.appendingPathComponent("drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests")
         let files = (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
@@ -122,8 +145,41 @@ public enum StoreDownloads {
                       let item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                       (item["bIsIncompleteInstall"] as? Bool) == true,
                       let name = item["DisplayName"] as? String, !name.isEmpty else { return nil }
-                return StoreDownload(store: .epic, id: (item["AppName"] as? String) ?? name, name: name, fraction: nil, paused: false)
+                var fraction: Double?, done: Int64?, total: Int64?
+                if let size = (item["InstallSize"] as? NSNumber)?.int64Value, size > 0,
+                   let location = item["InstallLocation"] as? String, let folder = driveCFolder(location, in: prefix) {
+                    let onDisk = allocatedSize(folder, fileManager: fileManager)
+                    fraction = min(0.99, Double(onDisk) / Double(size))
+                    done = min(onDisk, size); total = size
+                }
+                return StoreDownload(store: .epic, id: (item["AppName"] as? String) ?? name, name: name, fraction: fraction,
+                                     paused: false, doneBytes: done, totalBytes: total)
             }
             .sorted { $0.name < $1.name }
+    }
+
+    /// Space really used by the files under `url`. Files a store creates at full size before filling them in take
+    /// almost none, so this follows the download.
+    static func allocatedSize(_ url: URL, fileManager: FileManager) -> Int64 {
+        guard let walker = fileManager.enumerator(at: url, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .isSymbolicLinkKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in walker {
+            let values = try? file.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true { walker.skipDescendants(); continue }
+            total += Int64(values?.totalFileAllocatedSize ?? 0)
+        }
+        return total
+    }
+
+    static func isPlainName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains(":")
+    }
+
+    /// The folder in the environment for a `C:\…` path, or nil for any other drive or a path that climbs out.
+    static func driveCFolder(_ windowsPath: String, in prefix: WinePrefix) -> URL? {
+        guard windowsPath.lowercased().hasPrefix("c:") else { return nil }
+        let parts = windowsPath.dropFirst(2).split(whereSeparator: { $0 == "\\" || $0 == "/" }).map(String.init)
+        guard !parts.isEmpty, parts.allSatisfy({ $0 != "." && $0 != ".." && !$0.contains(":") }) else { return nil }
+        return parts.reduce(prefix.path.appendingPathComponent("drive_c")) { $0.appendingPathComponent($1) }
     }
 }

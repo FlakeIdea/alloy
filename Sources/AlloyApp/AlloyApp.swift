@@ -160,6 +160,7 @@ struct RootView: View {
         }
         .sheet(item: $model.pendingLaunch) { LaunchConfirmationSheet(pending: $0) }
         .sheet(isPresented: $model.addingCustomStore) { CustomStoreSheet() }
+        .sheet(item: $model.pendingRemoval) { RemoveGameSheet(game: $0) }
         .sheet(item: Binding(get: { model.pendingAdd.map(IdentifiedURL.init) }, set: { model.pendingAdd = $0?.url })) {
             AddGameSheet(initial: $0.url, isApp: model.addingApp)
         }
@@ -286,6 +287,11 @@ enum SnapshotMode {
             pages.append(("advanced-performance-game", { model.showAdvanced(.performance); model.selectedGameID = game.id }))
             // Opening a game must follow the switch to Library, which clears the open game.
             pages.append(("game", { model.selectedGameID = game.id }))
+            pages.append(("remove-game", { model.pendingRemoval = game }))
+        }
+        // ALLOY_SNAPSHOT_ONLY=game,library captures just those pages.
+        if let only = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_ONLY"]?.split(separator: ",").map(String.init) {
+            pages = pages.filter { only.contains($0.0) }
         }
         for (name, show) in pages {
             if name == "game" { model.sheet = nil; model.selection = .library; try? await Task.sleep(for: .seconds(0.5)) }
@@ -294,12 +300,14 @@ enum SnapshotMode {
             if model.showingMessages { model.showingMessages = false; try? await Task.sleep(for: .seconds(0.5)) }
             if model.addingCustomStore { model.addingCustomStore = false; try? await Task.sleep(for: .seconds(0.6)) }
             if model.pendingSetup != nil { model.pendingSetup = nil; try? await Task.sleep(for: .seconds(0.6)) }
+            if model.pendingRemoval != nil { model.pendingRemoval = nil; try? await Task.sleep(for: .seconds(0.6)) }
             // A window with a sheet attached can't be captured on its own, so the page behind is captured first.
             let behind = URL(fileURLWithPath: dir).appendingPathComponent("behind-capture.png")
             if let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),
                window.attachedSheet == nil { _ = capture(window: window, to: behind) }
             show()
-            try? await Task.sleep(for: .seconds(1.2))
+            // The remove window measures the environment first.
+            try? await Task.sleep(for: .seconds(name == "remove-game" ? 6 : 1.2))
             // The main window's capture includes an open sheet and the wizard; a sheet window on its own does not capture.
             guard let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) else { continue }
             let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")

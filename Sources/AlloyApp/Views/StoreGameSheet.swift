@@ -100,7 +100,7 @@ struct StoreDownloadRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(compact ? "\(download.store == .epic ? "Epic" : "Steam"): \(download.name)" : download.name).lineLimit(1)
+                Text(compact ? "\(download.store.displayName): \(download.name)" : download.name).lineLimit(1)
                 Spacer()
                 Text(status).foregroundStyle(.secondary).monospacedDigit()
             }
@@ -115,6 +115,10 @@ struct StoreDownloadRow: View {
 
     var status: String {
         if download.paused { return "Paused" }
-        return download.fraction.map { "\(Int($0 * 100))%" } ?? "Installing"
+        guard let fraction = download.fraction else { return "Installing" }
+        let percent = "\(Int(fraction * 100))%"
+        guard let done = download.doneBytes, let total = download.totalBytes else { return percent }
+        let gb = { (b: Int64) in String(format: "%.1f", Double(b) / 1_000_000_000) }
+        return "\(percent) · \(gb(done)) of \(gb(total)) GB"
     }
 }

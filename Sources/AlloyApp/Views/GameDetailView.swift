@@ -5,7 +5,6 @@ import AlloyCore
 struct GameDetailView: View {
     @EnvironmentObject var model: AppModel
     let game: Game
-    @State private var confirmRemove = false
     @State private var showAdvanced = false
 
     var traits: GameTraits? { model.traits[game.id] }
@@ -13,7 +12,11 @@ struct GameDetailView: View {
     var body: some View {
         let state = model.state(of: game.id)
         ScrollView {
-            GameHero(game: game, state: state) { controls(state) }
+            if isStorePage {
+                StoreHero(game: game, state: state) { controls(state) }
+            } else {
+                GameHero(game: game, state: state) { controls(state) }
+            }
             VStack(alignment: .leading, spacing: 18) {
                 if !game.isApp, !isStorePage, let traits, let upgrade = model.recommendedUpgrade(for: game, traits: traits) {
                     UpgradeBanner(game: game, choice: upgrade)
@@ -100,11 +103,6 @@ struct GameDetailView: View {
                 model.antiCheat[g.id] = await Task.detached { AntiCheat.detect(in: g.folder) }.value
             }
         }
-        .confirmationDialog("Remove \(game.name) from Alloy?", isPresented: $confirmRemove) {
-            Button("Remove", role: .destructive) { model.remove(game) }
-        } message: {
-            Text("The game's files stay where they are. Alloy then asks whether to delete its environment too.")
-        }
     }
 
     var settingUp: Bool { game.prefixID.map { model.settingUp.contains($0) } ?? false }
@@ -114,8 +112,9 @@ struct GameDetailView: View {
     var isStorePage: Bool { game.isCustomStore || (GameStore.store(for: game) != nil && !StoreLibraryScanner.startsAGame(game)) }
 
     @ViewBuilder var storeSections: some View {
-        StoreBanner(game: game)
-        StoreGamesCard(store: game)
+        StoreBanner(game: game, onlyProblems: true)
+        StoreGamesShelf(store: game)
+        StoreSteps(store: game).padding(.top, 8)
         ProblemsCard(game: game)
         Disclosure(title: "Advanced", isExpanded: $showAdvanced) {
             Panel("Output") {
@@ -156,7 +155,7 @@ struct GameDetailView: View {
                         if changed.isApp { changed.graphics.dlss = false }
                         model.save(changed)
                     },
-                    MenuChoice(title: "Remove from Alloy…", destructive: true, separatorBefore: true) { confirmRemove = true },
+                    MenuChoice(title: "Remove from Alloy…", destructive: true, separatorBefore: true) { model.pendingRemoval = game },
                 ].filter { !isStorePage || !["Add DLL…", "Move to Games", "Move to Apps"].contains($0.title) })
             } label: { GlyphView(glyph: .more, size: 15) }
                 .buttonStyle(GlassCircle())
@@ -223,11 +222,21 @@ struct GameHero<Controls: View>: View {
 struct StoreBanner: View {
     @EnvironmentObject var model: AppModel
     let game: Game
+    /// On a store's own page the page itself says what the store is; only a network problem is shown.
+    var onlyProblems = false
 
     var body: some View {
         if let store = GameStore.store(for: game) {
             let status = model.storeConnectivity[store]
             let blocked = status.flatMap { StoreConnectivity.explanation($0, store: store) }
+            Group {
+                if !onlyProblems || blocked != nil { card(store: store, status: status, blocked: blocked) }
+            }
+            .task(id: store) { if model.storeConnectivity[store] == nil { model.checkStoreConnectivity([store]) } }
+        }
+    }
+
+    private func card(store: GameStore, status: StoreConnectivity.Status?, blocked: String?) -> some View {
             HStack(alignment: .top, spacing: 12) {
                 if blocked == nil {
                     StoreLogo(store: store, installed: true, size: 34)
@@ -246,8 +255,6 @@ struct StoreBanner: View {
             }
             .padding(16)
             .glassCard(cornerRadius: 18)
-            .task(id: store) { if model.storeConnectivity[store] == nil { model.checkStoreConnectivity([store]) } }
-        }
     }
 
     func title(_ store: GameStore) -> String {
@@ -1060,59 +1067,3 @@ struct ExtraDLLsPanel: View {
     }
 }
 
-/// On a store's page: the games installed with it, each a click from its own page.
-struct StoreGamesCard: View {
-    @EnvironmentObject var model: AppModel
-    let store: Game
-
-    var games: [Game] {
-        model.games.filter { other in
-            guard other.id != store.id, !other.isApp, !other.isCustomStore else { return false }
-            if store.isCustomStore { return other.prefixID == store.prefixID }
-            return GameStore.store(for: other) == GameStore.store(for: store) && StoreLibraryScanner.startsAGame(other)
-        }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-
-    var body: some View {
-        Panel("Games") {
-            if games.isEmpty {
-                Text("Games you install in \(store.name) appear here and in your library.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(games.enumerated()), id: \.element.id) { index, game in
-                        if index > 0 { Divider() }
-                        StoreGameRow(game: game)
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct StoreGameRow: View {
-    @EnvironmentObject var model: AppModel
-    let game: Game
-
-    var body: some View {
-        let running = model.state(of: game.id).isRunning
-        HStack(spacing: 14) {
-            CoverArtView(images: model.cover(for: game), name: game.name)
-                .frame(width: 36, height: 54)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(game.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                Text(running ? "Playing" : game.lastPlayed.map { "Played " + $0.formatted(.relative(presentation: .named)) } ?? "Not played yet")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if !running {
-                Button("Play") { model.requestLaunch(game) }.buttonStyle(GhostCapsule())
-            }
-        }
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
-        .onTapGesture { withAnimation(.smooth) { model.selectedGameID = game.id } }
-    }
-}

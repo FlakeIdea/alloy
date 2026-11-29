@@ -11,7 +11,8 @@ A new look, and far fewer trips to the Advanced page.
 
 ## Stores
 - Every store shows on the Games page with its logo: in colour once installed, greyed out until then. Click a greyed-out store to install it.
-- A store's page now shows only what matters for it: signing in, and the games you've installed with it. Graphics and controller settings stay on each game's own page.
+- Store pages are redesigned: the store's own colours and logo across the top, your games from that store as covers, and three steps from signing in to playing. Graphics and controller settings stay on each game's own page.
+- Download progress for Steam and Epic games now moves as the game downloads, with how many GB are done. Before, Steam's bar sat at 0% until the end. Other stores show their progress in their own window.
 - New: Add Another Store. Install any game store or launcher from its installer file or download link, into its own environment. Alloy warns you to install only from sources you trust.
 - New: install Windows apps and games that developers hand out as .msix or .appx packages (including bundles), from Add Game > Install from Setup File or Package, or by dropping the file on the library. Alloy unpacks the program into its own environment and adds it; nothing runs until you start it. Microsoft Store and Xbox / Game Pass downloads are encrypted and tied to a Microsoft licence, so Alloy can't install those, and Universal Windows (UWP) apps can't run under Wine.
 
@@ -24,7 +25,7 @@ A new look, and far fewer trips to the Advanced page.
 - You can change a game's graphics path right on its page. If the path needs a different engine, or D3DMetal from Apple's Game Porting Toolkit, Alloy moves the game or adds it for you.
 - The Environments page now just lists your environments and game engines.
 - When a newer game engine is installed, Alloy offers to delete the older builds and moves their environments onto the new one.
-- If you remove a game, or its folder disappears, Alloy offers to delete its environment as well. Saves are backed up first.
+- When you remove a game, Alloy asks right away whether to delete its environment too, shows how much space it takes, and lists what you'd lose (saves inside it, sign-ins, set-up, and the game itself when it was installed there). It's kept unless you tick the box, and a deleted one goes to the Trash. If a game's folder disappears, Alloy offers to remove it and its environment. Saves are backed up first when save backups are on.
 
 ## Smoother play
 - Steam's overlay is now off in games by default, because under Wine it caused lag spikes in the first few minutes of play. You can turn it back on in Settings.

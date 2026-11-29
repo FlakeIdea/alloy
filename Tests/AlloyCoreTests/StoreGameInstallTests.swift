@@ -51,4 +51,50 @@ import Testing
         dir.write("\(manifests)/B.item", try! JSONSerialization.data(withJSONObject: ["DisplayName": "Coming", "AppName": "C", "bIsIncompleteInstall": true]))
         #expect(StoreDownloads.current(of: .epic, in: prefix).map(\.name) == ["Coming"])
     }
+
+    /// Steam leaves BytesDownloaded at 0 while it downloads, so progress comes from the space its files really use.
+    @Test func measuresDownloadsFromTheBytesOnDisk() throws {
+        let dir = TempDir()
+        let prefix = makeInitializedPrefix(in: dir)
+        let steam = "prefix/drive_c/Program Files (x86)/Steam"
+        dir.write("\(steam)/steam.exe", PEFixture.make())
+        let stage = 4_000_000
+        dir.write("\(steam)/steamapps/appmanifest_1091500.acf", Data("""
+        "AppState"
+        {
+        \t"appid"\t\t"1091500"
+        \t"name"\t\t"Big Game"
+        \t"StateFlags"\t\t"1026"
+        \t"installdir"\t\t"Big Game"
+        \t"SizeOnDisk"\t\t"0"
+        \t"BytesToDownload"\t\t"3000000"
+        \t"BytesDownloaded"\t\t"0"
+        \t"BytesToStage"\t\t"\(stage)"
+        \t"BytesStaged"\t\t"0"
+        }
+        """.utf8))
+        // 1 MB really written, plus a file Steam made at full size that is still empty (takes no space).
+        dir.write("\(steam)/steamapps/downloading/1091500/data.archive", Data(repeating: 7, count: 1_000_000))
+        let placeholder = dir.url.appendingPathComponent("\(steam)/steamapps/downloading/1091500/big.archive")
+        FileManager.default.createFile(atPath: placeholder.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: placeholder)
+        try handle.truncate(atOffset: 3_000_000)
+        try handle.close()
+        // 0.5 MB already moved into place.
+        dir.write("\(steam)/steamapps/common/Big Game/moved.bin", Data(repeating: 1, count: 500_000))
+        let download = try #require(StoreDownloads.current(of: .steam, in: prefix).first)
+        let fraction = try #require(download.fraction)
+        #expect(fraction > 0.35 && fraction < 0.4, "\(fraction)")
+        #expect(download.totalBytes == Int64(stage))
+
+        let manifests = "prefix/drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests"
+        dir.write("\(manifests)/E.item", try JSONSerialization.data(withJSONObject: [
+            "DisplayName": "Epic Game", "AppName": "E", "bIsIncompleteInstall": true,
+            "InstallSize": 2_000_000, "InstallLocation": "C:\\Program Files\\Epic Games\\EpicGame"]))
+        dir.write("prefix/drive_c/Program Files/Epic Games/EpicGame/pak0.pak", Data(repeating: 2, count: 1_000_000))
+        let epic = try #require(StoreDownloads.current(of: .epic, in: prefix).first)
+        #expect(epic.fraction.map { $0 > 0.45 && $0 < 0.55 } == true, "\(String(describing: epic.fraction))")
+        #expect(StoreDownloads.driveCFolder("D:\\Games\\X", in: prefix) == nil)
+        #expect(StoreDownloads.driveCFolder("C:\\Games\\..\\..\\x", in: prefix) == nil)
+    }
 }

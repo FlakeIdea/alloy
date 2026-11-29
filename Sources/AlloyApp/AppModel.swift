@@ -199,6 +199,8 @@ final class AppModel: ObservableObject {
     /// The add sheet is for a Windows app rather than a game.
     @Published var addingApp = false
     @Published var pendingSetup: URL?
+    /// The game whose remove window is open.
+    @Published var pendingRemoval: Game?
     /// Versions confirmed by an install in this session; Wine writes its registry file up to 30 s later.
     @Published private(set) var visualCppInstalled: [UUID: String] = [:]
     /// Quiet questions shown along the bottom of the window (`NudgeBar`): an old engine to delete, an environment
@@ -1143,19 +1145,26 @@ final class AppModel: ObservableObject {
         storePollTick = 0
     }
 
-    /// Reads what the stores are downloading, and adds games whose download finished to the library.
+    /// Reads what the stores are downloading, and adds games whose download finished to the library. Measuring a
+    /// download walks its files, so it runs in the background, never on the main thread while the page scrolls.
     func refreshStoreDownloads() {
-        var now: [StoreDownload] = []
-        for store in gameInstallStores {
-            guard let entry = storeEntry(store), let prefix = prefix(entry.prefixID) else { continue }
-            now += StoreDownloads.current(of: store, in: prefix)
-        }
-        if now != storeDownloads {
-            let finished = !Set(storeDownloads.map(\.id)).isSubset(of: Set(now.map(\.id)))
-            storeDownloads = now
-            if finished { importStoreGames() }
+        guard !readingStoreDownloads else { return }
+        let targets = gameInstallStores.compactMap { store in storeEntry(store).flatMap { prefix($0.prefixID) }.map { (store, $0) } }
+        readingStoreDownloads = true
+        Task { [weak self] in
+            let now = await Task.detached(priority: .utility) {
+                targets.flatMap { StoreDownloads.current(of: $0.0, in: $0.1) }
+            }.value
+            guard let self else { return }
+            self.readingStoreDownloads = false
+            if now != self.storeDownloads {
+                let finished = !Set(self.storeDownloads.map(\.id)).isSubset(of: Set(now.map(\.id)))
+                self.storeDownloads = now
+                if finished { self.importStoreGames() }
+            }
         }
     }
+    private var readingStoreDownloads = false
 
     /// Makes an environment for the store on the runtime Alloy picks for DirectX 11 games, downloads the store's
     /// official installer, runs it there and adds the store app to the library. The user confirmed this in the app first.
@@ -1372,6 +1381,14 @@ final class AppModel: ObservableObject {
     func remove(_ game: Game) {
         removeKeepingEnvironment(game)
         offerToRemoveEnvironment(of: game, because: .removed)
+    }
+
+    /// Removes the game after the person chose, in the remove window, whether its environment goes too. The choice is
+    /// made there, so no question about the environment follows.
+    func remove(_ game: Game, deletingEnvironment: Bool) {
+        let environment = unsharedEnvironment(of: game)
+        removeKeepingEnvironment(game)
+        if deletingEnvironment, let environment { trashPrefix(environment) }
     }
 
     /// Removes only the library entry and Alloy's own data for it (scan, shaders, downloaded artwork).
