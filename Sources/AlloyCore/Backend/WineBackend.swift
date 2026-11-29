@@ -278,7 +278,6 @@ public struct WineBackend: CompatibilityBackend {
     }
 
     private func wineboot(_ mode: String, prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
-        guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
         if let problem = EnginePath.problem(with: runtime.root) { throw AlloyError.runtimeUnavailable(problem) }
         // These runtimes ship without Wine Mono and Gecko. Without the overrides wineboot stops at a download
         // prompt and never finishes (offline it cannot). Install them later only if a program needs .NET or MSHTML.
@@ -296,7 +295,6 @@ public struct WineBackend: CompatibilityBackend {
     /// One of Wine's own tools (msiexec, reg) in the prefix, with the sync mode games there use, so it shares their
     /// wineserver. Waits for every process it starts, as installers hand work to child processes.
     public func wineToolCommand(_ arguments: [String], prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
-        guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
         if let problem = EnginePath.problem(with: runtime.root) { throw AlloyError.runtimeUnavailable(problem) }
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
         if let created = prefix.runtimeID, created != runtime.id {

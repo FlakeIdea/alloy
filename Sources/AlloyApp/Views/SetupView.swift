@@ -242,7 +242,7 @@ struct SetupCard<Content: View>: View {
     }
 }
 
-/// Environments, diagnostics, performance and settings: everything a first-time user does not need.
+/// Environments, diagnostics and settings: everything a first-time user does not need.
 struct AdvancedView: View {
     @EnvironmentObject var model: AppModel
 
@@ -253,7 +253,6 @@ struct AdvancedView: View {
                 switch model.advancedTab {
                 case .environments: EnvironmentsView()
                 case .diagnostics: DiagnosticsView()
-                case .performance: PerformanceView()
                 case .settings: SettingsView()
                 }
             }
@@ -263,7 +262,7 @@ struct AdvancedView: View {
     }
 }
 
-/// Environments, Diagnostics, Performance and Settings, as a smaller glass capsule under the main tabs.
+/// Environments, Diagnostics and Settings, as a smaller glass capsule under the main tabs.
 private struct AdvancedTabs: View {
     @EnvironmentObject var model: AppModel
     @Namespace private var tabs

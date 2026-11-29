@@ -176,7 +176,7 @@ public enum DiagnosticService {
              pattern: regex(#"failed to load libgnutls"#)) { _, _ in
             ("No encryption support in this runtime",
              "Wine could not load GnuTLS, so Windows programs cannot check certificates or open HTTPS connections. Sign-ins and online features fail.",
-             "Use a runtime built with GnuTLS. For runtimes built from CrossOver's sources, run scripts/patch-wine-runtime.sh.", "gnutls")
+             "Update the game engine from the game's page, or choose another engine.", "gnutls")
         },
         Rule(kind: .runtimeLimitation, severity: .warning,
              pattern: regex(#"MetalFX spatial scaler is not supported on this device"#)) { _, _ in
@@ -284,7 +284,7 @@ public enum DiagnosticService {
                 detail: "\(prefix.name) has not been set up yet.",
                 suggestion: "Start the game: Alloy sets the environment up first.", subject: "prefix", evidence: nil))
         }
-        if let prefix, prefix.isInitialized(), !prefix.isReadOnly, VisualCppRuntime.installedVersion(.x64, in: prefix) == nil,
+        if let prefix, prefix.isInitialized(), VisualCppRuntime.installedVersion(.x64, in: prefix) == nil,
            VisualCppRuntime.gameShipsInstaller(game) {
             result.append(DiagnosticFinding(kind: .missingRuntimeComponent, severity: .warning,
                 title: "Visual C++ runtime not installed",

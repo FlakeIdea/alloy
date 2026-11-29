@@ -284,7 +284,6 @@ enum SnapshotMode {
         // ALLOY_SNAPSHOT_GAME picks which game's page is captured; otherwise the first in the library.
         let pick = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_GAME"]
         if let game = model.games.first(where: { $0.name == pick }) ?? model.games.first {
-            pages.append(("advanced-performance-game", { model.showAdvanced(.performance); model.selectedGameID = game.id }))
             // Opening a game must follow the switch to Library, which clears the open game.
             pages.append(("game", { model.selectedGameID = game.id }))
             pages.append(("remove-game", { model.pendingRemoval = game }))

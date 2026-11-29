@@ -198,7 +198,6 @@ public enum VisualCppRuntime {
     /// installed version per architecture. Throws when an installer fails or the runtime is not found afterwards.
     public static func install(into prefix: WinePrefix, runtime: WineRuntime, backend: WineBackend, downloads: URL,
                                progress: @Sendable (String) -> Void) async throws -> [Architecture: String] {
-        guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
         guard canInstall(in: prefix) else {
             throw AlloyError.launchFailed("\(prefix.name) cannot run 32-bit programs, and Microsoft's installer is one. Create a new environment for this game (or use Switch to DXMT on the game page), then install Visual C++ there.")

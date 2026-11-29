@@ -59,7 +59,6 @@ public enum CustomDLLs {
     /// Copies the DLL into the environment, keeping any file it replaces so removing it puts that back.
     @discardableResult
     public static func install(_ url: URL, into prefix: WinePrefix, fileManager: FileManager = .default) throws -> CustomDLL {
-        guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
         let dll = try inspect(url)
         let folder = prefix.path.appendingPathComponent(dll.folder)
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -77,7 +76,6 @@ public enum CustomDLLs {
 
     /// Removes an added DLL and restores what it replaced.
     public static func remove(_ dll: CustomDLL, from prefix: WinePrefix, fileManager: FileManager = .default) throws {
-        guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
         let target = prefix.path.appendingPathComponent(dll.folder).appendingPathComponent(dll.name)
         if fileManager.fileExists(atPath: target.path) { try fileManager.removeItem(at: target) }
         if fileManager.fileExists(atPath: backup(target).path) { try fileManager.moveItem(at: backup(target), to: target) }

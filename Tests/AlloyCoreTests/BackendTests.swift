@@ -232,7 +232,7 @@ import Testing
         dir.write("dxvk/x64/d3d11.dll", Data("new".utf8))
         dir.write("dxvk/x64/dxgi.dll", Data("new".utf8))
         dir.write("prefix/drive_c/windows/system32/d3d11.dll", Data("original".utf8))
-        let manager = PrefixManager(storageRoot: dir.url.appendingPathComponent("store"), crossOverBottlesRoot: nil)
+        let manager = PrefixManager(storageRoot: dir.url.appendingPathComponent("store"))
         try manager.installDXVK(from: dir.url.appendingPathComponent("dxvk"), into: prefix)
         let cmd = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: LaunchOptions())
         #expect(cmd.environment["WINEDLLOVERRIDES"] == "d3d11,d3d10core,dxgi=n,b;\(SteamOverlay.disabled);xinput1_3=n,b")
@@ -468,39 +468,17 @@ import Testing
     @Test func createPersistAndTrash() throws {
         let dir = TempDir()
         let root = dir.url.appendingPathComponent("store")
-        let manager = PrefixManager(storageRoot: root, crossOverBottlesRoot: nil)
+        let manager = PrefixManager(storageRoot: root)
         let prefix = try manager.createPrefix(name: "Space Game!", runtimeID: "/x/bin/wine")
         #expect(prefix.path.lastPathComponent.hasPrefix("space-game-"))
         #expect(prefix.architecture == "win64")
         #expect(!prefix.isInitialized())
 
-        let reloaded = PrefixManager(storageRoot: root, crossOverBottlesRoot: nil)
+        let reloaded = PrefixManager(storageRoot: root)
         #expect(reloaded.ownPrefixes == [prefix])
         try reloaded.trashPrefix(id: prefix.id)
         #expect(reloaded.ownPrefixes.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: prefix.path.path))
-    }
-
-    @Test func crossOverBottlesAreReadOnly() throws {
-        let dir = TempDir()
-        dir.write("Bottles/Steam/cxbottle.conf", Data("[Bottle]\n\"BottleID\" = \"6A9C0D3D-EAF8-49D8-A517-67C908FF6D23\"\n\"WineArch\" = \"win64\"\n".utf8))
-        dir.write("Bottles/Steam/system.reg", Data())
-        dir.write("Bottles/NotABottle/readme", Data())
-        let manager = PrefixManager(storageRoot: dir.url.appendingPathComponent("store"),
-                                    crossOverBottlesRoot: dir.url.appendingPathComponent("Bottles"))
-        let bottles = manager.crossOverBottles()
-        #expect(bottles.count == 1)
-        let steam = try #require(bottles.first)
-        #expect(steam.isReadOnly)
-        #expect(steam.id.uuidString == "6A9C0D3D-EAF8-49D8-A517-67C908FF6D23")
-        #expect(throws: AlloyError.prefixReadOnly(name: "Steam")) { try manager.trashPrefix(id: steam.id) }
-        #expect(throws: AlloyError.prefixReadOnly(name: "Steam")) {
-            try WineBackend().initializePrefixCommand(prefix: steam, runtime: makeFakeRuntime(in: dir))
-        }
-        #expect(throws: AlloyError.prefixReadOnly(name: "Steam")) {
-            try manager.installDXVK(from: dir.url, into: steam)
-        }
-        #expect(FileManager.default.fileExists(atPath: steam.path.appendingPathComponent("cxbottle.conf").path))
     }
 
     @Test func initializeCommandUsesWineboot() throws {

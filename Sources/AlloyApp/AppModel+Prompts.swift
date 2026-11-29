@@ -206,7 +206,7 @@ extension AppModel {
 
     /// The game's own environment: one of Alloy's that no other library entry uses.
     func unsharedEnvironment(of game: Game) -> WinePrefix? {
-        guard let prefix = prefix(game.prefixID), !prefix.isReadOnly,
+        guard let prefix = prefix(game.prefixID),
               !games.contains(where: { $0.id != game.id && $0.prefixID == prefix.id }) else { return nil }
         return prefix
     }
@@ -214,7 +214,7 @@ extension AppModel {
     func offerToRemoveEnvironment(of game: Game, because reason: EnvironmentReason) {
         guard let prefix = unsharedEnvironment(of: game) ?? prefix(game.prefixID).flatMap({ p in
             // Already removed from the library: the environment is unused when no game is left in it.
-            games.contains { $0.prefixID == p.id } || p.isReadOnly ? nil : p
+            games.contains { $0.prefixID == p.id } ? nil : p
         }) else { return }
         show(Nudge(id: "env:\(prefix.id.uuidString)", kind: .removeEnvironment,
                    title: "Delete \(game.name)'s environment too?",

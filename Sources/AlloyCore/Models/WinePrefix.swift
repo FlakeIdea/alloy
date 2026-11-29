@@ -3,8 +3,6 @@ import Foundation
 public enum PrefixOrigin: String, Codable, Sendable {
     /// Created and owned by Alloy.
     case alloy
-    /// Discovered CrossOver bottle. Listed read-only.
-    case crossover
 
     /// Environments saved under the app's former names have origin "metalgate" or "wildrun".
     public init(from decoder: Decoder) throws {
@@ -37,8 +35,6 @@ public struct WinePrefix: Codable, Identifiable, Hashable, Sendable {
         self.createdAt = createdAt
         self.origin = origin
     }
-
-    public var isReadOnly: Bool { origin == .crossover }
 
     /// `wineboot` writes system.reg when it finishes initialising a prefix.
     public func isInitialized(fileManager: FileManager = .default) -> Bool {

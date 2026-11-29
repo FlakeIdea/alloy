@@ -8,7 +8,7 @@ public enum StoreGameHome {
         guard StoreLibraryScanner.startsAGame(game) else { return nil }
         let folder = game.folder.standardizedFileURL.path
         return prefixes.first { prefix in
-            !prefix.isReadOnly && (folder + "/").hasPrefix(prefix.path.standardizedFileURL.path + "/")
+            (folder + "/").hasPrefix(prefix.path.standardizedFileURL.path + "/")
         }
     }
 

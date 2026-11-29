@@ -172,7 +172,6 @@ public enum WineMono {
     /// msiexec. Throws when the download does not match or the install leaves no Mono behind.
     public static func install(into prefix: WinePrefix, runtime: WineRuntime, backend: WineBackend, downloads: URL,
                                progress: @escaping @Sendable (String) -> Void) async throws {
-        guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
         guard let expected = expectation(for: runtime) else {
             throw AlloyError.downloadFailed("\(runtime.displayName) does not say which Wine Mono version it needs, so .NET support cannot be installed automatically.")

@@ -83,7 +83,7 @@ struct GameDetailView: View {
 
                 Disclosure(title: "Advanced settings", isExpanded: $showAdvanced) {
                     VStack(spacing: 18) {
-                        if let prefix = model.prefix(game.prefixID), !prefix.isReadOnly {
+                        if let prefix = model.prefix(game.prefixID) {
                             Panel("Windows components") {
                                 VisualCppRow(prefix: prefix, gameNeedsIt: traits.map { WindowsComponent.needed(by: $0).contains(.visualCpp) } ?? false)
                                 Divider()
@@ -1104,7 +1104,7 @@ struct ExtraDLLsPanel: View {
             HStack {
                 Spacer()
                 Button("Add DLL…") { model.chooseDLLs(for: game) }.secondaryAction()
-                    .disabled(model.prefix(game.prefixID)?.isReadOnly ?? true)
+                    .disabled(model.prefix(game.prefixID) == nil)
             }
         }
     }

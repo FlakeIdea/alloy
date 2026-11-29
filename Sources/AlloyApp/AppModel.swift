@@ -26,13 +26,12 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
 }
 
 enum AdvancedTab: String, CaseIterable, Identifiable, Hashable {
-    case environments, diagnostics, performance, settings
+    case environments, diagnostics, settings
     var id: String { rawValue }
     var title: String {
         switch self {
         case .environments: return "Environments"
         case .diagnostics: return "Diagnostics"
-        case .performance: return "Performance"
         case .settings: return "Settings"
         }
     }
@@ -119,7 +118,6 @@ final class AppModel: ObservableObject {
     let logStore = LogStore()
     var logs: [UUID: [LogLine]] { logStore.lines }
     @Published private(set) var findings: [UUID: [DiagnosticFinding]] = [:]
-    @Published private(set) var benchmarks: [UUID: [BenchmarkRun]] = [:]
     @Published var pendingLaunch: PendingLaunch?
     @Published var alert: AlertItem?
 
@@ -132,7 +130,6 @@ final class AppModel: ObservableObject {
     private var sendingFeedback = false
     private var library: GameLibrary
     private(set) var prefixManager: PrefixManager
-    private let benchmarkStore: BenchmarkStore
     let launcher: GameLauncher
     private var sessions: [UUID: LaunchSession] = [:]
     private var refreshTimer: Timer?
@@ -245,12 +242,10 @@ final class AppModel: ObservableObject {
         feedback = feedbackStore.load(default: FeedbackMemory())
         library = GameLibrary(fileURL: settings.libraryLocation)
         prefixManager = PrefixManager(storageRoot: settings.prefixStorageLocation)
-        benchmarkStore = BenchmarkStore(fileURL: support.appendingPathComponent("benchmarks.json"))
         launcher = GameLauncher(logsDirectory: support.appendingPathComponent("Logs"))
         games = library.games
         // Store games are read from their own program, which takes reading the store's files: done in the background.
         for game in games where GameStore.store(for: game) == nil { if let saved = scans.saved(for: game) { traits[game.id] = saved } }
-        benchmarks = benchmarkStore.runs
         prefixes = prefixManager.allPrefixes
         repairStoreGameEnvironments()
         loadMessages()
@@ -389,7 +384,7 @@ final class AppModel: ObservableObject {
 
     func game(_ id: UUID?) -> Game? { id.flatMap { id in games.first { $0.id == id } } }
     func prefix(_ id: UUID?) -> WinePrefix? { id.flatMap { id in prefixes.first { $0.id == id } } }
-    var ownPrefixes: [WinePrefix] { prefixes.filter { !$0.isReadOnly } }
+    var ownPrefixes: [WinePrefix] { prefixes }
     /// The runaway guard's loop (`AppModel+RunawayGuard`) and when it last told the person about each environment.
     var runawayGuardTask: Task<Void, Never>?
     var lastRunawayReport: [UUID: Date] = [:]
@@ -560,7 +555,7 @@ final class AppModel: ObservableObject {
 
     /// The newer game engine this environment can move to, if one is installed.
     func engineUpdate(for prefix: WinePrefix) -> WineRuntime? {
-        guard !prefix.isReadOnly, let current = runtimes.first(where: { $0.id == prefix.runtimeID }) else { return nil }
+        guard let current = runtimes.first(where: { $0.id == prefix.runtimeID }) else { return nil }
         // Reads each engine's package marker on disk, so it's worked out once per change to the engines.
         if let known = engineCache.newer[current.id] { return known }
         let newer = EngineUpdate.newer(than: current, among: runtimes, managedDirectory: runtimesDirectory)
@@ -1134,7 +1129,7 @@ final class AppModel: ObservableObject {
     func fixes(for finding: DiagnosticFinding, game: Game) -> [DiagnosticFix] {
         let prefix = prefix(game.prefixID)
         return finding.fixes.filter {
-            if [.installVisualCpp, .installDotNet, .stopEnvironment].contains($0), prefix == nil || prefix?.isReadOnly == true { return false }
+            if [.installVisualCpp, .installDotNet, .stopEnvironment].contains($0), prefix == nil { return false }
             if $0 == .installVisualCpp, let prefix, !canInstallVisualCpp(in: prefix) { return false }
             return $0.applies(to: game, capabilities: capabilities(for: game), traits: traits[game.id],
                               visualCppInstalled: prefix.map { isInstalled(.visualCpp, in: $0) } ?? true,
@@ -1398,7 +1393,7 @@ final class AppModel: ObservableObject {
 
     /// Tools, Windows version and Run Program for an environment, as menu items.
     func environmentMenu(for prefix: WinePrefix) -> [MenuChoice] {
-        let ready = !prefix.isReadOnly && prefix.isInitialized()
+        let ready = prefix.isInitialized()
         let current = WindowsVersion.current(in: prefix)
         let backups = saveBackups(for: prefix)
         return [
@@ -1462,11 +1457,6 @@ final class AppModel: ObservableObject {
         guard let prefix = prefix(game.prefixID) else {
             alert = AlertItem(title: "No environment selected",
                               message: "Edit the game and choose an Alloy environment (prefix) to run it in.")
-            return
-        }
-        guard !prefix.isReadOnly else {
-            alert = AlertItem(title: "CrossOver bottle selected",
-                              message: AlloyError.prefixReadOnly(name: prefix.name).errorDescription ?? "")
             return
         }
         // A Steam game always starts from Alloy, never from Steam: started by Steam, it got the settings Steam was opened
@@ -1665,9 +1655,9 @@ final class AppModel: ObservableObject {
         let needsDLSS = game.graphics.dlss && backend.capabilities(of: runtime).metalFXUpscaling.contains(game.graphics.backend)
         let needsVideo = VideoPlayback.needsSetup(prefix: prefix, runtime: runtime)
         // Once per environment: a crash then ends the game with a log Alloy explains, instead of Wine's debugger window.
-        let needsQuietCrashes = !prefix.isReadOnly && !CrashDialog.isOff(in: prefix)
+        let needsQuietCrashes = !CrashDialog.isOff(in: prefix)
         // Once per environment: fullscreen at the game's resolution is scaled to the screen, not a display mode change.
-        let needsScaledFullscreen = !prefix.isReadOnly && !ScaledFullscreen.isOn(in: prefix)
+        let needsScaledFullscreen = !ScaledFullscreen.isOn(in: prefix)
         let autoInstall = settings.autoInstallComponents
         let knownTraits = traits[game.id]
         let backend = self.backend, downloads = componentDownloads, scans = self.scans
@@ -2020,7 +2010,7 @@ final class AppModel: ObservableObject {
 
     func fullLog(for id: UUID) -> String { (logs[id] ?? []).map(\.text).joined(separator: "\n") }
 
-    // MARK: Diagnostics & benchmarks
+    // MARK: Diagnostics
 
     func exportReport(for game: Game, to url: URL) {
         let runtime = runtime(for: game)
@@ -2028,16 +2018,6 @@ final class AppModel: ObservableObject {
                                       findings: findings[game.id] ?? DiagnosticService.preflight(game: game, runtime: runtime, prefix: prefix(game.prefixID)),
                                       log: fullLog(for: game.id))
         do { try report.write(to: url) } catch { self.report(error, title: "Export failed") }
-    }
-
-    func addBenchmark(_ run: BenchmarkRun, to game: Game) {
-        do { try benchmarkStore.add(run, gameID: game.id); benchmarks = benchmarkStore.runs }
-        catch { report(error, title: "Could not save benchmark") }
-    }
-
-    func removeBenchmark(_ run: BenchmarkRun, from game: Game) {
-        try? benchmarkStore.remove(runID: run.id, gameID: game.id)
-        benchmarks = benchmarkStore.runs
     }
 
     // MARK: Settings

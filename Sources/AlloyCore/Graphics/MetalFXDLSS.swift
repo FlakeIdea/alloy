@@ -96,7 +96,6 @@ public enum MetalFXDLSS {
     /// there in `alloy-backup/nvngx`. Only Alloy-managed environments and runtimes are changed.
     public static func installShims(from runtime: WineRuntime, into prefix: WinePrefix, runtimeIsManaged: Bool,
                                     fileManager: FileManager = .default) throws {
-        guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
         let win = windowsLib(runtime)
         if !fileManager.fileExists(atPath: win.appendingPathComponent("nvngx.dll").path) {

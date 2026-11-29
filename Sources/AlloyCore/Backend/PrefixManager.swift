@@ -1,28 +1,21 @@
 import Foundation
 
-/// Manages Alloy-owned prefixes and lists CrossOver bottles read-only.
+/// Manages Alloy's environments (Wine prefixes).
 public final class PrefixManager {
     public let storageRoot: URL
-    public let crossOverBottlesRoot: URL?
     private let store: JSONFileStore<[WinePrefix]>
     private let fileManager = FileManager.default
     public private(set) var ownPrefixes: [WinePrefix]
 
     static let dxvkMarker = ".alloy-dxvk"
 
-    public init(storageRoot: URL, crossOverBottlesRoot: URL? = PrefixManager.defaultCrossOverBottles) {
+    public init(storageRoot: URL) {
         self.storageRoot = storageRoot
-        self.crossOverBottlesRoot = crossOverBottlesRoot
         store = JSONFileStore(fileURL: storageRoot.appendingPathComponent("prefixes.json"))
         ownPrefixes = store.load(default: [])
     }
 
-    public static var defaultCrossOverBottles: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/CrossOver/Bottles")
-    }
-
-    public var allPrefixes: [WinePrefix] { ownPrefixes + crossOverBottles() }
+    public var allPrefixes: [WinePrefix] { ownPrefixes }
 
     public func prefix(id: UUID) -> WinePrefix? { allPrefixes.first { $0.id == id } }
 
@@ -44,19 +37,14 @@ public final class PrefixManager {
     }
 
     public func update(_ prefix: WinePrefix) throws {
-        guard !prefix.isReadOnly, let i = ownPrefixes.firstIndex(where: { $0.id == prefix.id }) else { return }
+        guard let i = ownPrefixes.firstIndex(where: { $0.id == prefix.id }) else { return }
         ownPrefixes[i] = prefix
         try store.save(ownPrefixes)
     }
 
-    /// Moves the prefix folder to the Trash (recoverable) and forgets it. Refuses external bottles.
+    /// Moves the prefix folder to the Trash (recoverable) and forgets it.
     public func trashPrefix(id: UUID) throws {
-        guard let prefix = ownPrefixes.first(where: { $0.id == id }) else {
-            if let external = crossOverBottles().first(where: { $0.id == id }) {
-                throw AlloyError.prefixReadOnly(name: external.name)
-            }
-            throw AlloyError.prefixNotFound
-        }
+        guard let prefix = ownPrefixes.first(where: { $0.id == id }) else { throw AlloyError.prefixNotFound }
         if fileManager.fileExists(atPath: prefix.path.path) {
             try fileManager.trashItem(at: prefix.path, resultingItemURL: nil)
         }
@@ -71,42 +59,6 @@ public final class PrefixManager {
         return String(collapsed.prefix(40)).lowercased()
     }
 
-    // MARK: CrossOver (read-only)
-
-    public func crossOverBottles() -> [WinePrefix] {
-        guard let root = crossOverBottlesRoot,
-              let entries = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return [] }
-        return entries.compactMap { dir -> WinePrefix? in
-            let conf = dir.appendingPathComponent("cxbottle.conf")
-            guard let text = try? String(contentsOf: conf, encoding: .utf8) else { return nil }
-            let values = Self.parseCXBottleConf(text)
-            let id = values["BottleID"].flatMap(UUID.init(uuidString:)) ?? Self.stableUUID(for: dir.path)
-            return WinePrefix(id: id, name: dir.lastPathComponent, path: dir,
-                              architecture: values["WineArch"] ?? "unknown",
-                              createdAt: (try? fileManager.attributesOfItem(atPath: dir.path)[.creationDate] as? Date) ?? Date(),
-                              origin: .crossover)
-        }.sorted { $0.name < $1.name }
-    }
-
-    /// Parses `"Key" = "Value"` lines.
-    static func parseCXBottleConf(_ text: String) -> [String: String] {
-        var result: [String: String] = [:]
-        for line in text.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: "=", maxSplits: 1).map {
-                $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            }
-            if parts.count == 2, !parts[0].isEmpty, result[parts[0]] == nil { result[parts[0]] = parts[1] }
-        }
-        return result
-    }
-
-    static func stableUUID(for string: String) -> UUID {
-        var bytes = [UInt8](repeating: 0, count: 16)
-        for (i, b) in string.utf8.enumerated() { bytes[i % 16] = bytes[i % 16] &* 31 &+ b }
-        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
-    }
-
     // MARK: DXVK (reversible)
 
     public static func hasDXVKInstalled(_ prefix: WinePrefix) -> Bool {
@@ -115,7 +67,6 @@ public final class PrefixManager {
 
     /// Copies DXVK DLLs (`x64/` → system32, `x32/` → syswow64), backing up the originals so it can be undone.
     public func installDXVK(from dxvkRoot: URL, into prefix: WinePrefix) throws {
-        guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
         let backup = prefix.path.appendingPathComponent("alloy-backup/dxvk")
         let pairs = [("x64", "system32"), ("x32", "syswow64")]
@@ -149,7 +100,6 @@ public final class PrefixManager {
 
     /// Restores the DLLs saved by `installDXVK`.
     public func uninstallDXVK(from prefix: WinePrefix) throws {
-        guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
         let backup = prefix.path.appendingPathComponent("alloy-backup/dxvk")
         for target in ["system32", "syswow64"] {
             let dir = backup.appendingPathComponent(target)

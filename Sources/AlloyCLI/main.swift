@@ -253,14 +253,14 @@ do {
         }
 
     case "install-dotnet":
-        guard let id = args.first.flatMap(UUID.init(uuidString:)), let p = prefixes.prefix(id: id), !p.isReadOnly else { fail(usage) }
+        guard let id = args.first.flatMap(UUID.init(uuidString:)), let p = prefixes.prefix(id: id) else { fail(usage) }
         try await WineMono.install(into: p, runtime: runtime(for: p), backend: backend,
                                    downloads: support.appendingPathComponent("Downloads/wine-mono")) { print("[alloy] \($0)") }
         print("[alloy] .NET support (Wine Mono) installed in \(p.name)")
 
     case "install-game":
         // Runs a setup program the user named in the given environment, then reports the game it installed.
-        guard args.count >= 3, let id = UUID(uuidString: args[0]), let p = prefixes.prefix(id: id), !p.isReadOnly else { fail(usage) }
+        guard args.count >= 3, let id = UUID(uuidString: args[0]), let p = prefixes.prefix(id: id) else { fail(usage) }
         let setup = URL(fileURLWithPath: args[1])
         let r = runtime(for: p)
         let before = GameInstaller.executables(in: p)
@@ -278,7 +278,7 @@ do {
         // Downloads the store's official installer and runs it in the given environment; the user asked for this.
         let storeArgs = command == "install-steam" ? ["steam"] + args : args
         guard storeArgs.count == 2, let store = GameStore(rawValue: storeArgs[0]),
-              let id = UUID(uuidString: storeArgs[1]), let p = prefixes.prefix(id: id), !p.isReadOnly else { fail(usage) }
+              let id = UUID(uuidString: storeArgs[1]), let p = prefixes.prefix(id: id) else { fail(usage) }
         let r = runtime(for: p)
         var graphics = GraphicsConfiguration(backend: r.hasDXMT ? .dxmt : r.hasD3DMetal ? .d3dMetal : .wined3dOpenGL)
         graphics.dlss = backend.capabilities(of: r).metalFXUpscaling.contains(graphics.backend)
@@ -306,7 +306,7 @@ do {
 
     case "install-vcruntime":
         // Microsoft's Visual C++ 2015–2022 runtime (x64 and x86), downloaded from Microsoft; the user asked for this.
-        guard let id = args.first.flatMap(UUID.init(uuidString:)), let p = prefixes.prefix(id: id), !p.isReadOnly else { fail(usage) }
+        guard let id = args.first.flatMap(UUID.init(uuidString:)), let p = prefixes.prefix(id: id) else { fail(usage) }
         let versions = try await VisualCppRuntime.install(into: p, runtime: runtime(for: p), backend: backend,
                                                           downloads: support.appendingPathComponent("Downloads/vcredist")) { print("[alloy] \($0)") }
         for (arch, version) in versions.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
@@ -407,7 +407,7 @@ do {
                                             options: LaunchOptions(loadMetricsHUD: metricsHidden, shaderCacheDirectory: shaders))
         // As the app does: after a move to another engine, Wine's refresh runs first with Alloy's overrides.
         // Started by the game instead, it stops at Wine Mono's download prompt.
-        if !p.isReadOnly && p.needsWineUpdate(for: r) {
+        if p.needsWineUpdate(for: r) {
             let update = LaunchSession(command: try backend.updatePrefixCommand(prefix: p, runtime: r), logFile: nil)
             try update.start()
             print("[alloy] Wine refreshed \(p.name) for \(r.displayName): \(update.waitUntilExit(timeout: 180).summary)")
@@ -428,12 +428,12 @@ do {
             try VideoPlayback.prepare(prefix: p, runtime: r, like: cmd)
             print("[alloy] Video playback (winegstreamer) added to \(p.name)")
         }
-        if !p.isReadOnly && !CrashDialog.isOff(in: p) {
+        if !CrashDialog.isOff(in: p) {
             let reg = LaunchSession(command: CrashDialog.turnOffCommand(like: cmd), logFile: nil)
             try reg.start()
             print("[alloy] Crash window turned off in \(p.name) (crashes go to the log): \(reg.waitUntilExit(timeout: 30).summary)")
         }
-        if !p.isReadOnly && !ScaledFullscreen.isOn(in: p) {
+        if !ScaledFullscreen.isOn(in: p) {
             let reg = LaunchSession(command: ScaledFullscreen.turnOnCommand(like: cmd), logFile: nil)
             try reg.start()
             print("[alloy] Scaled fullscreen turned on in \(p.name) (no display mode changes): \(reg.waitUntilExit(timeout: 30).summary)")

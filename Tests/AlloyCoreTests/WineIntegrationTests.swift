@@ -31,7 +31,7 @@ struct WineIntegrationTests {
     @Test func initialisesPrefixAndRunsBuiltInProgram() throws {
         let r = try runtime()
         let dir = TempDir()
-        let manager = PrefixManager(storageRoot: dir.url, crossOverBottlesRoot: nil)
+        let manager = PrefixManager(storageRoot: dir.url)
         let prefix = try manager.createPrefix(name: "Integration", runtimeID: r.id)
         defer { _ = run(backend.stopPrefixCommand(prefix: prefix, runtime: r), timeout: 30) }
 

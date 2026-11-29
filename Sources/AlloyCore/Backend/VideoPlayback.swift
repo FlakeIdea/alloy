@@ -31,7 +31,7 @@ public enum VideoPlayback {
     /// environment's own Windows folder, and its classes (the MP4 byte-stream handler, H.264 and AAC decoders) are
     /// registered when the environment is set up.
     public static func needsSetup(prefix: WinePrefix, runtime: WineRuntime, fileManager: FileManager = .default) -> Bool {
-        guard runtime.hasGStreamer, !prefix.isReadOnly, prefix.isInitialized(fileManager: fileManager) else { return false }
+        guard runtime.hasGStreamer, prefix.isInitialized(fileManager: fileManager) else { return false }
         if !fileManager.fileExists(atPath: prefix.system32.appendingPathComponent("winegstreamer.dll").path) { return true }
         let registry = (try? String(contentsOf: prefix.path.appendingPathComponent("system.reg"), encoding: .utf8)) ?? ""
         return !registry.localizedCaseInsensitiveContains("winegstreamer.dll")

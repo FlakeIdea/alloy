@@ -8,7 +8,6 @@ public enum AlloyError: Error, LocalizedError, Equatable, Sendable {
     case unsupportedExecutableArchitecture(String)
     case runtimeUnavailable(String)
     case prefixNotFound
-    case prefixReadOnly(name: String)
     case prefixNotInitialized(name: String)
     case prefixRuntimeMismatch(prefix: String, created: String, requested: String)
     case invalidEnvironmentKey(String)
@@ -34,8 +33,6 @@ public enum AlloyError: Error, LocalizedError, Equatable, Sendable {
             return "No usable Wine runtime: \(detail)"
         case .prefixNotFound:
             return "The compatibility environment (prefix) for this game no longer exists."
-        case .prefixReadOnly(let name):
-            return "\(name) is an external environment (for example a CrossOver bottle). Alloy does not modify it."
         case .prefixNotInitialized(let name):
             return "The environment \(name) isn’t set up yet. Alloy sets it up when a game starts in it."
         case .prefixRuntimeMismatch(let prefix, let created, let requested):
