@@ -224,3 +224,12 @@ test("the admin page's script is valid JavaScript", async () => {
   assert.ok(scripts.length > 0);
   for (const js of scripts) assert.doesNotThrow(() => new Function(js));
 });
+
+test("worker.js is plain ASCII, so pasting it into the dashboard can't garble it", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("./worker.js", import.meta.url), "utf8");
+  assert.ok(/^[\x00-\x7f]*$/.test(source));
+  const html = await (await worker.fetch(new Request("https://flake.co.in/api/feedback/admin",
+    { headers: { Authorization: "Bearer " + TOKEN } }), setup())).text();
+  assert.ok(html.includes("“Did the game work well?”") && html.includes("Didn’t work well"));
+});

@@ -196,8 +196,12 @@ async function downloads(env) {
   const fetcher = env.fetch || fetch;
   try {
     const repo = env.ENGINE_REPO || "FlakeIdea/alloy-engine";
+    // Without a token GitHub allows 60 requests an hour per IP address, and Workers share addresses, so the count
+    // often comes back refused. GITHUB_TOKEN (any token; public data needs no permissions) lifts that to 5,000.
+    const headers = { "User-Agent": "alloy-feedback", Accept: "application/vnd.github+json" };
+    if (env.GITHUB_TOKEN) headers.Authorization = "Bearer " + env.GITHUB_TOKEN;
     const response = await fetcher(`https://api.github.com/repos/${repo}/releases?per_page=100`,
-      { headers: { "User-Agent": "alloy-feedback", Accept: "application/vnd.github+json" } });
+      { headers, cf: { cacheTtl: 900, cacheEverything: true } });
     if (response.ok) {
       let total = 0;
       for (const release of await response.json()) {
@@ -424,6 +428,7 @@ const ADMIN_HTML = `<!doctype html>
   .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 16px; }
   .stat b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; }
   .stat span { color: var(--muted); font-size: 13px; }
+  .stat span[data-why]:not([data-why=""])::after { content: attr(data-why); display: block; margin-top: 4px; font-size: 12px; opacity: .8; }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--muted); font-weight: 600; font-size: 13px; }
@@ -449,17 +454,17 @@ const ADMIN_HTML = `<!doctype html>
 <body>
 <main>
   <h1>Alloy</h1>
-  <p class="lead">How many Macs use Alloy, diagnostics people chose to send, and answers to “Did the game work well?”.</p>
+  <p class="lead">How many Macs use Alloy, diagnostics people chose to send, and answers to \u201cDid the game work well?\u201d.</p>
 
   <h2>People using Alloy</h2>
   <p class="muted" style="margin-top:-4px">Counted once a day per Mac, with no id: these are totals, not people we can tell apart. Days, weeks and months are UTC. Macs counted starts with Alloy 2.0.</p>
   <div class="stats">
-    <div class="card stat"><b id="uToday">–</b><span>active today</span></div>
-    <div class="card stat"><b id="uWeek">–</b><span>active this week</span></div>
-    <div class="card stat"><b id="uMonth">–</b><span>active this month</span></div>
-    <div class="card stat"><b id="uMacs">–</b><span>Macs counted (since 2.0)</span></div>
-    <div class="card stat"><b id="uEngine">–</b><span>engine downloads (GitHub)</span></div>
-    <div class="card stat"><b id="uSite">–</b><span>website downloads</span></div>
+    <div class="card stat"><b id="uToday">\u2013</b><span>active today</span></div>
+    <div class="card stat"><b id="uWeek">\u2013</b><span>active this week</span></div>
+    <div class="card stat"><b id="uMonth">\u2013</b><span>active this month</span></div>
+    <div class="card stat"><b id="uMacs">\u2013</b><span>Macs counted (since 2.0)</span></div>
+    <div class="card stat"><b id="uEngine">\u2013</b><span>engine downloads (GitHub)</span></div>
+    <div class="card stat"><b id="uSite">\u2013</b><span>website downloads</span></div>
   </div>
   <div class="card" style="margin-top:10px">
     <span class="muted">Active each day, last 30 days</span>
@@ -483,23 +488,23 @@ const ADMIN_HTML = `<!doctype html>
       <input id="search" type="search" placeholder="Filter by game name" aria-label="Filter by game name">
       <select id="worked" aria-label="Answer">
         <option value="">All answers</option>
-        <option value="0">Didn’t work well</option>
+        <option value="0">Didn\u2019t work well</option>
         <option value="1">Worked well</option>
       </select>
       <button class="plain" id="refresh" type="button">Refresh</button>
       <button class="plain" id="csv" type="button">Download CSV</button>
     </div>
     <div class="stats">
-      <div class="card stat"><b id="sTotal">–</b><span>reports</span></div>
-      <div class="card stat"><b id="sGames">–</b><span>games</span></div>
-      <div class="card stat"><b id="sYes">–</b><span>worked well</span></div>
-      <div class="card stat"><b id="sNo">–</b><span>didn’t work well</span></div>
+      <div class="card stat"><b id="sTotal">\u2013</b><span>reports</span></div>
+      <div class="card stat"><b id="sGames">\u2013</b><span>games</span></div>
+      <div class="card stat"><b id="sYes">\u2013</b><span>worked well</span></div>
+      <div class="card stat"><b id="sNo">\u2013</b><span>didn\u2019t work well</span></div>
     </div>
 
     <h2>By game</h2>
     <div class="card scroll">
       <table>
-        <thead><tr><th>Game</th><th>Worked</th><th>Didn’t</th><th>Latest</th></tr></thead>
+        <thead><tr><th>Game</th><th>Worked</th><th>Didn\u2019t</th><th>Latest</th></tr></thead>
         <tbody id="games"></tbody>
       </table>
     </div>
@@ -564,10 +569,10 @@ const ADMIN_HTML = `<!doctype html>
 
   function row(r) {
     const tr = el("tr"), answer = el("td"), remove = el("td"), button = el("button", "Delete", "link");
-    answer.append(el("span", r.worked ? "Worked" : "Didn’t", "tag " + (r.worked ? "yes" : "no")));
+    answer.append(el("span", r.worked ? "Worked" : "Didn\u2019t", "tag " + (r.worked ? "yes" : "no")));
     button.type = "button"; button.title = "Delete this report";
     button.onclick = async () => {
-      if (!confirm("Delete this report from " + r.game + "? This can’t be undone.")) return;
+      if (!confirm("Delete this report from " + r.game + "? This can\u2019t be undone.")) return;
       try { await call("/reports/" + r.id, { method: "DELETE" }); tr.remove(); shown = shown.filter((x) => x.id !== r.id); loadSummary(); }
       catch (e) { $("error").textContent = e.message; }
     };
@@ -576,17 +581,24 @@ const ADMIN_HTML = `<!doctype html>
     return tr;
   }
 
+  // A number when there is one; otherwise a dash with the reason on hover and below it.
+  function unset(b, value, why) {
+    b.textContent = value ?? "\u2013";
+    b.title = value == null ? why : "";
+    b.nextElementSibling.dataset.why = value == null ? why : "";
+  }
+
   async function loadUsage() {
     const u = await call("/usage");
     $("uToday").textContent = u.today; $("uWeek").textContent = u.week; $("uMonth").textContent = u.month; $("uMacs").textContent = u.macs;
-    $("uEngine").textContent = u.downloads.engine ?? "–";
-    $("uSite").textContent = u.downloads.website ?? "set GOATCOUNTER_TOKEN";
+    unset($("uEngine"), u.downloads.engine, "GitHub didn\u2019t answer. Add a GITHUB_TOKEN secret to the Worker to fix this.");
+    unset($("uSite"), u.downloads.website, "Not set up: add GOATCOUNTER_SITE and GOATCOUNTER_TOKEN to the Worker.");
     const byDay = new Map(u.daily.map((d) => [d.day, d.n])), bars = $("uBars"); bars.replaceChildren();
     const days = [...Array(30)].map((_, i) => new Date(Date.now() - (29 - i) * 86400000).toISOString().slice(0, 10));
     const most = Math.max(1, ...days.map((d) => byDay.get(d) || 0));
     for (const d of days) { const b = el("div"); b.style.height = ((byDay.get(d) || 0) / most * 100) + "%"; b.title = d + ": " + (byDay.get(d) || 0); bars.append(b); }
     $("uFrom").textContent = days[0];
-    $("uVersions").textContent = u.versions.length ? "This month: " + u.versions.map((v) => "Alloy " + v.version + " " + v.n).join(" · ") : "";
+    $("uVersions").textContent = u.versions.length ? "This month: " + u.versions.map((v) => "Alloy " + v.version + " " + v.n).join(" \u00b7 ") : "";
   }
 
   async function loadDiagnostics() {
@@ -598,13 +610,13 @@ const ADMIN_HTML = `<!doctype html>
       view.onclick = async () => {
         try {
           const full = await call("/diagnostics/" + d.id);
-          $("diagTitle").textContent = full.game + " · Alloy " + full.alloy_version + " · " + when(full.created_at);
+          $("diagTitle").textContent = full.game + " \u00b7 Alloy " + full.alloy_version + " \u00b7 " + when(full.created_at);
           $("diagBody").textContent = (full.note ? "What happened: " + full.note + "\\n\\n" : "") + full.body;
           $("diagView").showModal();
         } catch (e) { $("error").textContent = e.message; }
       };
       del.onclick = async () => {
-        if (!confirm("Delete this diagnostic report? This can’t be undone.")) return;
+        if (!confirm("Delete this diagnostic report? This can\u2019t be undone.")) return;
         try { await call("/diagnostics/" + d.id, { method: "DELETE" }); tr.remove(); } catch (e) { $("error").textContent = e.message; }
       };
       actions.append(view, del);

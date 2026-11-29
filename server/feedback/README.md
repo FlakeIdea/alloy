@@ -75,8 +75,9 @@ as the user name and the token as the password. Scripts can send `Authorization:
    alloy@flake.co.in, which must be on flake.co.in). Without the binding, reports are still kept and shown on the admin
    page; they just aren't emailed.
 
-5c. **Downloads on the admin page** (optional). The engine download count comes from GitHub's public release counts and
-   needs nothing. For the website's download clicks too, add the variables `GOATCOUNTER_SITE` (e.g. `flake`) and the
+5c. **Downloads on the admin page** (optional). The engine download count comes from GitHub's public release counts.
+   GitHub refuses many requests from Workers without a login, so add a secret `GITHUB_TOKEN`: on GitHub, Settings →
+   Developer settings → Fine-grained tokens → Generate, "Public repositories (read-only)", no permissions needed. For the website's download clicks too, add the variables `GOATCOUNTER_SITE` (e.g. `flake`) and the
    secret `GOATCOUNTER_TOKEN` (GoatCounter → Settings → API, read-only "statistics" permission).
 
 6. **Put it on flake.co.in.** Settings → Domains & Routes → Add → Route: `flake.co.in/api/feedback*`, zone
