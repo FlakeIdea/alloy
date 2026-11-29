@@ -293,6 +293,16 @@ enum SnapshotMode {
         if let only = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_ONLY"]?.split(separator: ",").map(String.init) {
             pages = pages.filter { only.contains($0.0) }
         }
+        // ALLOY_SNAPSHOT_WINDOW=1604x1017 sizes the window in points, at the top left of the screen's usable area: for
+        // pictures of Alloy on a laptop on the website, where window plus menu bar must have the display's shape.
+        if let size = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_WINDOW"]?.split(separator: "x").compactMap({ Double($0) }),
+           size.count == 2,
+           let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),
+           let screen = window.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            window.setFrame(CGRect(x: visible.minX, y: visible.maxY - size[1], width: size[0], height: size[1]), display: true)
+            try? await Task.sleep(for: .seconds(2))
+        }
         for (name, show) in pages {
             if name == "game" { model.sheet = nil; model.selection = .library; try? await Task.sleep(for: .seconds(0.5)) }
             if model.sheet != nil, name != "game" { model.sheet = nil; try? await Task.sleep(for: .seconds(0.6)) }
