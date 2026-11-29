@@ -5,7 +5,17 @@ import AlloyCore
 struct GameDetailView: View {
     @EnvironmentObject var model: AppModel
     let game: Game
-    @State private var showAdvanced = false
+    @State private var showAdvanced = GameDetailView.snapshotAdvanced
+
+    /// Development aid: `ALLOY_SNAPSHOT_ADVANCED=1` opens Advanced settings and shows the bottom of the page, for
+    /// screenshots of the game's settings. Always false in the release app.
+    static var snapshotAdvanced: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_ADVANCED"] != nil
+        #else
+        false
+        #endif
+    }
 
     var traits: GameTraits? { model.traits[game.id] }
 
@@ -95,6 +105,7 @@ struct GameDetailView: View {
             .padding(.horizontal, 36).padding(.top, 10).padding(.bottom, 110)
             .centeredColumn(1100)
         }
+        .defaultScrollAnchor(GameDetailView.snapshotAdvanced ? .bottom : .top)
         .ignoresSafeArea(edges: .top)
         .task(id: game.executableURL) {
             let g = game, scans = model.scans, prefix = model.prefix(game.prefixID)
@@ -501,7 +512,7 @@ struct ScrollingCard: View {
                             .caption().fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
-                    Picker("Scroll speed", selection: Binding(get: { game.scrollSpeedPercent },
+                    GlassPicker("Scroll speed", selection: Binding(get: { game.scrollSpeedPercent },
                                                              set: { model.setScrollSpeed($0, for: game) })) {
                         ForEach(choices, id: \.self) { percent in
                             Text(percent == ScrollSpeed.standard ? "1× (like Windows)" : ScrollSpeed.label(percent)).tag(percent)
@@ -790,7 +801,7 @@ struct GameEditor: View {
             Panel("Game") {
                 Form {
                     TextField("Name", text: $draft.name)
-                    Picker("Executable", selection: $draft.executableRelativePath) {
+                    GlassPicker("Executable", selection: $draft.executableRelativePath) {
                         Text(draft.executableRelativePath).tag(draft.executableRelativePath)
                         ForEach(candidates.filter { $0.relativePath != draft.executableRelativePath }, id: \.relativePath) {
                             Text($0.relativePath).tag($0.relativePath)
@@ -798,13 +809,13 @@ struct GameEditor: View {
                     }
                     Text("The program Alloy starts. Change it if the game has a separate launcher or a 64-bit version.")
                         .caption()
-                    Picker("Environment", selection: $draft.prefixID) {
+                    GlassPicker("Environment", selection: $draft.prefixID) {
                         Text("None").tag(UUID?.none)
                         ForEach(model.ownPrefixes) { Text($0.name).tag(UUID?.some($0.id)) }
                     }
                     Text("The Windows setup the game runs in, with its own C: drive, registry and saves. Games in the same environment share them, like Steam games do.")
                         .caption()
-                    Picker("Engine", selection: $draft.runtimeID) {
+                    GlassPicker("Engine", selection: $draft.runtimeID) {
                         Text("The environment's engine").tag(String?.none)
                         ForEach(model.runtimes) { Text($0.displayName).tag(String?.some($0.id)) }
                     }
@@ -830,7 +841,7 @@ struct GameEditor: View {
                 if let caps {
                     Form {
                         let options = model.backendOptions(for: draft)
-                        Picker("Graphics backend", selection: Binding(get: { draft.graphics.backend }, set: { kind in
+                        GlassPicker("Graphics backend", selection: Binding(get: { draft.graphics.backend }, set: { kind in
                             // Switches straight away: one in another engine gets the game its own environment there,
                             // set up when the game next starts; D3DMetal is added from Apple's toolkit first.
                             switch options.first(where: { $0.kind == kind })?.option {
@@ -858,11 +869,11 @@ struct GameEditor: View {
                         if case .experimental(let note) = caps.status(of: draft.graphics.backend) {
                             Label { Text(note) } icon: { Icon("exclamationmark.triangle") }.font(.caption).foregroundStyle(Theme.warning)
                         }
-                        Picker("Preset", selection: $draft.graphics.preset) {
+                        GlassPicker("Preset", selection: $draft.graphics.preset) {
                             ForEach(QualityPreset.allCases) { Text($0.displayName).tag($0) }
                         }
                         Text(draft.graphics.preset.summary).caption()
-                        Picker("Target frame rate", selection: $draft.graphics.targetFPS) {
+                        GlassPicker("Target frame rate", selection: $draft.graphics.targetFPS) {
                             ForEach(targetChoices(current: draft.graphics.targetFPS), id: \.self) { fps in
                                 Text("\(fps) FPS (\(String(format: "%.2f", 1000.0 / Double(fps))) ms)").tag(fps)
                             }
@@ -870,7 +881,7 @@ struct GameEditor: View {
                         Text("The frame rate the preset aims for. Lower it to keep a game steady on a busy scene, or to save battery.")
                             .caption()
                         if FrameRateCap.isSupported(by: draft.graphics.backend) {
-                            Picker("Frame rate cap", selection: $draft.graphics.frameRateCap) {
+                            GlassPicker("Frame rate cap", selection: $draft.graphics.frameRateCap) {
                                 Text("Display maximum (\(DisplayInfo.refreshRate()) FPS)").tag(FrameRateCap.displayMaximum)
                                 ForEach(frameCapChoices(current: draft.graphics.frameRateCap), id: \.self) { fps in
                                     Text("\(fps) FPS").tag(FrameRateCap.fixed(fps))
@@ -888,7 +899,7 @@ struct GameEditor: View {
                             Text(dlssNote(caps)).caption()
                         }
                         if caps.metalFXSpatialUpscaling.contains(draft.graphics.backend) {
-                            Picker("MetalFX upscaling", selection: $draft.graphics.metalFXSpatialFactor) {
+                            GlassPicker("MetalFX upscaling", selection: $draft.graphics.metalFXSpatialFactor) {
                                 Text("Off").tag(Double?.none)
                                 ForEach(spatialFactorChoices(current: draft.graphics.metalFXSpatialFactor), id: \.self) { factor in
                                     Text(MetalFXSpatialUpscaling.displayName(factor)).tag(Double?.some(factor))
@@ -897,7 +908,7 @@ struct GameEditor: View {
                             Text(spatialNote).caption()
                         }
                         if caps.frameQueue.contains(draft.graphics.backend) {
-                            Picker("Frames prepared ahead", selection: $draft.graphics.frameQueue) {
+                            GlassPicker("Frames prepared ahead", selection: $draft.graphics.frameQueue) {
                                 ForEach(FrameQueue.allCases) { Text($0.displayName).tag($0) }
                             }
                             Text(FrameQueue.help).caption()
@@ -926,7 +937,7 @@ struct GameEditor: View {
                             Text(RayTracing.needsD3DMetal).caption()
                         }
                         if caps.syncModes.count > 1 {
-                            Picker("Synchronisation", selection: $draft.graphics.syncMode) {
+                            GlassPicker("Synchronisation", selection: $draft.graphics.syncMode) {
                                 ForEach(caps.syncModes, id: \.self) { Text($0.displayName).tag($0) }
                             }
                             Text("How the game's threads wait for each other. The default (MSync) is the fastest on macOS. Try another only if a game freezes or crashes at the same moment every time.")

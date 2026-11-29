@@ -261,11 +261,11 @@ struct FindingRow: View {
 struct GamePicker: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
-        Picker("Game", selection: $model.selectedGameID) {
+        GlassMenuButton(title: "Game", selection: $model.selectedGameID) {
             Text("Select a game").tag(UUID?.none)
             ForEach(model.games) { Text($0.name).tag(UUID?.some($0.id)) }
         }
-        .frame(maxWidth: 280)
+        .frame(maxWidth: 280, alignment: .leading)
     }
 }
 
@@ -280,5 +280,56 @@ struct EmptyStateView: View {
             Text(message).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// A drop-down menu on a solid glass capsule. The system's menu buttons have almost no surface over the game's art,
+/// so they read as greyed-out text; this one has a frosted capsule with a light edge, full-strength text and a clear
+/// arrow, and keeps its label in the form's left column like a plain `Picker`.
+struct GlassPicker<Value: Hashable, Content: View>: View {
+    let title: String
+    @Binding var selection: Value
+    @ViewBuilder var content: Content
+
+    init(_ title: String, selection: Binding<Value>, @ViewBuilder content: () -> Content) {
+        self.title = title
+        _selection = selection
+        self.content = content()
+    }
+
+    var body: some View {
+        LabeledContent(title) {
+            GlassMenuButton(title: title, selection: $selection) { content }
+        }
+    }
+}
+
+/// The capsule of `GlassPicker`, on its own (for a picker without a label column).
+struct GlassMenuButton<Value: Hashable, Content: View>: View {
+    let title: String
+    @Binding var selection: Value
+    @ViewBuilder var content: Content
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+
+    var body: some View {
+        Picker(title, selection: $selection) { content }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .buttonStyle(.borderless)
+            .tint(.primary)
+            .foregroundStyle(.primary)
+            .font(.system(size: 13, weight: .medium))
+            .fixedSize()
+            .padding(.leading, 12).padding(.trailing, 8)
+            .frame(height: 30)
+            .solidGlass(Capsule(), tint: .white.opacity(hovering && isEnabled ? 0.2 : 0.14))
+            .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.32), .white.opacity(0.08)],
+                                                           startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+            .opacity(isEnabled ? 1 : 0.5)
+            .contentShape(Capsule())
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }

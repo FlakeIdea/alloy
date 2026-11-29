@@ -28,13 +28,13 @@ struct SettingsView: View {
                 }
                 Panel("Game engine") {
                     Form {
-                        Picker("Engine for new games", selection: $draft.defaultRuntimeID) {
+                        GlassPicker("Engine for new games", selection: $draft.defaultRuntimeID) {
                             Text("Best for each game (recommended)").tag(String?.none)
                             ForEach(model.runtimes) { Text($0.displayName).tag(String?.some($0.id)) }
                         }
                         Text("The engine runs the Windows game. Left on Best, Alloy picks the engine with the fastest graphics path for each game it adds. A game's own page can still move it to another engine.")
                             .caption()
-                        Picker("Log detail", selection: $draft.logLevel) {
+                        GlassPicker("Log detail", selection: $draft.logLevel) {
                             ForEach(LogLevel.allCases, id: \.self) { Text($0.displayName).tag($0) }
                         }
                         Text("How much the engine writes to a game's log (WINEDEBUG=\(draft.logLevel.wineDebug)). Standard is right for almost everyone. Verbose helps find a missing file but slows games down, so switch it back afterwards.")

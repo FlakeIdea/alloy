@@ -8,6 +8,7 @@ A new look, and far fewer trips to the Advanced page.
 - Every page shows the blurred art of the game on the Games page's banner, and changes as the banner moves on to your other games. Graphite when there's no game yet. Reduce Transparency and Increase Contrast make them solid.
 - If a game has no artwork on your Mac, Alloy looks up its banner, logo and box art on Steam's store once. Only the game's name is sent, and you can turn this off in Settings.
 - Pages are centred and scale with the window. Every setting now says what it does.
+- Drop-down menus sit on a solid glass capsule with full-strength text, so they're easy to see over the game's art. Before, they looked greyed out.
 
 ## Stores
 - Every store shows on the Games page with its logo: in colour once installed, greyed out until then. Click a greyed-out store to install it.

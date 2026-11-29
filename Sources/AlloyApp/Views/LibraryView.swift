@@ -353,7 +353,7 @@ struct AddGameSheet: View {
                 }
                 TextField("Name", text: $name)
                 Disclosure(title: "Advanced", isExpanded: $showAdvanced, font: .body) {
-                    Picker("Environment", selection: $prefixChoice) {
+                    GlassPicker("Environment", selection: $prefixChoice) {
                         Text("Create a new environment for this game").tag(PrefixChoice.new)
                         ForEach(model.ownPrefixes) { Text($0.name).tag(PrefixChoice.existing($0.id)) }
                     }
