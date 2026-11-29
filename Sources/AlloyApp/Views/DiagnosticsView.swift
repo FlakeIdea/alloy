@@ -38,7 +38,7 @@ struct DiagnosticsView: View {
                         }
                         SendDiagnosticsCard(game: game).id(game.id)
                         Panel("Last session log") {
-                            LogConsole(lines: model.logs[game.id] ?? []).frame(height: 320)
+                            GameLogConsole(store: model.logStore, gameID: game.id).frame(height: 320)
                         }
                         HStack {
                             if model.state(of: game.id).isRunning {

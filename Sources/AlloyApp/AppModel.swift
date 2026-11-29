@@ -114,7 +114,10 @@ final class AppModel: ObservableObject {
     @Published var advancedTab: AdvancedTab = .environments
     @Published var selectedGameID: UUID?
     @Published private(set) var states: [UUID: LaunchState] = [:]
-    @Published private(set) var logs: [UUID: [LogLine]] = [:]
+    /// Games' output, kept apart from the rest of the model: it changes several times a second while Steam or a game
+    /// runs, and publishing it here redrew every page each time, which made scrolling stutter.
+    let logStore = LogStore()
+    var logs: [UUID: [LogLine]] { logStore.lines }
     @Published private(set) var findings: [UUID: [DiagnosticFinding]] = [:]
     @Published private(set) var benchmarks: [UUID: [BenchmarkRun]] = [:]
     @Published var pendingLaunch: PendingLaunch?
@@ -1798,7 +1801,7 @@ final class AppModel: ObservableObject {
         if settings.rayTracingOverlay, session.state.isRunning, let game = game(id), offersRayTracing(game) {
             RayTracingOverlay.shared.show()
         }
-        logs[id] = session.lines
+        logStore.set(session.lines, for: id)
         findings[id] = nil
         Task {
             _ = await session.waitForExit()
@@ -1816,7 +1819,7 @@ final class AppModel: ObservableObject {
             if states[id] != state { states[id] = state }
             // While a game is in front, Alloy redraws its output every 3 s instead of every 0.3 s, leaving the CPU to the game.
             if quiet && storePollTick % 10 != 0 { continue }
-            if logs[id]?.last?.id != session.lines.last?.id { logs[id] = session.lines }
+            if logs[id]?.last?.id != session.lines.last?.id { logStore.set(session.lines, for: id) }
         }
         if storePollTick % 10 == 0 {
             let conditions = MacConditions.current
@@ -1861,6 +1864,15 @@ final class AppModel: ObservableObject {
             }
         }
     }
+
+    #if DEBUG
+    /// For the scroll timing aid: output arriving as it does while Steam or a game runs.
+    func debugAppendLog(_ text: String, to id: UUID) {
+        var lines = logs[id] ?? []
+        lines.append(LogLine(id: lines.count, date: Date(), stream: .stdout, text: text))
+        logStore.set(lines, for: id)
+    }
+    #endif
 
     func fullLog(for id: UUID) -> String { (logs[id] ?? []).map(\.text).joined(separator: "\n") }
 

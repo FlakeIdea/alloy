@@ -33,6 +33,7 @@ A new look, and far fewer trips to the Advanced page.
 - Switching between Games, Setup and Advanced is much faster.
 - Scrolling the Games page is smoother, above all in full screen: cards no longer light up one after another as they pass under the pointer. Hover effects come back as soon as you move the mouse.
 - Scrolling with a mouse wheel is now smooth: each notch glides the page instead of jumping it. Trackpads work as before.
+- Scrolling stays smooth while Steam or a game is running and Alloy is in front. Before, the game's output redrew every page several times a second.
 - Includes the frame generation and RTX 4090 / DLSS fixes, and the Metal guard that stops Cyberpunk 2077 crashing with ray tracing on D3DMetal.
 
 ## Getting help

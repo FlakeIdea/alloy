@@ -80,7 +80,7 @@ struct GameDetailView: View {
                         GameEditor(game: game, traits: traits)
                             .id("\(game.id)-\(game.prefixID?.uuidString ?? "")-\(game.graphics.hashValue)")
                         Panel("Output") {
-                            LogConsole(lines: model.logs[game.id] ?? []).frame(height: 260)
+                            GameLogConsole(store: model.logStore, gameID: game.id).frame(height: 260)
                         }
                     }
                     .padding(.top, 10)
@@ -119,7 +119,7 @@ struct GameDetailView: View {
         ProblemsCard(game: game)
         Disclosure(title: "Advanced", isExpanded: $showAdvanced) {
             Panel("Output") {
-                LogConsole(lines: model.logs[game.id] ?? []).frame(height: 260)
+                GameLogConsole(store: model.logStore, gameID: game.id).frame(height: 260)
             }
             .padding(.top, 10)
         }

@@ -6,6 +6,13 @@ public struct LogLine: Identifiable, Equatable, Sendable {
     public let date: Date
     public let stream: Stream
     public let text: String
+
+    public init(id: Int, date: Date, stream: Stream, text: String) {
+        self.id = id
+        self.date = date
+        self.stream = stream
+        self.text = text
+    }
 }
 
 public enum LaunchState: Equatable, Sendable {

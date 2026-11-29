@@ -353,8 +353,11 @@ enum SnapshotMode {
         }
         // The library again at the end, so the first reading isn't skewed by the switch into full screen.
         pages.append(("library-again", { model.selection = .library; model.selectedGameID = nil }))
+        // ALLOY_SCROLL_FRONT=1 keeps Alloy the frontmost app, =0 puts it behind, as when another app is in front.
+        let front = ProcessInfo.processInfo.environment["ALLOY_SCROLL_FRONT"]
         for (name, show) in pages {
             show()
+            if front == "1" { NSApp.activate(ignoringOtherApps: true) } else if front == "0" { NSApp.deactivate() }
             try? await Task.sleep(for: .seconds(1.5))
             func scrollViews(_ view: NSView) -> [NSScrollView] {
                 (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
@@ -380,6 +383,15 @@ enum SnapshotMode {
                 let point = CGPoint(x: window.frame.midX, y: (screen.frame.maxY - window.frame.midY) + 120)
                 CGWarpMouseCursorPosition(point)
             }
+            // ALLOY_SCROLL_LOGS=1: a running game's output arriving every 0.3 s, as it does while Steam is open.
+            let output = ProcessInfo.processInfo.environment["ALLOY_SCROLL_LOGS"] == nil ? nil : Task { @MainActor in
+                var n = 0
+                while !Task.isCancelled, let id = model.games.first?.id {
+                    n += 1; model.debugAppendLog("line \(n)", to: id)
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+            }
+            defer { output?.cancel() }
             var times: [Double] = []
             let began = Date().timeIntervalSince1970
             for step in 0..<600 {
@@ -387,6 +399,17 @@ enum SnapshotMode {
                 let y = Double(phase < 100 ? phase : 200 - phase) * 9
                 let start = CFAbsoluteTimeGetCurrent()
                 if wheel {
+                    // ALLOY_SCROLL_JITTER=1: the small pointer movements of a hand resting on a mouse while it scrolls.
+                    if ProcessInfo.processInfo.environment["ALLOY_SCROLL_JITTER"] != nil, step % 4 == 2 {
+                        let here = NSEvent.mouseLocation
+                        let moved = CGPoint(x: here.x + (step % 8 == 2 ? 3 : -3), y: screen.frame.maxY - here.y)
+                        CGWarpMouseCursorPosition(moved)
+                        if let move = NSEvent.mouseEvent(with: .mouseMoved, location: window.convertPoint(fromScreen: NSEvent.mouseLocation),
+                                                         modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) {
+                            NSApp.sendEvent(move)
+                        }
+                    }
                     // About 40 notches a second, delivered through the window as AppKit would.
                     if step % 3 == 0, let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
                                                         wheel1: phase < 100 ? -1 : 1, wheel2: 0, wheel3: 0) {
@@ -415,7 +438,7 @@ enum SnapshotMode {
             let sorted = times.sorted()
             let line = String(format: "scroll %@ from=%.2f to=%.2f median=%.1fms p95=%.1fms max=%.1fms over16=%d missed=%d/%d", name, began, Date().timeIntervalSince1970,
                               sorted[sorted.count / 2], sorted[Int(Double(sorted.count) * 0.95)], sorted.last!, times.filter { $0 > 16.7 }.count,
-                              frames.missed, frames.count) + " " + frames.movement + "\n"
+                              frames.missed, frames.count) + " " + frames.movement + " active=\(NSApp.isActive)\n"
             FileHandle.standardError.write(Data(line.utf8))
         }
         if windowed { window.setFrame(original, display: false) } else {

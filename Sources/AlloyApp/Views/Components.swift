@@ -133,6 +133,20 @@ struct CapabilityTag: View {
     }
 }
 
+/// Games' output, published on its own so only the consoles showing it redraw as it arrives.
+@MainActor
+final class LogStore: ObservableObject {
+    @Published private(set) var lines: [UUID: [LogLine]] = [:]
+    func set(_ new: [LogLine], for id: UUID) { lines[id] = new }
+}
+
+/// A game's output as it arrives.
+struct GameLogConsole: View {
+    @ObservedObject var store: LogStore
+    let gameID: UUID
+    var body: some View { LogConsole(lines: store.lines[gameID] ?? []) }
+}
+
 struct LogConsole: View {
     let lines: [LogLine]
     @State private var copied = false
