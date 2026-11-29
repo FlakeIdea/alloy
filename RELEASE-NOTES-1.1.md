@@ -13,6 +13,9 @@ A new look, and far fewer trips to the Advanced page.
 - Every store shows on the Games page with its logo: in colour once installed, greyed out until then. Click a greyed-out store to install it.
 - Store pages are redesigned: the store's own colours and logo across the top, your games from that store as covers, and three steps from signing in to playing. Graphics and controller settings stay on each game's own page.
 - Download progress for Steam and Epic games now moves as the game downloads, with how many GB are done. Before, Steam's bar sat at 0% until the end. Other stores show their progress in their own window.
+- Cyberpunk 2077 from Steam starts straight into the game, skipping CD Projekt's REDlauncher, which crashed under Wine before the game could open.
+- Games from a store stay in that store's environment when you change their graphics path. Before, switching graphics could move a Steam game out, so it failed to start and showed up twice in the library. Alloy repairs games this already happened to when it opens.
+- If you pick D3DMetal for a store game and the store's engine doesn't include it, Alloy says so plainly and explains how to add D3DMetal, instead of moving the game to an engine too old to run the store.
 - New: Add Another Store. Install any game store or launcher from its installer file or download link, into its own environment. Alloy warns you to install only from sources you trust.
 - New: install Windows apps and games that developers hand out as .msix or .appx packages (including bundles), from Add Game > Install from Setup File or Package, or by dropping the file on the library. Alloy unpacks the program into its own environment and adds it; nothing runs until you start it. Microsoft Store and Xbox / Game Pass downloads are encrypted and tied to a Microsoft licence, so Alloy can't install those, and Universal Windows (UWP) apps can't run under Wine.
 

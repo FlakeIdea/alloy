@@ -251,6 +251,7 @@ final class AppModel: ObservableObject {
         for game in games { if let saved = scans.saved(for: game) { traits[game.id] = saved } }
         benchmarks = benchmarkStore.runs
         prefixes = prefixManager.allPrefixes
+        repairStoreGameEnvironments()
         loadMessages()
         refreshRuntimes()
         importStoreGames()
@@ -408,6 +409,8 @@ final class AppModel: ObservableObject {
     func recommendedUpgrade(for game: Game, traits: GameTraits) -> GraphicsDefaults.Choice? {
         let choice = graphicsDefault(for: game, existingPrefixID: nil, traits: traits)
         guard [.dxmt, .d3dMetal].contains(choice.backend), choice.runtime != nil else { return nil }
+        // A store game can't move to another engine (see `switchBackend`), so only its own engine's paths are offered.
+        if let home = StoreGameHome.home(of: game, among: ownPrefixes), home.runtimeID != choice.runtime?.id { return nil }
         let current = game.graphics.backend
         // A game that ships DLSS Frame Generation, on a path without it: offered even when that path is fast.
         if choice.frameGeneration, !game.declinedFrameGeneration,
@@ -424,6 +427,10 @@ final class AppModel: ObservableObject {
     /// left as it is (with its saves); the game gets a new one on the recommended runtime.
     func applyUpgrade(_ choice: GraphicsDefaults.Choice, to game: Game) {
         guard let runtime = choice.runtime else { return }
+        if StoreGameHome.home(of: game, among: ownPrefixes) != nil {
+            switchBackend(choice.backend, runtime: runtime, for: game)
+            return
+        }
         var g = game
         if prefix(g.prefixID)?.runtimeID != runtime.id {
             let short = choice.backend == .dxmt ? "DXMT" : "D3DMetal"
@@ -460,6 +467,20 @@ final class AppModel: ObservableObject {
     @discardableResult
     func switchBackend(_ kind: GraphicsBackendKind, runtime: WineRuntime, for game: Game) -> Game? {
         var g = game
+        // A game that starts through a store stays in the store's environment, where its files and the store are.
+        if let home = StoreGameHome.home(of: game, among: ownPrefixes), let store = GameStore.store(for: game) {
+            guard home.runtimeID == runtime.id else {
+                alert = AlertItem(title: "\(game.name) stays on \(store.displayName)'s engine",
+                                  message: "\(game.name) starts through \(store.displayName), so it runs in \(store.displayName)'s environment, where the game and \(store.displayName) are installed. \(kind == .d3dMetal ? "D3DMetal isn't part of that engine, and the Wine that comes with Apple's Game Porting Toolkit is too old to run \(store.displayName) today." : "\(kind.displayName) isn't part of that engine.") Choose a graphics path the engine has.")
+                return nil
+            }
+            g.prefixID = home.id
+            g.runtimeID = nil
+            g.graphics.backend = kind
+            g.graphics.syncMode = .default
+            save(g)
+            return g
+        }
         if prefix(g.prefixID)?.runtimeID != runtime.id {
             let name = "\(game.name) (\(kind == .dxmt ? "DXMT" : kind.displayName))"
             if let existing = ownPrefixes.first(where: { $0.name == name && $0.runtimeID == runtime.id }) {
@@ -1465,7 +1486,7 @@ final class AppModel: ObservableObject {
             let shaders = game.graphics.backend == .dxmt && (game.graphics.shaderCachePath ?? "").isEmpty
                 ? ShaderCache.prepare(for: game, supportDirectory: AppSettings.supportDirectory) : nil
             var launched = direct?.game ?? game
-            if direct == nil { launched.arguments += extraArguments }
+            if direct == nil { launched.arguments = LauncherSkip.steamStartArguments(launched.arguments) + extraArguments }
             var command = try backend.launchCommand(for: launched, prefix: prefix, runtime: runtime,
                                                     options: LaunchOptions(logLevel: settings.logLevel,
                                                                            loadMetricsHUD: settings.metricsShortcut,
@@ -1489,6 +1510,32 @@ final class AppModel: ObservableObject {
         } catch {
             findings[game.id] = DiagnosticService.preflight(game: game, runtime: runtime, prefix: prefix)
             report(error, title: "Cannot launch \(game.name)")
+        }
+    }
+
+    /// Earlier versions could move a store game to an environment of its own when its graphics path was changed,
+    /// which broke starting it and led the store scan to add it a second time. Such games go back to their store's
+    /// environment and the duplicate entries are merged.
+    func repairStoreGameEnvironments() {
+        let (changed, removed) = StoreGameHome.repair(games, prefixes: ownPrefixes)
+        guard !changed.isEmpty || !removed.isEmpty else { return }
+        for id in removed { try? library.remove(id: id) }
+        for game in changed { try? library.update(game) }
+        games = library.games
+    }
+
+    /// A store game set to a graphics path its store's engine doesn't have (D3DMetal, from when it was moved to another
+    /// engine) goes back to that engine's best path. Runs once the engines are known.
+    func fixStoreGameGraphicsPaths() {
+        guard !runtimes.isEmpty else { return }
+        for game in games {
+            guard let home = StoreGameHome.home(of: game, among: ownPrefixes), game.prefixID == home.id,
+                  let runtime = runtimes.first(where: { $0.id == home.runtimeID }) else { continue }
+            let capabilities = backend.capabilities(of: runtime)
+            guard !capabilities.status(of: game.graphics.backend).isUsable else { continue }
+            var g = game
+            g.graphics.backend = capabilities.status(of: .dxmt).isUsable ? .dxmt : .wined3dOpenGL
+            save(g)
         }
     }
 

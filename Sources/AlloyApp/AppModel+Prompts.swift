@@ -93,6 +93,7 @@ extension AppModel {
     /// Runs after every look for engines: applies a graphics path waiting for its engine, and offers to delete
     /// engine builds a newer one replaces.
     func runtimesChanged() {
+        fixStoreGameGraphicsPaths()
         if let pending = pendingBackendSwitch {
             if let game = game(pending.gameID),
                let runtime = runtimes.last(where: { backend.capabilities(of: $0).status(of: pending.kind).isUsable }) {

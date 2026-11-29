@@ -205,7 +205,7 @@ public enum SteamDirectLaunch {
         var direct = game
         direct.folder = folder
         direct.executableRelativePath = relative
-        direct.arguments = splitArguments(launch.arguments)
+        direct.arguments = splitArguments(launch.arguments) + LauncherSkip.arguments(forSteamApp: appID)
         // What Steam sets for a game it starts; steam_api then joins the running Steam instead of restarting the game through it.
         direct.environment["SteamAppId"] = String(appID)
         direct.environment["SteamGameId"] = String(appID)

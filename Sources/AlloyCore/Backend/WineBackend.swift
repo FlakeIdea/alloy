@@ -215,7 +215,7 @@ public struct WineBackend: CompatibilityBackend {
             ? .unavailable("D3DMetal needs a Mac with Apple silicon.")
             : runtime.hasD3DMetal
             ? .available
-            : .unavailable("Needs a Game Porting Toolkit-based Wine containing D3DMetal.framework. Proprietary; you supply it.")
+            : .unavailable("This engine doesn't include D3DMetal (D3DMetal.framework). D3DMetal is Apple's and can't come with Alloy: add it in Setup with Add D3DMetal, from Apple's Game Porting Toolkit.")
         graphics[.dxmt] = !SystemCheck.isAppleSilicon
             ? .unavailable("DXMT needs a Mac with Apple silicon. On Intel Macs, games use OpenGL or Vulkan.")
             : runtime.hasDXMT
