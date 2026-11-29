@@ -612,8 +612,10 @@ program, an x86-64 Mac program under Rosetta 2, and a Windows program in Alloy:
 | 10 | 47822 /s | 41605 /s | 42927 /s |
 
 Windows programs get the same speed as any other Rosetta program on all ten cores (the small lead is the compiler,
-MinGW against Clang), which is 85 to 94% of native speed in this test. Wine takes nothing away, and there is no
-faster way to run x86 code on Apple silicon. All ten cores are reported with the same efficiency class, and macOS,
+MinGW against Clang). Alloy ran at 88 to 94% of native speed in this test: 94.1% on one thread, 88.0% on four
+and 89.8% on ten (Rosetta 2 Mac program: 80 to 87%). This is processor work only, in a simple loop, which is
+Rosetta's best case; it says nothing about graphics, and real game code is usually slower to translate. Wine takes
+nothing away, and there is no faster way to run x86 code on Apple silicon. All ten cores are reported with the same efficiency class, and macOS,
 not the game, decides which threads run on performance cores.
 
 **Graphics memory.** Through DXMT a game sees "Apple M4" with 6062 MB of dedicated video memory and a budget of
