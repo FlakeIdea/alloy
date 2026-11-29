@@ -144,8 +144,8 @@ private struct EmptyShelf: View {
             way("02", "A store", "Steam, Epic, EA, Ubisoft, GOG or Battle.net. Alloy installs the store, then you download games in it.") {
                 model.sheet = .storeGame
             }
-            way("03", "A setup file", "An offline installer (setup.exe or .msi). Alloy runs it in a new environment and adds the game.") {
-                model.pendingSetup = AppModel.chooseFile(types: ["exe", "msi"], prompt: "Choose Setup")
+            way("03", "A setup file", "An offline installer (setup.exe or .msi), or an app package (.msix or .appx). Alloy installs it in a new environment.") {
+                model.pendingSetup = AppModel.chooseFile(types: InstallGameSheet.fileTypes, prompt: "Choose")
             }
         }
         .padding(.horizontal, 36).padding(.top, 8)
@@ -185,8 +185,8 @@ struct AddGameMenu: View {
     @MainActor static func choices(_ model: AppModel) -> [MenuChoice] {
         [
             MenuChoice(title: "Add Installed Game Folder…") { model.addingApp = false; model.pendingAdd = AppModel.chooseFolder(prompt: "Add Game") },
-            MenuChoice(title: "Install from Setup File…", enabled: model.hasGameEngine && model.setupInstallStatus == nil) {
-                model.pendingSetup = AppModel.chooseFile(types: ["exe", "msi"], prompt: "Choose Setup")
+            MenuChoice(title: "Install from Setup File or Package…", enabled: model.hasGameEngine && model.setupInstallStatus == nil) {
+                model.pendingSetup = AppModel.chooseFile(types: InstallGameSheet.fileTypes, prompt: "Choose")
             },
             MenuChoice(title: "Install from Steam, Epic or Another Store…") { model.sheet = .storeGame },
             MenuChoice(title: "Add Windows App…", separatorBefore: true) {
@@ -429,32 +429,53 @@ struct InstallGameSheet: View {
     var initial: URL? = nil
     @State private var setup: URL?
     @State private var name = ""
+    /// For an app package: what its manifest says, or why it can't be installed.
+    @State private var package: Result<AppPackage.Info, Error>?
+    @State private var reading = false
+    @State private var isApp = true
+    @State private var trusted = false
+
+    static let fileTypes = ["exe", "msi"] + AppPackage.fileExtensions
+
+    var isPackage: Bool { setup.map(AppPackage.isPackage) ?? false }
+    var packageInfo: AppPackage.Info? { if case .success(let info)? = package { return info }; return nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Install a Windows Game").font(.title2.bold())
-            Text("For games that come as a setup program (setup.exe or .msi), such as offline installers. Alloy makes a new environment for the game, runs the setup there and adds the game when the setup finishes.")
-                .foregroundStyle(.secondary)
+            Text("Install a Windows Game or App").font(.title2.bold())
+            Text("For games that come as a setup program (setup.exe or .msi), such as offline installers, and for apps that developers hand out as .msix or .appx packages. Alloy makes a new environment, installs it there and adds it to your library.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Text(setup.map { LogRedactor.redact($0.path) } ?? "No setup file selected")
+                Text(setup.map { LogRedactor.redact($0.path) } ?? "No file selected")
                     .foregroundStyle(setup == nil ? .secondary : .primary).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Button("Choose Setup File…") {
-                    if let url = AppModel.chooseFile(types: ["exe", "msi"], prompt: "Choose Setup") { use(url) }
+                Button("Choose File…") {
+                    if let url = AppModel.chooseFile(types: Self.fileTypes, prompt: "Choose") { use(url) }
                 }
             }
-            TextField("Game name", text: $name)
-            Label { Text("The setup runs with your user permissions, never as administrator. Only install software you trust. When it asks where to install, keep the folder it suggests.") } icon: { Icon("exclamationmark.shield") }.font(.callout).foregroundStyle(Theme.warning)
+            if !isPackage || packageInfo != nil {
+                TextField(isPackage ? "Name" : "Game name", text: $name)
+            }
+            if isPackage {
+                packageDetails
+            } else {
+                Label { Text("The setup runs with your user permissions, never as administrator. Only install software you trust. When it asks where to install, keep the folder it suggests.") } icon: { Icon("exclamationmark.shield") }.font(.callout).foregroundStyle(Theme.warning)
+            }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Install") {
-                    if let setup { model.installGame(from: setup, name: name.trimmingCharacters(in: .whitespaces)) }
+                    let trimmed = name.trimmingCharacters(in: .whitespaces)
+                    if let setup {
+                        if let info = packageInfo { model.installPackage(from: setup, info: info, name: trimmed, isApp: isApp) }
+                        else if !isPackage { model.installGame(from: setup, name: trimmed) }
+                    }
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
                 .primaryAction(Theme.accent)
-                .disabled(setup == nil || name.trimmingCharacters(in: .whitespaces).isEmpty || !model.hasGameEngine)
+                .disabled(setup == nil || name.trimmingCharacters(in: .whitespaces).isEmpty || !model.hasGameEngine
+                          || (isPackage && (packageInfo == nil || !trusted)))
             }
         }
         .padding(24)
@@ -462,8 +483,58 @@ struct InstallGameSheet: View {
         .onAppear { if setup == nil, let initial { use(initial) } }
     }
 
+    @ViewBuilder private var packageDetails: some View {
+        if reading {
+            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading the package…").foregroundStyle(.secondary) }
+        } else if case .failure(let error)? = package {
+            Label { Text(error.localizedDescription).fixedSize(horizontal: false, vertical: true) } icon: { Icon(.alert) }
+                .font(.callout).foregroundStyle(Theme.warning)
+        } else if let info = packageInfo {
+            VStack(alignment: .leading, spacing: 6) {
+                LabeledContent("Publisher", value: info.publisher)
+                LabeledContent("Version", value: info.version)
+                LabeledContent("Program", value: (info.executable as NSString).lastPathComponent)
+                Picker("Add to", selection: $isApp) {
+                    Text("Apps").tag(true)
+                    Text("Games").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+            }
+            .font(.callout)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Alloy unpacks the program and adds it; nothing runs until you start it. Alloy can't check the package's signature, so the publisher shown is what the package says about itself. Some packaged apps rely on Windows features Wine doesn't have and may not start.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !info.dependencies.isEmpty {
+                    Text("It also asks for: \(info.dependencies.joined(separator: ", ")). If it doesn't start, a missing Microsoft package may be why.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Toggle("I trust where this package comes from", isOn: $trusted)
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.warning.opacity(0.1)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.warning.opacity(0.35)))
+        }
+    }
+
     func use(_ url: URL) {
         setup = url
-        name = GameInstaller.suggestedName(for: url)
+        trusted = false
+        package = nil
+        guard AppPackage.isPackage(url) else {
+            name = GameInstaller.suggestedName(for: url)
+            return
+        }
+        name = ""
+        reading = true
+        Task.detached {
+            let result = Result { try AppPackage.inspect(url) }
+            await MainActor.run {
+                guard setup == url else { return }
+                package = result
+                reading = false
+                if case .success(let info) = result { name = info.displayName }
+            }
+        }
     }
 }

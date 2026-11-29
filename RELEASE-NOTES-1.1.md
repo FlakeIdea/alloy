@@ -13,6 +13,7 @@ A new look, and far fewer trips to the Advanced page.
 - Every store shows on the Games page with its logo: in colour once installed, greyed out until then. Click a greyed-out store to install it.
 - A store's page now shows only what matters for it: signing in, and the games you've installed with it. Graphics and controller settings stay on each game's own page.
 - New: Add Another Store. Install any game store or launcher from its installer file or download link, into its own environment. Alloy warns you to install only from sources you trust.
+- New: install Windows apps and games that developers hand out as .msix or .appx packages (including bundles), from Add Game > Install from Setup File or Package, or by dropping the file on the library. Alloy unpacks the program into its own environment and adds it; nothing runs until you start it. Microsoft Store and Xbox / Game Pass downloads are encrypted and tied to a Microsoft licence, so Alloy can't install those, and Universal Windows (UWP) apps can't run under Wine.
 
 ## Messages from Alloy
 - A new Messages button next to Ready. Anything you put off with Not Now waits there until you deal with it, including "Did the game work well?" questions you didn't answer.

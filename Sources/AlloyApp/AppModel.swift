@@ -1012,11 +1012,62 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Makes an environment, unpacks the app package the user chose and confirmed into it, and adds the program to
+    /// the library (as a game or an app). Nothing from the package runs until the user starts it.
+    func installPackage(from package: URL, info: AppPackage.Info, name: String, isApp: Bool) {
+        let choice = GraphicsDefaults.choose(usage: [.d3d11], machine: info.architecture == "x86" ? .x86 : .x64, runtimes: runtimes,
+                                             preferredRuntime: runtimes.first { $0.id == settings.defaultRuntimeID }, backend: backend)
+        guard let runtime = choice.runtime else {
+            offerEngine(orExplain: "No game engine"); return
+        }
+        guard setupInstallStatus == nil, let prefix = createPrefix(name: name, runtime: runtime) else { return }
+        setupInstallStatus = "Preparing an environment for \(name)…"
+        let backend = self.backend, launcher = self.launcher
+        Task.detached {
+            do {
+                let initialize = try launcher.launch(gameID: prefix.id, gameName: "prefix-\(prefix.name)",
+                                                     command: try backend.initializePrefixCommand(prefix: prefix, runtime: runtime))
+                guard initialize.waitUntilExit(timeout: 600) == .exited(code: 0) else {
+                    throw AlloyError.launchFailed("The environment for \(name) could not be set up.")
+                }
+                await MainActor.run { self.refreshPrefixes(); self.setupInstallStatus = "Unpacking \(package.lastPathComponent)…" }
+                var unpacked = try AppPackage.install(package, info: info, name: name, into: prefix)
+                unpacked.isApp = isApp
+                let installed = unpacked
+                let traits = self.scans.traits(for: installed)
+                await MainActor.run {
+                    var game = installed
+                    if !isApp {
+                        let choice = self.graphicsDefault(for: game, existingPrefixID: prefix.id, traits: traits)
+                        game.graphics.backend = choice.backend
+                        game.graphics.forceDX11 = choice.forceDX11
+                        game.graphics.dlss = choice.dlss
+                    }
+                    self.setupInstallStatus = nil
+                    self.traits[game.id] = traits
+                    self.add(game)
+                    self.selection = .library
+                }
+            } catch {
+                await MainActor.run {
+                    self.setupInstallStatus = nil
+                    self.report(error, title: "\(name) was not installed")
+                    // The environment was made a moment ago for this package and holds nothing else, so it goes to the
+                    // Trash (where it can still be recovered) rather than cluttering the Environments page.
+                    if !self.games.contains(where: { $0.prefixID == prefix.id }) {
+                        try? self.prefixManager.trashPrefix(id: prefix.id)
+                        self.refreshPrefixes()
+                    }
+                }
+            }
+        }
+    }
+
     /// A folder or file dropped on the library: a setup program opens the install sheet, anything else the add sheet.
     func handleDrop(_ url: URL) {
         let ext = url.pathExtension.lowercased()
         let name = url.deletingPathExtension().lastPathComponent.lowercased()
-        if ext == "msi" || (ext == "exe" && ["setup", "install"].contains(where: name.contains)) {
+        if ext == "msi" || AppPackage.isPackage(url) || (ext == "exe" && ["setup", "install"].contains(where: name.contains)) {
             pendingSetup = url
         } else {
             addingApp = false

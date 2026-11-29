@@ -260,6 +260,10 @@ enum SnapshotMode {
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("stores-shelf-alone.png"))
             }
         }))
+        // ALLOY_SNAPSHOT_PACKAGE=/path/to/app.msix (or a comma-separated list) shows the install sheet reading it.
+        for (i, path) in (ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_PACKAGE"] ?? "").split(separator: ",").enumerated() {
+            pages.append(("install-package-\(i)", { model.selection = .library; model.pendingSetup = URL(fileURLWithPath: String(path)) }))
+        }
         let example = PendingFeedback(gameID: UUID(), gameName: "Example Game", setup: "")
         let home = { model.selection = .library; model.selectedGameID = nil }
         pages.append(("feedback", { home(); model.pendingFeedback = example }))
@@ -288,6 +292,7 @@ enum SnapshotMode {
             if model.pendingFeedback != nil { model.pendingFeedback = nil; try? await Task.sleep(for: .seconds(0.6)) }
             if model.showingMessages { model.showingMessages = false; try? await Task.sleep(for: .seconds(0.5)) }
             if model.addingCustomStore { model.addingCustomStore = false; try? await Task.sleep(for: .seconds(0.6)) }
+            if model.pendingSetup != nil { model.pendingSetup = nil; try? await Task.sleep(for: .seconds(0.6)) }
             // A window with a sheet attached can't be captured on its own, so the page behind is captured first.
             let behind = URL(fileURLWithPath: dir).appendingPathComponent("behind-capture.png")
             if let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),

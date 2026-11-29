@@ -17,7 +17,12 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
   `appwiz.cpl` pins). Detection tested on real games; Wine Mono download, install and a .NET test program verified
 - Install a game from its `setup.exe` or `.msi` into its own environment; the game is found among the new programs
   (logic tested; **unverified** with a real installer)
-- Drag a folder, `.exe` or setup file onto the Games page
+- Install an app or game that a developer hands out as an `.msix` / `.appx` package or bundle: the manifest is read
+  (desktop programs only; UWP, ARM-only and encrypted Store / Xbox packages are refused with an explanation), every
+  file name is checked before unpacking, and the program is unpacked into `Program Files` in a new environment and
+  added to Games or Apps without running it (tested with generated packages; **unverified** with a real third-party
+  package)
+- Drag a folder, `.exe`, setup file or app package onto the Games page
 - Terms of use on first launch (accept or quit; asked again when `Terms.version` rises) and a six-step Graphics Guide,
   opened from the game page, Setup and Settings; `alloyctl write-docs` writes both as Markdown for the website, and a
   test keeps `docs/` in step with the app
