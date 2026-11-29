@@ -135,7 +135,7 @@ test("game names and reviews with markup are stored as text", async () => {
   assert.ok(!/innerHTML|insertAdjacentHTML|document\.write/.test(html));
 });
 
-// MARK: Alloy 1.1: daily count and diagnostics
+// MARK: Alloy 2.0: daily count and diagnostics
 
 const postTo = (env, path, body, headers = { "Content-Type": "application/json" }) =>
   worker.fetch(new Request("https://flake.co.in" + path, {

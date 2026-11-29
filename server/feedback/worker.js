@@ -452,12 +452,12 @@ const ADMIN_HTML = `<!doctype html>
   <p class="lead">How many Macs use Alloy, diagnostics people chose to send, and answers to “Did the game work well?”.</p>
 
   <h2>People using Alloy</h2>
-  <p class="muted" style="margin-top:-4px">Counted once a day per Mac, with no id: these are totals, not people we can tell apart. Days, weeks and months are UTC. Macs counted starts with Alloy 1.1.</p>
+  <p class="muted" style="margin-top:-4px">Counted once a day per Mac, with no id: these are totals, not people we can tell apart. Days, weeks and months are UTC. Macs counted starts with Alloy 2.0.</p>
   <div class="stats">
     <div class="card stat"><b id="uToday">–</b><span>active today</span></div>
     <div class="card stat"><b id="uWeek">–</b><span>active this week</span></div>
     <div class="card stat"><b id="uMonth">–</b><span>active this month</span></div>
-    <div class="card stat"><b id="uMacs">–</b><span>Macs counted (since 1.1)</span></div>
+    <div class="card stat"><b id="uMacs">–</b><span>Macs counted (since 2.0)</span></div>
     <div class="card stat"><b id="uEngine">–</b><span>engine downloads (GitHub)</span></div>
     <div class="card stat"><b id="uSite">–</b><span>website downloads</span></div>
   </div>

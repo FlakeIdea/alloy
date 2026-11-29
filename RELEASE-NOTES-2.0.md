@@ -1,4 +1,4 @@
-# Alloy 1.1
+# Alloy 2.0
 
 A new look, and far fewer trips to the Advanced page.
 

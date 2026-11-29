@@ -11,7 +11,7 @@ answers, Alloy sends three things to `https://flake.co.in/api/feedback`:
 
 The server stores those with the time they arrived. It stores no IP address, no User-Agent and nothing else.
 
-Since Alloy 1.1 the same Worker also takes two more things, both described in Alloy's privacy page:
+Since Alloy 2.0 the same Worker also takes two more things, both described in Alloy's privacy page:
 
 - **A daily count** (`POST /api/feedback/usage`). Once a day, when Alloy opens, it sends four yes/no answers and its
   version: is this its first count today, this week, this month, ever. The Worker adds 1 to that day's totals and
@@ -54,7 +54,7 @@ as the user name and the token as the password. Scripts can send `Authorization:
 2. **Create the database.** Storage & Databases → D1 → Create → name it `alloy-feedback`. Open it → Console, paste
    the one line in `schema.sql`, and press Execute. Then type `/tables` and Execute: `reports` should be listed.
    (`schema.sql` has no comments on purpose: the console joins a paste into one line, so a `--` comment would hide
-   everything after it.) `/tables` should list `reports`, `usage` and `diagnostics`. Already set up before 1.1? Paste
+   everything after it.) `/tables` should list `reports`, `usage` and `diagnostics`. Already set up before 2.0? Paste
    the line again: it only adds what's missing. The `reports` table holds `id`, `created_at` (UTC, ISO 8601), `game`, `worked` (1 or 0) and
    `review` (only when `worked` is 0). `usage` holds one total per day, kind and Alloy version; `diagnostics` holds the
    reports people sent.
@@ -68,7 +68,7 @@ as the user name and the token as the password. Scripts can send `Authorization:
 5. **Add the password.** Settings → Variables and Secrets → Add → type **Secret**, name `ADMIN_TOKEN`, value: the
    password from step 1.
 
-5b. **Email diagnostics to support** (Alloy 1.1). flake.co.in → Email → Email Routing → enable it, and add
+5b. **Email diagnostics to support** (Alloy 2.0). flake.co.in → Email → Email Routing → enable it, and add
    support@flake.co.in as a verified destination address (Cloudflare can only send to verified addresses). Then in the
    Worker: Settings → Bindings → Add → **Send email**, variable name `SUPPORT_EMAIL`, destination
    `support@flake.co.in`. Optional variables: `SUPPORT_TO` (default support@flake.co.in) and `SUPPORT_FROM` (default
