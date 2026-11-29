@@ -346,10 +346,9 @@ enum SnapshotMode {
         model.sheet = nil
         guard let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }),
               let screen = window.screen ?? NSScreen.main else { return }
-        // Real full screen, where the lag was reported (ALLOY_SCROLL_WINDOWED=1 uses a screen-sized window instead).
+        // A screen-sized window: Alloy's window no longer goes into full-screen mode.
         let original = window.frame
-        let windowed = ProcessInfo.processInfo.environment["ALLOY_SCROLL_WINDOWED"] != nil
-        if windowed { window.setFrame(screen.frame, display: true) } else { window.toggleFullScreen(nil) }
+        window.setFrame(screen.visibleFrame, display: true)
         try? await Task.sleep(for: .seconds(2.5))
         var pages: [(String, () -> Void)] = [("library", { model.selection = .library; model.selectedGameID = nil }),
                                              ("setup", { model.selection = .setup })]
@@ -446,10 +445,7 @@ enum SnapshotMode {
                               frames.missed, frames.count) + " " + frames.movement + " active=\(NSApp.isActive)\n"
             FileHandle.standardError.write(Data(line.utf8))
         }
-        if windowed { window.setFrame(original, display: false) } else {
-            window.toggleFullScreen(nil)
-            try? await Task.sleep(for: .seconds(2))
-        }
+        window.setFrame(original, display: false)
         NSApplication.shared.terminate(nil)
     }
 

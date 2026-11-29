@@ -419,6 +419,11 @@ final class TrafficLights: NSObject {
     private var attached = Set<ObjectIdentifier>()
 
     func attach(_ window: NSWindow) {
+        // Alloy's window doesn't go into full-screen mode, where scrolling lagged. The green button and Window > Zoom
+        // still make it fill the screen as an ordinary window. Games still go full screen themselves.
+        window.collectionBehavior.remove(.fullScreenPrimary)
+        window.collectionBehavior.insert(.fullScreenNone)
+        if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
         position(window)
         guard attached.insert(ObjectIdentifier(window)).inserted else { return }
         let names: [Notification.Name] = [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification,
