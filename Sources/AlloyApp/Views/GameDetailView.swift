@@ -20,6 +20,8 @@ struct GameDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 if !game.isApp, !isStorePage, let traits, let upgrade = model.recommendedUpgrade(for: game, traits: traits) {
                     UpgradeBanner(game: game, choice: upgrade)
+                } else if !isStorePage, let traits, model.frameGenerationNeedsD3DMetal4(game, traits: traits) {
+                    FrameGenerationBanner(game: game)
                 }
                 if model.setupStepsLeft > 0 || model.runningSetup { WelcomeCard(onGamePage: true) }
                 GettingReadyBanner(game: game, state: state)
@@ -62,8 +64,8 @@ struct GameDetailView: View {
                 }
                 ProblemsCard(game: game)
                 AntiCheatNote(names: model.antiCheat[game.id] ?? [])
-                if let traits, GraphicsDefaults.needsD3DMetal(traits.usage), !model.hasD3DMetal {
-                    DirectX12Note()
+                if let traits, GraphicsDefaults.needsD3DMetal(traits.usage), !model.canUseD3DMetal(game) {
+                    DirectX12Note(game: game)
                 }
                 GraphicsCard(game: game)
                 ScrollingCard(game: game)
@@ -95,8 +97,8 @@ struct GameDetailView: View {
         }
         .ignoresSafeArea(edges: .top)
         .task(id: game.executableURL) {
-            let g = game, scans = model.scans
-            let scanned = await Task.detached { scans.traits(for: g) }.value
+            let g = game, scans = model.scans, prefix = model.prefix(game.prefixID)
+            let scanned = await Task.detached { scans.traits(forEntry: g, in: prefix) }.value
             model.traits[g.id] = scanned
             // Store apps' folders hold no game; their games are checked by their logs.
             if GameStore.store(for: g) == nil {
@@ -292,6 +294,7 @@ struct AntiCheatNote: View {
 /// Shown for games that render only with DirectX 12 while D3DMetal isn't installed: they won't start without it.
 struct DirectX12Note: View {
     @EnvironmentObject var model: AppModel
+    let game: Game
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -304,7 +307,7 @@ struct DirectX12Note: View {
                     Link("Get the Game Porting Toolkit", destination: URL(string: "https://developer.apple.com/games/game-porting-toolkit/")!)
                     Spacer()
                     if model.importingD3DMetal { ProgressView().controlSize(.small) }
-                    Button("Add D3DMetal…") { model.importD3DMetal() }.disabled(model.importingD3DMetal).secondaryAction()
+                    Button("Add D3DMetal…") { model.chooseBackend(.d3dMetal, for: game) }.disabled(model.importingD3DMetal).secondaryAction()
                 }
             }
         }
@@ -449,10 +452,10 @@ struct GraphicsCard: View {
                                                               set: { model.setCompatibilityMode($0, for: game) }))
                         .toggleStyle(.switch).labelsHidden()
                 }
-                // Store entries' files are the store app's, not the game's, so they say nothing about frame generation.
-                if !game.isApp, let traits = model.traits[game.id], GameStore.store(for: game) == nil {
+                // A store game's traits are read from its own program (`StoreGameProgram`); a store app has none.
+                if !game.isApp, let traits = model.traits[game.id] {
                     let status = FrameGeneration.status(traits: traits, graphics: game.graphics, capabilities: caps,
-                                                        d3dMetal4Installed: model.hasD3DMetalFrameGeneration)
+                                                        d3dMetal4Installed: model.canUseFrameGeneration(game))
                     Divider()
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -464,7 +467,7 @@ struct GraphicsCard: View {
                         if status == .switchAvailable, let choice = model.frameGenerationChoice(for: game, traits: traits) {
                             Button("Switch to D3DMetal") { model.applyUpgrade(choice, to: game) }
                         } else if status == .needsD3DMetal4 {
-                            Button("Add D3DMetal…") { model.importD3DMetal() }
+                            Button("Add D3DMetal…") { model.addD3DMetalForFrameGeneration(game) }
                         } else {
                             Icon(status == .available ? "checkmark.circle.fill" : "minus.circle")
                                 .foregroundStyle(status == .available ? Theme.accentAlt : Color.secondary)
@@ -568,11 +571,11 @@ extension GraphicsCard {
 
     func metalFXScalingNote(sharp: Bool) -> String {
         if sharp { return "Off while Sharp is on: Sharp already upscales every frame with MetalFX." }
-        if let traits = model.traits[game.id], GameStore.store(for: game) == nil, traits.dlss.contains(.streamline) {
+        if let traits = model.traits[game.id], traits.dlss.contains(.streamline) {
             return DLSSUsage.streamlineNote
         }
         var note = "Games that support NVIDIA DLSS use Apple MetalFX upscaling instead: turn on DLSS in the game's graphics settings. Turn this off if the game looks scaled or blurry."
-        if let traits = model.traits[game.id], GameStore.store(for: game) == nil, !traits.dlss.contains(.upscaling) {
+        if let traits = model.traits[game.id], !traits.dlss.contains(.upscaling) {
             note += " No DLSS files were found in this game's folder, so it may make no difference here."
         }
         return note
@@ -691,6 +694,35 @@ struct VisualCppRow: View {
 }
 
 /// Offers to move a game off a slow graphics path onto the one Alloy measured fastest.
+/// A game that ships DLSS Frame Generation, while no engine it can use has D3DMetal 4 to run it.
+struct FrameGenerationBanner: View {
+    @EnvironmentObject var model: AppModel
+    let game: Game
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Icon("square.stack.3d.forward.dottedline.fill").font(.title2).foregroundStyle(Theme.accentAlt)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(game.name) supports frame generation").font(.headline)
+                Text("It ships NVIDIA DLSS Frame Generation, which Apple's D3DMetal 4 runs as MetalFX frame generation, for up to twice the frames on screen. D3DMetal comes with Apple's Game Porting Toolkit (frame generation needs a version with D3DMetal 4), which Alloy isn't allowed to include: add it, and the game is switched to D3DMetal. Not yet tested in a game in Alloy.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Link("Get the Game Porting Toolkit", destination: URL(string: "https://developer.apple.com/games/game-porting-toolkit/")!)
+                    .font(.callout)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 8) {
+                if model.importingD3DMetal { ProgressView().controlSize(.small) }
+                Button("Add D3DMetal…") { model.addD3DMetalForFrameGeneration(game) }
+                    .controlSize(.large).primaryAction(Theme.accent).disabled(model.importingD3DMetal)
+                Button("Not now") { model.declineFrameGeneration(for: game) }
+                    .buttonStyle(.borderless).foregroundStyle(.secondary)
+            }
+        }
+        .padding(18)
+        .glassCard(cornerRadius: 22)
+    }
+}
+
 struct UpgradeBanner: View {
     @EnvironmentObject var model: AppModel
     let game: Game

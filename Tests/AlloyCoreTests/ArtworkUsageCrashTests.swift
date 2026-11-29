@@ -130,8 +130,53 @@ import Testing
 @Suite struct SteamOverlayTests {
     @Test func readsAProcessArgumentsAndEnvironment() {
         let me = WineProcesses.commandLine(of: getpid())
-        #expect(me.arguments.first == CommandLine.arguments.first)
-        #expect(me.environment["HOME"] == ProcessInfo.processInfo.environment["HOME"])
+        #expect(me?.arguments.first == CommandLine.arguments.first)
+        #expect(me?.environment["HOME"] == ProcessInfo.processInfo.environment["HOME"])
+    }
+
+    /// As read from a Windows program Wine started (2026-11-29): Wine had rewritten the arguments and cleared the rest
+    /// of their space, so the reader stopped there and never saw WINEPREFIX, and Alloy thought Steam wasn't open.
+    @Test func readsAWindowsProgramWhoseArgumentsWineCleared() {
+        func bytes(_ s: String) -> [UInt8] { Array(s.utf8) + [0] }
+        var buffer = withUnsafeBytes(of: Int32(2)) { Array($0) }
+        buffer += bytes("/var/folders/x/T/winetemp-1/steam.exe.app/Contents/MacOS/steam.exe") + [0, 0, 0]
+        buffer += bytes("/Users/a/Prefixes/steam-1/drive_c/Program Files (x86)/Steam/steam.exe")
+        buffer += [UInt8](repeating: 0, count: 40)
+        buffer += bytes("WINEPREFIX=/Users/a/Prefixes/steam-1") + bytes("HOME=/Users/a")
+        let line = WineProcesses.parse(buffer)
+        #expect(line?.programName == "steam.exe")
+        #expect(line?.environment["WINEPREFIX"] == "/Users/a/Prefixes/steam-1")
+        #expect(line?.environment["HOME"] == "/Users/a")
+        let found = WineProcesses.steamIsRunning(in: URL(fileURLWithPath: "/Users/a/Prefixes/steam-1"), among: [line!])
+        #expect(found)
+        #expect(!WineProcesses.steamIsRunning(in: URL(fileURLWithPath: "/Users/a/Prefixes/other"), among: [line!]))
+    }
+
+    /// The flood seen on 2026-11-29: thousands of explorer.exe in one environment.
+    @Test func stopsAnEnvironmentThatKeepsStartingItsDesktop() {
+        func process(_ pid: pid_t, _ program: String, _ prefix: String) -> ProcessCommandLine {
+            ProcessCommandLine(pid: pid, executable: program, arguments: ["C:\\windows\\system32\\\(program)"],
+                               environment: ["WINEPREFIX": prefix])
+        }
+        let flooding = (1...40).map { process(pid_t(100 + $0), "explorer.exe", "/p/flood") } + [process(99, "game.exe", "/p/flood")]
+        let normal = [process(10, "explorer.exe", "/p/steam"), process(11, "steam.exe", "/p/steam"),
+                      process(12, "explorer.exe", "/p/steam")]
+        let notAlloys = (1...40).map { process(pid_t(500 + $0), "explorer.exe", "/p/bottle") }
+        let found = WineRunawayGuard.runaways(in: flooding + normal + notAlloys, watched: ["/p/flood", "/p/steam"])
+        #expect(found.count == 1)
+        #expect(found.first?.prefix == "/p/flood")
+        #expect(found.first?.desktops == 40)
+        #expect(found.first?.pids.count == 41)
+        #expect(found.first?.reason.contains("explorer.exe") == true)
+        let many = (1...301).map { process(pid_t(1000 + $0), "worker.exe", "/p/steam") }
+        #expect(WineRunawayGuard.runaways(in: many, watched: ["/p/steam"]).first?.processes == 301)
+        #expect(WineRunawayGuard.runaways(in: Array(many.prefix(300)), watched: ["/p/steam"]).isEmpty)
+    }
+
+    @Test func refusesEnginesInFoldersWithTooLongAPath() {
+        #expect(EnginePath.problem(with: URL(fileURLWithPath: "/Users/a/Library/Application Support/Alloy/Runtimes/alloy-dxmt-0.80-cx26.3-10/wine")) == nil)
+        let deep = URL(fileURLWithPath: "/Users/a/" + String(repeating: "x", count: 230) + "/wine")
+        #expect(EnginePath.problem(with: deep)?.contains("200 characters") == true)
     }
 
     @Test func noSteamInAnEmptyFolder() {

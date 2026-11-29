@@ -248,11 +248,13 @@ final class AppModel: ObservableObject {
         benchmarkStore = BenchmarkStore(fileURL: support.appendingPathComponent("benchmarks.json"))
         launcher = GameLauncher(logsDirectory: support.appendingPathComponent("Logs"))
         games = library.games
-        for game in games { if let saved = scans.saved(for: game) { traits[game.id] = saved } }
+        // Store games are read from their own program, which takes reading the store's files: done in the background.
+        for game in games where GameStore.store(for: game) == nil { if let saved = scans.saved(for: game) { traits[game.id] = saved } }
         benchmarks = benchmarkStore.runs
         prefixes = prefixManager.allPrefixes
         repairStoreGameEnvironments()
         loadMessages()
+        readStoreGameTraits()
         refreshRuntimes()
         importStoreGames()
         sendQueuedFeedback()
@@ -273,6 +275,7 @@ final class AppModel: ObservableObject {
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pullSessionOutput() }
         }
+        startRunawayGuard()
     }
 
     var termsAccepted: Bool { (settings.acceptedTermsVersion ?? 0) >= Terms.version }
@@ -387,6 +390,11 @@ final class AppModel: ObservableObject {
     func game(_ id: UUID?) -> Game? { id.flatMap { id in games.first { $0.id == id } } }
     func prefix(_ id: UUID?) -> WinePrefix? { id.flatMap { id in prefixes.first { $0.id == id } } }
     var ownPrefixes: [WinePrefix] { prefixes.filter { !$0.isReadOnly } }
+    /// The runaway guard's loop (`AppModel+RunawayGuard`) and when it last told the person about each environment.
+    var runawayGuardTask: Task<Void, Never>?
+    var lastRunawayReport: [UUID: Date] = [:]
+    /// Engines Alloy tried to give its kept D3DMetal this session (`addKeptD3DMetalToNewEngines`).
+    var d3dMetalCompanionTried: Set<String> = []
 
     func runtime(for game: Game) -> WineRuntime? {
         let wanted = game.runtimeID ?? prefix(game.prefixID)?.runtimeID ?? settings.defaultRuntimeID
@@ -400,18 +408,22 @@ final class AppModel: ObservableObject {
             candidates = runtimes.filter { $0.id == prefix.runtimeID }
         }
         let preferred = runtimes.first { $0.id == settings.defaultRuntimeID }
-        return GraphicsDefaults.choose(traits: traits ?? scans.traits(for: game), runtimes: candidates,
+        let known = traits ?? scans.traits(forEntry: game, in: prefix(game.prefixID)) ?? GameTraits(usage: [], machine: .x64)
+        return GraphicsDefaults.choose(traits: known, runtimes: candidates,
                                        preferredRuntime: existingPrefixID == nil ? preferred : candidates.first, backend: backend)
     }
 
     /// A faster setup than the game has now: offered when it is not on DXMT or D3DMetal (or its runtime cannot
     /// run the one it is set to) and an installed runtime can.
     func recommendedUpgrade(for game: Game, traits: GameTraits) -> GraphicsDefaults.Choice? {
-        let choice = graphicsDefault(for: game, existingPrefixID: nil, traits: traits)
-        guard [.dxmt, .d3dMetal].contains(choice.backend), choice.runtime != nil else { return nil }
         // A store game can't move to another engine (see `switchBackend`), so only its own engine's paths are offered.
-        if let home = StoreGameHome.home(of: game, among: ownPrefixes), home.runtimeID != choice.runtime?.id { return nil }
+        let home = StoreGameHome.home(of: game, among: ownPrefixes)
+        let choice = graphicsDefault(for: game, existingPrefixID: home?.id, traits: traits)
+        guard [.dxmt, .d3dMetal].contains(choice.backend), choice.runtime != nil else { return nil }
+        if let home, home.runtimeID != choice.runtime?.id { return nil }
         let current = game.graphics.backend
+        // A DirectX 12-only game doesn't start on DXMT (DirectX 10 and 11 only), however fast that is for others.
+        if GraphicsDefaults.needsD3DMetal(traits.usage), choice.backend == .d3dMetal, current != .d3dMetal { return choice }
         // A game that ships DLSS Frame Generation, on a path without it: offered even when that path is fast.
         if choice.frameGeneration, !game.declinedFrameGeneration,
            !(capabilities(for: game)?.metalFXFrameGeneration.contains(current) == true && !game.graphics.forceDX11) {
@@ -470,8 +482,10 @@ final class AppModel: ObservableObject {
         // A game that starts through a store stays in the store's environment, where its files and the store are.
         if let home = StoreGameHome.home(of: game, among: ownPrefixes), let store = GameStore.store(for: game) {
             guard home.runtimeID == runtime.id else {
+                let canAdd = kind == .d3dMetal && home.runtimeID.flatMap { id in runtimes.first { $0.id == id } }
+                    .map { D3DMetalCompanion.canHave($0, managedRuntimesDirectory: runtimesDirectory) } == true
                 alert = AlertItem(title: "\(game.name) stays on \(store.displayName)'s engine",
-                                  message: "\(game.name) starts through \(store.displayName), so it runs in \(store.displayName)'s environment, where the game and \(store.displayName) are installed. \(kind == .d3dMetal ? "D3DMetal isn't part of that engine, and the Wine that comes with Apple's Game Porting Toolkit is too old to run \(store.displayName) today." : "\(kind.displayName) isn't part of that engine.") Choose a graphics path the engine has.")
+                                  message: "\(game.name) starts through \(store.displayName), so it runs in \(store.displayName)'s environment, where the game and \(store.displayName) are installed. \(canAdd ? "Choose D3DMetal on the game's page: Alloy adds it to that engine from Apple's Game Porting Toolkit." : kind == .d3dMetal ? "D3DMetal can't be added to that engine. Install Alloy's game engine from Setup, which can take it." : "\(kind.displayName) isn't part of that engine.")")
                 return nil
             }
             g.prefixID = home.id
@@ -500,7 +514,8 @@ final class AppModel: ObservableObject {
 
     /// The D3DMetal 4 path for a game that ships DLSS Frame Generation, when a runtime for it is installed.
     func frameGenerationChoice(for game: Game, traits: GameTraits) -> GraphicsDefaults.Choice? {
-        let choice = graphicsDefault(for: game, existingPrefixID: nil, traits: traits)
+        let home = StoreGameHome.home(of: game, among: ownPrefixes)
+        let choice = graphicsDefault(for: game, existingPrefixID: home?.id, traits: traits)
         return choice.frameGeneration && choice.runtime != nil ? choice : nil
     }
 
@@ -674,6 +689,13 @@ final class AppModel: ObservableObject {
         guard let redist else {
             alert = AlertItem(title: "D3DMetal not found",
                               message: "Download Apple's Game Porting Toolkit from developer.apple.com, open its “Evaluation environment for Windows games” disk image and click Add D3DMetal again. Alloy finds it by itself once it's mounted.")
+            return
+        }
+        // Alloy's own engine gets D3DMetal beside it, so games keep their environment (and Steam and Epic games their
+        // store's) when they switch to D3DMetal.
+        let engines = enginesThatCanHaveD3DMetal()
+        if !engines.isEmpty {
+            addD3DMetal(redist, to: engines)
             return
         }
         guard let base = runtimes.first(where: D3DMetalImporter.isPlainManagedBuild)
@@ -1499,6 +1521,9 @@ final class AppModel: ObservableObject {
                 let why = steamIsOpen(in: prefix) ? "Alloy couldn't find how Steam starts this game in Steam's files"
                     : "Steam wasn't open"
                 command.notes.append("Steam starts \(game.name) (\(why)). The game runs with the settings Steam was opened with, and Alloy can't tell when it closes.")
+                if game.graphics.backend == .d3dMetal, steamIsOpen(in: prefix) {
+                    command.notes.append("Steam was opened without D3DMetal, so \(game.name) may not get it this time: quit Steam and start the game from Alloy again.")
+                }
             }
             let pending = PendingLaunch(game: game, command: command, info: info, runtime: runtime, prefix: prefix)
             let fingerprint = ExecutableValidator.fingerprint(of: game.executableURL)
@@ -1654,8 +1679,9 @@ final class AppModel: ObservableObject {
         preparing.insert(game.id)
         Task.detached {
             if autoInstall {
-                let traits = knownTraits ?? scans.traits(for: game)
-                if knownTraits == nil { await MainActor.run { self.traits[game.id] = traits } }
+                let scanned = knownTraits ?? scans.traits(forEntry: game, in: prefix)
+                if knownTraits == nil, let scanned { await MainActor.run { self.traits[game.id] = scanned } }
+                let traits = scanned ?? GameTraits(usage: [], machine: .x64)
                 let missing = WindowsComponent.missing(for: traits, in: prefix)
                     .filter { $0 != .visualCpp || VisualCppRuntime.canInstall(in: prefix) }
                 if !missing.isEmpty {
@@ -1693,7 +1719,10 @@ final class AppModel: ObservableObject {
                     let session = LaunchSession(command: ScaledFullscreen.turnOnCommand(like: command), logFile: nil)
                     if (try? session.start()) != nil { _ = session.waitUntilExit(timeout: 30) }
                 }
-                if needsDLSS { try MetalFXDLSS.installShims(from: runtime, into: prefix, runtimeIsManaged: managed) }
+                if needsDLSS {
+                    let files = game.graphics.backend == .d3dMetal ? runtime.filesForD3DMetal : runtime
+                    try MetalFXDLSS.installShims(from: files, into: prefix, runtimeIsManaged: managed)
+                }
                 if needsDLSS && !MetalFXDLSS.hasRegistryPath(prefix) {
                     let session = LaunchSession(command: MetalFXDLSS.registryCommand(like: command), logFile: nil)
                     try session.start()

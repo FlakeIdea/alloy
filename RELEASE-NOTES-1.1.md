@@ -15,9 +15,19 @@ A new look, and far fewer trips to the Advanced page.
 - Download progress for Steam and Epic games now moves as the game downloads, with how many GB are done. Before, Steam's bar sat at 0% until the end. Other stores show their progress in their own window.
 - Cyberpunk 2077 from Steam starts straight into the game, skipping CD Projekt's REDlauncher, which crashed under Wine before the game could open.
 - Games from a store stay in that store's environment when you change their graphics path. Before, switching graphics could move a Steam game out, so it failed to start and showed up twice in the library. Alloy repairs games this already happened to when it opens.
-- If you pick D3DMetal for a store game and the store's engine doesn't include it, Alloy says so plainly and explains how to add D3DMetal, instead of moving the game to an engine too old to run the store.
+- Steam and Epic games can now use D3DMetal without leaving their store's environment. Alloy adds D3DMetal from Apple's Game Porting Toolkit to its own engine (in a copy inside the engine's folder that takes almost no extra space), so the game keeps its store, sign-in and saves. Engines installed later get it too, without asking for the toolkit again. Alloy never downloads or includes D3DMetal: it comes from the toolkit you download from Apple.
+- Alloy now reads each Steam and Epic game's own program to see which DirectX it uses. Before, it read the store app's files, so every store game looked like DirectX 11: DirectX 12-only games such as Cyberpunk 2077 were left on DXMT, where they can't start.
 - New: Add Another Store. Install any game store or launcher from its installer file or download link, into its own environment. Alloy warns you to install only from sources you trust.
 - New: install Windows apps and games that developers hand out as .msix or .appx packages (including bundles), from Add Game > Install from Setup File or Package, or by dropping the file on the library. Alloy unpacks the program into its own environment and adds it; nothing runs until you start it. Microsoft Store and Xbox / Game Pass downloads are encrypted and tied to a Microsoft licence, so Alloy can't install those, and Universal Windows (UWP) apps can't run under Wine.
+
+## DirectX 12 and frame generation
+- A game that uses only DirectX 12 now says so on its page, with Add D3DMetal, which adds it and switches the game in one go. Help libraries from AMD and NVIDIA beside a game no longer make a DirectX 12 game look like DirectX 11.
+- When a game's launcher names no DirectX (like Cyberpunk 2077's REDprelauncher), Alloy reads the game's main program instead.
+- Games that ship NVIDIA DLSS Frame Generation now show a "supports frame generation" message with a button to switch to D3DMetal, including Steam and Epic games. Frame generation needs D3DMetal 4 from a newer Game Porting Toolkit. Not yet tested in a game in Alloy.
+
+## Protecting your Mac
+- Alloy watches its environments and stops one that goes out of control. If Wine keeps starting copies of its desktop program, or an environment runs hundreds of processes, it could fill the Mac until no app opens and everything slows to a crawl. Alloy now stops it within seconds, says what happened, and deletes nothing.
+- Alloy refuses to start Wine from a folder whose path is too long (over 200 characters), which is what made Wine's desktop fail and multiply, and says how to fix it.
 
 ## Messages from Alloy
 - A new Messages button next to Ready. Anything you put off with Not Now waits there until you deal with it, including "Did the game work well?" questions you didn't answer.
@@ -32,7 +42,7 @@ A new look, and far fewer trips to the Advanced page.
 
 ## Smoother play
 - Steam's overlay is now off in games by default, because under Wine it caused lag spikes in the first few minutes of play. You can turn it back on in Settings.
-- If Steam is already open, Alloy finds it reliably, so games start directly instead of going through Steam.
+- If Steam is already open, Alloy finds it reliably, so games start directly instead of going through Steam. This now also works when Steam was opened by itself or restarted after an update: Alloy recognises it even though Wine rewrites its process details.
 - Graphics logging is quieter while you play.
 - The library banner stops cycling while a game is running.
 - Switching between Games, Setup and Advanced is much faster.

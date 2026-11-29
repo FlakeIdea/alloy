@@ -118,6 +118,9 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
     public var hasLargeAddressOption: Bool
     /// Name shown for Alloy-managed runtimes (from their manifest).
     public var customName: String?
+    /// The engine's D3DMetal copy (`D3DMetalCompanion`), which programs set to D3DMetal start from. The engine is the
+    /// same to environments; only its DirectX libraries differ.
+    public var d3dMetalCompanion: URL?
 
     public init(kind: RuntimeKind, wineBinary: URL, root: URL, version: String? = nil,
                 architectures: [HostArchitecture] = [], hasMoltenVK: Bool = false, hasD3DMetal: Bool = false,
@@ -161,4 +164,15 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var wineserver: URL { wineBinary.deletingLastPathComponent().appendingPathComponent("wineserver") }
+
+    /// The engine's files as programs on D3DMetal use them: its D3DMetal copy when it has one. Only for finding files
+    /// and the program to start; the engine's identity (`id`) stays the engine's own.
+    public var filesForD3DMetal: WineRuntime {
+        guard let companion = d3dMetalCompanion else { return self }
+        var copy = self
+        copy.root = companion
+        copy.wineBinary = companion.appendingPathComponent("bin/\(wineBinary.lastPathComponent)")
+        copy.d3dMetalCompanion = nil
+        return copy
+    }
 }

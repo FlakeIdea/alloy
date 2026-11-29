@@ -5,7 +5,7 @@ import Foundation
 /// a second or more on a large game. An entry is used only while the program's size, date and path are unchanged.
 public final class GameScanCache: @unchecked Sendable {
     /// Raised whenever scanning finds something new (a new kind in `DLSSUsage`, say), so older results are redone.
-    static let version = 3  // 3: DLSSUsage.streamline
+    static let version = 4  // 3: DLSSUsage.streamline. 4: store games read from their own program; DirectX 12-only programs
 
     struct Entry: Codable { var fingerprint: String; var traits: GameTraits }
     struct File: Codable { var version: Int; var entries: [UUID: Entry] }
@@ -35,6 +35,21 @@ public final class GameScanCache: @unchecked Sendable {
             save()
         }
         return traits
+    }
+
+    /// For a library entry, which may start its game through a store: the store app's files say nothing about the
+    /// game, so its own program is read instead (`StoreGameProgram`). Nil for a store app itself, or a store game whose
+    /// program the store's files don't name yet. Reads files, so call it off the main thread.
+    public func traits(forEntry game: Game, in prefix: WinePrefix?, fileManager: FileManager = .default) -> GameTraits? {
+        guard let target = Self.scanned(game, in: prefix, fileManager: fileManager) else { return nil }
+        return traits(for: target, fileManager: fileManager)
+    }
+
+    /// What is read to learn how a library entry renders: the entry, or for a store game its program.
+    public static func scanned(_ game: Game, in prefix: WinePrefix?, fileManager: FileManager = .default) -> Game? {
+        guard GameStore.store(for: game) != nil else { return game }
+        guard let prefix else { return nil }
+        return StoreGameProgram.game(for: game, in: prefix, fileManager: fileManager)
     }
 
     public func forget(_ gameID: UUID) {

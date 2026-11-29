@@ -31,14 +31,29 @@ public struct DirectXUsage: OptionSet, Hashable, Codable, Sendable {
         return false
     }
 
-    /// DLLs that name Direct3D without being the game's renderer (shader compilers, runtimes, UI toolkits).
+    /// DLLs that name Direct3D without being the game's renderer (shader compilers, runtimes, UI toolkits, and GPU
+    /// vendors' helper libraries, which support every DirectX version: AMD's AGS and FidelityFX, NVIDIA's Aftermath,
+    /// Streamline and DLSS, Intel's XeSS).
     static let ignoredDLLPrefixes = ["d3d", "dxgi", "dxcompiler", "dxil", "msvc", "vcruntime", "ucrtbase", "api-ms-",
-                                     "qt5", "qt6", "libegl", "libglesv2", "openal", "steam_api", "nvapi", "nvngx"]
+                                     "qt5", "qt6", "libegl", "libglesv2", "openal", "steam_api", "nvapi", "nvngx",
+                                     "amd_ags", "amd_fidelityfx", "ffx_", "gfsdk_", "sl.", "libxess", "igxess"]
+
+    /// Names that are never the game itself when looking for its program in its folder.
+    static let notTheGame = ["unins", "setup", "install", "redist", "vc_redist", "vcredist", "dxsetup", "crash", "report",
+                             "launcher", "prelauncher", "update", "helper", "uploader", "dotnet", "ue4prereq", "easyanticheat",
+                             "eac", "battleye", "be"]
+
+    /// A program that names Direct3D 12 and no older Direct3D renders with DirectX 12 only: what the libraries beside
+    /// it name doesn't change that (Cyberpunk 2077's program names only d3d12.dll; AMD's AGS beside it names d3d11.dll too).
+    static func onlyDirectX12(_ usage: DirectXUsage) -> Bool {
+        usage.contains(.d3d12) && usage.isDisjoint(with: [.d3d9, .d3d10, .d3d11])
+    }
 
     /// Engines often render from a DLL next to the executable (e.g. Unigine_x64.dll), and Unreal Engine games
     /// ship a launcher stub whose real renderer lives in `*-Shipping.exe` under `Binaries/Win64`.
     public static func detect(game: Game, fileManager: FileManager = .default) -> DirectXUsage {
         var usage = detect(in: game.executableURL)
+        if onlyDirectX12(usage) { return usage }
         let siblings = (try? fileManager.contentsOfDirectory(at: game.executableURL.deletingLastPathComponent(),
                                                              includingPropertiesForKeys: nil)) ?? []
         for dll in siblings.sorted(by: { $0.path < $1.path }).prefix(200) where dll.pathExtension.lowercased() == "dll" {
@@ -50,11 +65,28 @@ public struct DirectXUsage: OptionSet, Hashable, Codable, Sendable {
         guard let walker = fileManager.enumerator(at: game.folder, includingPropertiesForKeys: nil,
                                                   options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
         var checked = 0
-        for case let url as URL in walker where url.lastPathComponent.lowercased().hasSuffix("-shipping.exe") {
-            let usage = detect(in: url)
-            if !usage.isEmpty { return usage }
-            checked += 1
-            if checked >= 3 { break }
+        var programs: [(url: URL, size: Int)] = []
+        var seen = 0
+        for case let url as URL in walker {
+            seen += 1
+            if seen > 20_000 { break }
+            let name = url.lastPathComponent.lowercased()
+            guard name.hasSuffix(".exe"), url != game.executableURL else { continue }
+            if name.hasSuffix("-shipping.exe"), checked < 3 {
+                let usage = detect(in: url)
+                if !usage.isEmpty { return usage }
+                checked += 1
+            }
+            let stem = String(name.dropLast(4))
+            guard !notTheGame.contains(where: { stem == $0 || stem.hasPrefix($0) }) else { continue }
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            programs.append((url, size))
+        }
+        // The program started first is a launcher (a store's or the game's own, like Cyberpunk 2077's REDprelauncher)
+        // that names no Direct3D: the game is then its largest program.
+        if let game = programs.filter({ $0.size > 5_000_000 }).max(by: { $0.size < $1.size }) {
+            let usage = detect(in: game.url)
+            if onlyDirectX12(usage) || !usage.isEmpty { return usage }
         }
         return []
     }

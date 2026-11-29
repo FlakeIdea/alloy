@@ -88,7 +88,9 @@ public struct WineBackend: CompatibilityBackend {
         if case .machO(let a) = MachOInspector.inspect(binary) { archs = a } else { archs = [] }
         let libs = ["lib", "lib64", "lib/external", "lib/wine"].map { root.appendingPathComponent($0) }
         let hasMVK = libs.contains { fileManager.fileExists(atPath: $0.appendingPathComponent("libMoltenVK.dylib").path) }
-        let hasD3DM = libs.contains { fileManager.fileExists(atPath: $0.appendingPathComponent("D3DMetal.framework").path) }
+        // Alloy's engine has D3DMetal in a copy beside it once the person added D3DMetal (`D3DMetalCompanion`).
+        let companion = D3DMetalCompanion.find(forEngineRoot: root, binaryName: binary.lastPathComponent, fileManager: fileManager)
+        let hasD3DM = companion != nil || libs.contains { fileManager.fileExists(atPath: $0.appendingPathComponent("D3DMetal.framework").path) }
         let wineLib = root.appendingPathComponent("lib/wine")
         let hasDXMT = fileManager.fileExists(atPath: wineLib.appendingPathComponent("x86_64-windows/winemetal.dll").path)
             && fileManager.fileExists(atPath: wineLib.appendingPathComponent("x86_64-unix/winemetal.so").path)
@@ -98,7 +100,8 @@ public struct WineBackend: CompatibilityBackend {
         let hasNVNGX = ["nvngx.dll", "nvngx-on-metalfx.dll"].contains { fileManager.fileExists(atPath: win.appendingPathComponent($0).path) }
             && fileManager.fileExists(atPath: win.appendingPathComponent("nvapi64.dll").path)
         // Frame interpolation is read from D3DMetal's own code (about 8 MB), not assumed from its version.
-        let d3dm = libs.map { $0.appendingPathComponent("D3DMetal.framework/D3DMetal") }.first { fileManager.fileExists(atPath: $0.path) }
+        let d3dmLibs = companion.map { [$0.appendingPathComponent("lib/external")] } ?? libs
+        let d3dm = d3dmLibs.map { $0.appendingPathComponent("D3DMetal.framework/D3DMetal") }.first { fileManager.fileExists(atPath: $0.path) }
         let hasInterpolation = d3dm.flatMap { try? Data(contentsOf: $0, options: .alwaysMapped) }?
             .range(of: Data("MTLFXFrameInterpolatorDescriptor".utf8)) != nil
         // The web helper fix matches Steam's executable by name, so kernelbase holds it as a wide string.
@@ -111,7 +114,7 @@ public struct WineBackend: CompatibilityBackend {
         let winemac = (try? Data(contentsOf: wineLib.appendingPathComponent("x86_64-unix/winemac.so"), options: .alwaysMapped)) ?? Data()
         // bcrypt names libgnutls only when Wine was configured with it.
         let bcrypt = (try? Data(contentsOf: wineLib.appendingPathComponent("x86_64-unix/bcrypt.so"), options: .alwaysMapped)) ?? Data()
-        return WineRuntime(kind: kind, wineBinary: binary, root: root, version: versionProbe(binary),
+        var runtime = WineRuntime(kind: kind, wineBinary: binary, root: root, version: versionProbe(binary),
                            architectures: archs, hasMoltenVK: hasMVK, hasD3DMetal: hasD3DM, hasDXMT: hasDXMT,
                            hasMSync: ntdll.range(of: Data("WINEMSYNC".utf8)) != nil,
                            hasESync: ntdll.range(of: Data("WINEESYNC".utf8)) != nil,
@@ -125,6 +128,8 @@ public struct WineBackend: CompatibilityBackend {
                            hasFrameLatencyOption: hasLatency,
                            hasScrollSpeedOption: winemac.range(of: Data(ScrollSpeed.variable.utf8)) != nil,
                            hasLargeAddressOption: ntdll.range(of: Data(LargeAddressSpace.variable.utf8)) != nil)
+        runtime.d3dMetalCompanion = companion
+        return runtime
     }
 
     /// "Game Porting Toolkit 3.0-3 · D3DMetal 3.0", from the app's and D3DMetal's own version numbers. Its Wine
@@ -274,6 +279,7 @@ public struct WineBackend: CompatibilityBackend {
 
     private func wineboot(_ mode: String, prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
         guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
+        if let problem = EnginePath.problem(with: runtime.root) { throw AlloyError.runtimeUnavailable(problem) }
         // These runtimes ship without Wine Mono and Gecko. Without the overrides wineboot stops at a download
         // prompt and never finishes (offline it cannot). Install them later only if a program needs .NET or MSHTML.
         var env = baseEnvironment(prefix: prefix, runtime: runtime, logLevel: .standard)
@@ -291,6 +297,7 @@ public struct WineBackend: CompatibilityBackend {
     /// wineserver. Waits for every process it starts, as installers hand work to child processes.
     public func wineToolCommand(_ arguments: [String], prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
         guard !prefix.isReadOnly else { throw AlloyError.prefixReadOnly(name: prefix.name) }
+        if let problem = EnginePath.problem(with: runtime.root) { throw AlloyError.runtimeUnavailable(problem) }
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
         if let created = prefix.runtimeID, created != runtime.id {
             throw AlloyError.prefixRuntimeMismatch(prefix: prefix.name, created: created, requested: runtime.displayName)
@@ -311,9 +318,12 @@ public struct WineBackend: CompatibilityBackend {
 
     public func launchCommand(for game: Game, prefix: WinePrefix, runtime: WineRuntime,
                               options: LaunchOptions) throws -> LaunchCommand {
-        guard FileManager.default.isExecutableFile(atPath: runtime.wineBinary.path) else {
-            throw AlloyError.runtimeUnavailable("\(runtime.wineBinary.path) is missing or not executable.")
+        // Programs on D3DMetal start from the engine's D3DMetal copy, when it has one.
+        let files = game.graphics.backend == .d3dMetal ? runtime.filesForD3DMetal : runtime
+        guard FileManager.default.isExecutableFile(atPath: files.wineBinary.path) else {
+            throw AlloyError.runtimeUnavailable("\(files.wineBinary.path) is missing or not executable.")
         }
+        if let problem = EnginePath.problem(with: files.root) { throw AlloyError.runtimeUnavailable(problem) }
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
         if let created = prefix.runtimeID, created != runtime.id {
             throw AlloyError.prefixRuntimeMismatch(prefix: prefix.name, created: created, requested: runtime.displayName)
@@ -345,7 +355,11 @@ public struct WineBackend: CompatibilityBackend {
         switch g.backend {
         case .wined3dOpenGL: env["WINE_D3D_CONFIG"] = "renderer=gl"
         case .wined3dVulkan: env["WINE_D3D_CONFIG"] = "renderer=vulkan"
-        case .vkd3d, .d3dMetal: break
+        case .vkd3d: break
+        case .d3dMetal:
+            // As CrossOver does: CrossOver's Wine then knows D3DMetal's library, whose code calls back into Wine.
+            let shared = files.root.appendingPathComponent("lib/external/libd3dshared.dylib")
+            if FileManager.default.fileExists(atPath: shared.path) { env["CX_APPLEGPTK_LIBD3DSHARED_PATH"] = shared.path }
         case .dxmt:
             // Info level prints DXMT's device line, which GraphicsVerifier uses as evidence.
             env["DXMT_LOG_LEVEL"] = "info"
@@ -420,7 +434,7 @@ public struct WineBackend: CompatibilityBackend {
 
         var args = [game.executableURL.path] + game.arguments
         if g.forceDX11 && !game.arguments.contains(where: { $0.lowercased() == "-dx11" }) { args.append("-dx11") }
-        var command = LaunchCommand(executable: runtime.wineBinary, arguments: args, environment: env,
+        var command = LaunchCommand(executable: files.wineBinary, arguments: args, environment: env,
                                     workingDirectory: game.executableURL.deletingLastPathComponent(), waitsForChildProcesses: true)
         command.notes = notes
         return command

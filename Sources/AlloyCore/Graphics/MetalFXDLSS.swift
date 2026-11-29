@@ -189,9 +189,9 @@ public enum FrameGeneration: Equatable, Sendable {
         case .available:
             return "On: turn on DLSS Frame Generation in the game's graphics settings. Apple MetalFX makes the extra frames from the game's own motion data. Best when the game already runs at 40 FPS or more; it adds a little input delay."
         case .switchAvailable:
-            return "This game ships DLSS Frame Generation, which runs on its DirectX 12 path with D3DMetal 4. Switching makes a new environment; the current one stays on disk with its saves."
+            return "This game ships DLSS Frame Generation, which runs on its DirectX 12 path with D3DMetal 4: switch the game to D3DMetal to use it."
         case .needsD3DMetal4:
-            return "This game ships DLSS Frame Generation. To use it, add D3DMetal 4 from Apple's Game Porting Toolkit in Setup."
+            return "This game ships DLSS Frame Generation. To use it, add D3DMetal 4 from Apple's Game Porting Toolkit."
         case .nvidiaSignedOnly:
             return DLSSUsage.streamlineNote
         case .gameRuns:

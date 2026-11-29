@@ -94,11 +94,20 @@ extension AppModel {
     /// engine builds a newer one replaces.
     func runtimesChanged() {
         fixStoreGameGraphicsPaths()
+        addKeptD3DMetalToNewEngines()
         if let pending = pendingBackendSwitch {
+            // The game's own engine first (where D3DMetal was just added), then the newest one that has the path.
+            let usable = runtimes.filter { backend.capabilities(of: $0).status(of: pending.kind).isUsable }
             if let game = game(pending.gameID),
-               let runtime = runtimes.last(where: { backend.capabilities(of: $0).status(of: pending.kind).isUsable }) {
+               let runtime = usable.first(where: { $0.id == runtime(for: game)?.id }) ?? usable.last {
                 pendingBackendSwitch = nil
-                switchBackend(pending.kind, runtime: runtime, for: game)
+                // A frame-generation game also gets its DirectX 12 path and DLSS → MetalFX turned on.
+                if pending.kind == .d3dMetal, let traits = traits[game.id],
+                   let choice = frameGenerationChoice(for: game, traits: traits), choice.runtime?.id == runtime.id {
+                    applyUpgrade(choice, to: game)
+                } else {
+                    switchBackend(pending.kind, runtime: runtime, for: game)
+                }
             } else if !importingD3DMetal {
                 pendingBackendSwitch = nil
             }
@@ -257,7 +266,15 @@ extension AppModel {
         let caps = capabilities(for: game)
         var out: [(GraphicsBackendKind, BackendOption)] = GraphicsBackendKind.allCases
             .filter { caps?.status(of: $0).isUsable == true }.map { ($0, .here) }
-        for other in backendsInOtherRuntimes(for: game) { out.append((other.kind, .otherEngine(other.runtime))) }
+        // D3DMetal added beside the game's own engine keeps its environment (and a store game its store's), which
+        // beats moving it onto the older Wine that comes with Apple's toolkit.
+        let addHere = SystemCheck.isAppleSilicon && !out.contains(where: { $0.0 == .d3dMetal })
+            && runtime(for: game).map { D3DMetalCompanion.canHave($0, managedRuntimesDirectory: runtimesDirectory) } == true
+        // A store game stays in its store's environment, so other engines' paths aren't offered to it.
+        let isStoreGame = StoreGameHome.home(of: game, among: ownPrefixes) != nil
+        for other in backendsInOtherRuntimes(for: game) where !isStoreGame && !(addHere && other.kind == .d3dMetal) {
+            out.append((other.kind, .otherEngine(other.runtime)))
+        }
         if !out.contains(where: { $0.0 == .d3dMetal }), SystemCheck.isAppleSilicon { out.append((.d3dMetal, .addD3DMetal)) }
         return out
     }
@@ -277,7 +294,13 @@ extension AppModel {
             return switchBackend(kind, runtime: runtime, for: game)
         case .addD3DMetal:
             pendingBackendSwitch = (game.id, kind)
-            importD3DMetal()
+            // Added before (for an engine since replaced): Alloy's own copy is used, without asking for the toolkit again.
+            if let engine = runtime(for: game), D3DMetalCompanion.canHave(engine, managedRuntimesDirectory: runtimesDirectory),
+               let kept = D3DMetalImporter.keptCopy(supportDirectory: AppSettings.supportDirectory) {
+                addD3DMetal(kept, to: [engine], alreadyKept: true)
+            } else {
+                importD3DMetal()
+            }
             return nil
         }
     }
