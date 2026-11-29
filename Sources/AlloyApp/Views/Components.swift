@@ -8,11 +8,13 @@ extension View {
         modifier(ContentCard(cornerRadius: cornerRadius, interactive: interactive))
     }
 
-    /// The main action on a page: a solid capsule.
-    func primaryAction(_ tint: Color = Theme.accent) -> some View { buttonStyle(PrimaryCapsule(tint: tint)) }
+    /// The main action on a page: the white solid glass capsule (red for something that deletes).
+    func primaryAction(_ tint: Color = Theme.accent) -> some View {
+        buttonStyle(SolidGlassButton(prominent: true, tint: tint == Theme.accent ? nil : tint, height: 34))
+    }
 
-    /// A secondary action: a hairline capsule.
-    func secondaryAction() -> some View { buttonStyle(GhostCapsule()) }
+    /// A secondary action: the solid glass capsule.
+    func secondaryAction() -> some View { buttonStyle(SolidGlassButton(height: 32)) }
 }
 
 private struct ContentCard: ViewModifier {
@@ -323,12 +325,7 @@ struct GlassMenuButton<Value: Hashable, Content: View>: View {
             .fixedSize()
             .padding(.leading, 12).padding(.trailing, 8)
             .frame(height: 30)
-            .solidGlass(Capsule(), tint: .white.opacity(hovering && isEnabled ? 0.2 : 0.14))
-            .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.32), .white.opacity(0.08)],
-                                                           startPoint: .top, endPoint: .bottom), lineWidth: 1))
-            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-            .opacity(isEnabled ? 1 : 0.5)
-            .contentShape(Capsule())
+            .modifier(SolidGlassCapsule(hovering: hovering))
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
     }

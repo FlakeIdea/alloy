@@ -16,6 +16,7 @@ struct AlloyApp: App {
         WindowGroup("Alloy") {
             RootView()
                 .environmentObject(model)
+                .buttonStyle(SolidGlassButton())
                 .preferredColorScheme(.dark)
                 .frame(minWidth: 1000, minHeight: 640)
         }
@@ -44,7 +45,7 @@ struct AlloyApp: App {
             }
         }
 
-        Window("Software Update", id: "updates") { UpdateView().environmentObject(model) }
+        Window("Software Update", id: "updates") { UpdateView().environmentObject(model).buttonStyle(SolidGlassButton()) }
             .windowStyle(.hiddenTitleBar)
             .windowResizability(.contentSize)
             .defaultPosition(.center)
@@ -243,6 +244,41 @@ enum SnapshotMode {
         if ProcessInfo.processInfo.environment["ALLOY_FULLSCREEN_CHECK"] != nil { await checkFullScreen(); return }
         // Development aid: `ALLOY_SHOW_RT_OVERLAY=1` plays the ray tracing overlay shortly after Alloy opens.
         if ProcessInfo.processInfo.environment["ALLOY_SHOW_RT_OVERLAY"] != nil { RayTracingOverlay.shared.show(after: 1.5, for: 6) }
+        // `ALLOY_RENDER_DIR=/path` draws pages straight to PNG with ImageRenderer: no screen capture, so no permission
+        // is needed. Liquid Glass doesn't render this way; the solid glass of cards, buttons and menus does.
+        if let dir = ProcessInfo.processInfo.environment["ALLOY_RENDER_DIR"] {
+            try? await Task.sleep(for: .seconds(2))
+            // ImageRenderer can't draw scroll views, forms or system menus, so this is a sheet of the parts themselves.
+            let sheet = VStack(alignment: .leading, spacing: 22) {
+                Text("GAME ENGINES").font(.caption.bold()).foregroundStyle(.secondary)
+                ForEach(model.runtimes) { RuntimeRow(runtime: $0); Divider() }
+                Text("BUTTONS").font(.caption.bold()).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Button("Install") {}.primaryAction()
+                    Button("Reveal") {}.secondaryAction()
+                    Button("Choose…") {}
+                    Button("Delete", role: .destructive) {}
+                    Button("Disabled") {}.disabled(true)
+                    Button("Not Now") {}.buttonStyle(SolidGlassButton(prominent: true))
+                }
+            }
+            .padding(28).frame(width: 1000, alignment: .leading)
+            let pages: [(String, AnyView, CGFloat?)] = [("parts", AnyView(sheet), nil)]
+            for (name, page, height) in pages {
+                let content = page.environmentObject(model).buttonStyle(SolidGlassButton())
+                    .frame(width: 1000, height: height, alignment: .top)
+                    .background(LinearGradient(colors: [Color(red: 0.3, green: 0.3, blue: 0.12), Color(white: 0.12)],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .environment(\.colorScheme, .dark)
+                let renderer = ImageRenderer(content: content)
+                renderer.scale = 2
+                if let image = renderer.nsImage, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+                }
+            }
+            NSApplication.shared.terminate(nil)
+            return
+        }
         guard let dir = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] else { return }
         try? await Task.sleep(for: .seconds(2))
         var pages: [(String, () -> Void)] = SidebarItem.allCases.map { item in (item.rawValue, { model.selection = item }) }

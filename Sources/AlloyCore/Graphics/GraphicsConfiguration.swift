@@ -23,6 +23,18 @@ public enum GraphicsBackendKind: String, Codable, CaseIterable, Identifiable, Se
         }
     }
 
+    /// A short, even name for lists of what an engine can do.
+    public var shortName: String {
+        switch self {
+        case .wined3dOpenGL: return "WineD3D OpenGL"
+        case .wined3dVulkan: return "WineD3D Vulkan"
+        case .vkd3d: return "vkd3d"
+        case .dxvk: return "DXVK"
+        case .d3dMetal: return "D3DMetal"
+        case .dxmt: return "DXMT"
+        }
+    }
+
     public var directXVersions: String {
         switch self {
         case .wined3dOpenGL, .wined3dVulkan: return "DirectX 1–11"

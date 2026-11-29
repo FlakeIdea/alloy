@@ -628,3 +628,136 @@ struct NudgeBar: View {
         }
     }
 }
+
+// MARK: - Solid glass buttons and menus
+
+/// The capsule every button and drop-down menu sits on: a frosted fill with a light top edge, full-strength text and a
+/// soft shadow, so it reads clearly over any game's art. `prominent` is a page's main action, in white.
+struct SolidGlassCapsule: ViewModifier {
+    var prominent = false
+    var tint: Color? = nil
+    var hovering = false
+    var pressed = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        let lit = hovering && isEnabled
+        Group {
+            if prominent {
+                content.background(Capsule().fill((tint ?? .white).opacity(pressed ? 0.8 : lit ? 1 : 0.94)))
+            } else {
+                content.solidGlass(Capsule(), tint: tint.map { $0.opacity(lit ? 0.75 : 0.6) } ?? .white.opacity(lit ? 0.2 : 0.14))
+            }
+        }
+        .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(prominent ? 0.7 : 0.32), .white.opacity(0.08)],
+                                                       startPoint: .top, endPoint: .bottom), lineWidth: 1))
+        .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+        .opacity(isEnabled ? 1 : 0.5)
+        .contentShape(Capsule())
+    }
+}
+
+/// Alloy's button: the solid glass capsule. It's the default for every button in the app, so only buttons that are
+/// something else (cards, icons, links) set a style of their own.
+struct SolidGlassButton: ButtonStyle {
+    var prominent = false
+    var tint: Color? = nil
+    var height: CGFloat = 30
+
+    func makeBody(configuration: Configuration) -> some View {
+        SolidGlassButtonBody(configuration: configuration, prominent: prominent,
+                             tint: configuration.role == .destructive && tint == nil ? Theme.danger : tint, height: height)
+    }
+}
+
+private struct SolidGlassButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let prominent: Bool
+    let tint: Color?
+    let height: CGFloat
+    @State private var hovering = false
+
+    var body: some View {
+        configuration.label
+            .font(.system(size: 13, weight: prominent ? .semibold : .medium))
+            .foregroundStyle(prominent && tint == nil ? Theme.onFill : Color.white)
+            .lineLimit(1)
+            .padding(.horizontal, prominent ? 18 : 14).frame(height: height)
+            .modifier(SolidGlassCapsule(prominent: prominent, tint: tint, hovering: hovering, pressed: configuration.isPressed))
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(.smooth(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+/// A menu of actions on the solid glass capsule, like the drop-downs.
+struct GlassMenu<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+    @State private var hovering = false
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        Menu(title) { content }
+            .menuStyle(.button)
+            .buttonStyle(.borderless)
+            .tint(.primary)
+            .foregroundStyle(.primary)
+            .font(.system(size: 13, weight: .medium))
+            .fixedSize()
+            .padding(.leading, 12).padding(.trailing, 8)
+            .frame(height: 30)
+            .modifier(SolidGlassCapsule(hovering: hovering))
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
+/// Lays its children out in rows, moving a child that doesn't fit to the next row whole, so labels never break.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var rowSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let width = rows.map { $0.width }.max() ?? 0
+        let height = rows.map(\.height).reduce(0, +) + rowSpacing * CGFloat(max(rows.count - 1, 0))
+        return CGSize(width: proposal.width.map { min($0, width) } ?? width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for index in row.items {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: .unspecified)
+                x += size.width + spacing
+            }
+            y += row.height + rowSpacing
+        }
+    }
+
+    private struct Row { var items: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = [Row()]
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let needed = rows[rows.count - 1].items.isEmpty ? size.width : rows[rows.count - 1].width + spacing + size.width
+            if needed > width, !rows[rows.count - 1].items.isEmpty {
+                rows.append(Row(items: [index], width: size.width, height: size.height))
+            } else {
+                rows[rows.count - 1].items.append(index)
+                rows[rows.count - 1].width = needed
+                rows[rows.count - 1].height = max(rows[rows.count - 1].height, size.height)
+            }
+        }
+        return rows
+    }
+}

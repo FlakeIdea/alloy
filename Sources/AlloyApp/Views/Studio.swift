@@ -235,33 +235,20 @@ struct Kicker: View {
     }
 }
 
-/// White capsule, dark text: the one main action on a screen.
+/// The one main action on a screen: the white solid glass capsule.
 struct PrimaryCapsule: ButtonStyle {
     var tint: Color = Theme.accent
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13.5, weight: .semibold))
-            .foregroundStyle(tint == Theme.danger ? Color.white : Theme.onFill)
-            .padding(.horizontal, 18).frame(height: 36)
-            .background(Capsule().fill(tint).opacity(configuration.isPressed ? 0.8 : 1))
-            .opacity(isEnabled ? 1 : 0.5)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .contentShape(Capsule())
+        SolidGlassButton(prominent: true, tint: tint == Theme.accent ? nil : tint, height: 36).makeBody(configuration: configuration)
     }
 }
 
-/// Hairline capsule: the actions beside the main one.
+/// The actions beside the main one: the solid glass capsule.
 struct GhostCapsule: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .medium))
-            .opacity(isEnabled ? 1 : 0.45)
-            .padding(.horizontal, 14).frame(height: 32)
-            .contentShape(Capsule())
-            .liquidGlass(Capsule(), interactive: true)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+        SolidGlassButton(height: 32).makeBody(configuration: configuration)
     }
 }
 

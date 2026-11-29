@@ -370,12 +370,11 @@ struct ProblemsCard: View {
                             VStack(alignment: .trailing, spacing: 6) {
                                 Button(first.title) { model.apply(first, for: finding, game: game) }.primaryAction(Theme.accent)
                                 if fixes.count > 1 {
-                                    Menu("More Fixes") {
+                                    GlassMenu("More Fixes") {
                                         ForEach(fixes.dropFirst(), id: \.self) { fix in
                                             Button(fix.title) { model.apply(fix, for: finding, game: game) }
                                         }
                                     }
-                                    .menuStyle(.borderlessButton).fixedSize()
                                 }
                             }
                         }

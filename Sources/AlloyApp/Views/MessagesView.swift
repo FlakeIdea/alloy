@@ -124,7 +124,7 @@ private struct MessageRow: View {
                         model.emailDiagnostics(for: game, note: "\(game.name) didn't open several times in a row.")
                     }
                 }
-                Button(message.action) { model.accept(message) }.buttonStyle(.borderedProminent)
+                Button(message.action) { model.accept(message) }.buttonStyle(SolidGlassButton(prominent: true))
             }
             .controlSize(.small)
         }
@@ -155,11 +155,11 @@ private struct QuestionRow: View {
                 Button("Dismiss") { model.decline(question) }
                 if writing {
                     Button("Send") { model.answerFeedback(question, worked: false, review: review) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(SolidGlassButton(prominent: true))
                 } else {
                     Button("No") { withAnimation(.snappy) { writing = true } }
                     Button("Yes") { model.answerFeedback(question, worked: true, review: nil) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(SolidGlassButton(prominent: true))
                 }
             }
             .controlSize(.small)

@@ -68,9 +68,16 @@ struct RuntimeRow: View {
     var body: some View {
         let caps = model.backend.capabilities(of: runtime)
         let replaced = model.replacedEngines.contains(runtime)
-        VStack(alignment: .leading, spacing: 6) {
+        // "Alloy Game Engine (DXMT 0.80) · build 10 · Wine 11.0": the name in bold, the rest on one line under it.
+        let parts = runtime.displayName.components(separatedBy: " · ")
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(runtime.displayName).font(.headline)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(parts[0]).font(.headline)
+                    if parts.count > 1 {
+                        Text(parts.dropFirst().joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
                 if model.settings.defaultRuntimeID == runtime.id || (model.settings.defaultRuntimeID == nil && model.runtimes.first == runtime) {
                     Tag(text: "Default")
                 }
@@ -78,9 +85,9 @@ struct RuntimeRow: View {
                 Spacer()
                 Button { NSWorkspace.shared.activateFileViewerSelecting([runtime.root]) } label: { Text("Reveal") }.secondaryAction()
             }
-            HStack(spacing: 6) {
+            FlowLayout(spacing: 6) {
                 ForEach(GraphicsBackendKind.allCases.filter { caps.status(of: $0).isUsable }) { kind in
-                    Tag(text: kind.displayName, color: .secondary)
+                    Tag(text: kind.shortName, color: .secondary).help("\(kind.displayName): \(kind.directXVersions)")
                 }
             }
             Text(LogRedactor.redact(runtime.wineBinary.path)).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
@@ -94,7 +101,7 @@ struct Tag: View {
     let text: String
     var color: Color = Theme.accent
     var body: some View {
-        Text(text).font(.system(size: 10.5, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 2)
+        Text(text).font(.system(size: 10.5, weight: .semibold)).lineLimit(1).fixedSize().padding(.horizontal, 7).padding(.vertical, 2)
             .background(Capsule().fill(color.opacity(0.16))).foregroundStyle(color)
     }
 }
