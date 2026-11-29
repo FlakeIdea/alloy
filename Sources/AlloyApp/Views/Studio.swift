@@ -418,14 +418,26 @@ final class TrafficLights: NSObject {
     static let shared = TrafficLights()
     private var attached = Set<ObjectIdentifier>()
 
+    /// Alloy's window doesn't go into full-screen mode, where scrolling lagged; the green button makes it fill the
+    /// screen as an ordinary window instead. Games still go full screen themselves. SwiftUI puts full screen back
+    /// whenever it updates the window, so this runs again on every update.
+    private var behaviorWatches: [NSKeyValueObservation] = []
+
+    static func keepOutOfFullScreen(_ window: NSWindow) {
+        var behavior = window.collectionBehavior
+        behavior.remove(.fullScreenPrimary)
+        behavior.insert(.fullScreenNone)
+        if behavior != window.collectionBehavior { window.collectionBehavior = behavior }
+    }
+
     func attach(_ window: NSWindow) {
-        // Alloy's window doesn't go into full-screen mode, where scrolling lagged. The green button and Window > Zoom
-        // still make it fill the screen as an ordinary window. Games still go full screen themselves.
-        window.collectionBehavior.remove(.fullScreenPrimary)
-        window.collectionBehavior.insert(.fullScreenNone)
         if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
         position(window)
         guard attached.insert(ObjectIdentifier(window)).inserted else { return }
+        // SwiftUI sets the behaviour again whenever it updates the window; undo that the moment it happens.
+        behaviorWatches.append(window.observe(\.collectionBehavior, options: [.new]) { window, _ in
+            MainActor.assumeIsolated { Self.keepOutOfFullScreen(window) }
+        })
         let names: [Notification.Name] = [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification,
                                           NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
                                           NSWindow.didExitFullScreenNotification, NSWindow.didBecomeMainNotification]
@@ -437,6 +449,7 @@ final class TrafficLights: NSObject {
     }
 
     func position(_ window: NSWindow) {
+        Self.keepOutOfFullScreen(window)
         guard !window.styleMask.contains(.fullScreen),
               let close = window.standardWindowButton(.closeButton),
               let titlebar = close.superview, let container = titlebar.superview else { return }

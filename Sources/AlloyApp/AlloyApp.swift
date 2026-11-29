@@ -239,6 +239,7 @@ enum SnapshotMode {
         if ProcessInfo.processInfo.environment["ALLOY_TIMING"] != nil { await timeTabs(model: model); return }
         if ProcessInfo.processInfo.environment["ALLOY_SCROLL_TIMING"] != nil { await timeScrolling(model: model); return }
         if ProcessInfo.processInfo.environment["ALLOY_BANNER_CHECK"] != nil { await checkBannerBackdrop(model: model); return }
+        if ProcessInfo.processInfo.environment["ALLOY_FULLSCREEN_CHECK"] != nil { await checkFullScreen(); return }
         // Development aid: `ALLOY_SHOW_RT_OVERLAY=1` plays the ray tracing overlay shortly after Alloy opens.
         if ProcessInfo.processInfo.environment["ALLOY_SHOW_RT_OVERLAY"] != nil { RayTracingOverlay.shared.show(after: 1.5, for: 6) }
         guard let dir = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] else { return }
@@ -703,6 +704,32 @@ struct CenteredOnOpen: NSViewRepresentable {
 }
 
 #if DEBUG
+/// Development aid: `ALLOY_FULLSCREEN_CHECK=1` tries every way into full screen and prints what the window did.
+@MainActor
+private func checkFullScreen() async {
+    func say(_ text: String) { FileHandle.standardError.write(Data(("fullscreen-check " + text + "\n").utf8)) }
+    try? await Task.sleep(for: .seconds(4))
+    guard let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil && $0.title == "Alloy" })
+            ?? NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) else { say("no window"); NSApp.terminate(nil); return }
+    let b = window.collectionBehavior
+    say("window=\(type(of: window)) title=\(window.title) primary=\(b.contains(.fullScreenPrimary)) none=\(b.contains(.fullScreenNone)) auxiliary=\(b.contains(.fullScreenAuxiliary)) full=\(window.styleMask.contains(.fullScreen))")
+    let items = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] } ?? []
+    if let item = items.first(where: { $0.action == #selector(NSWindow.toggleFullScreen(_:)) }) {
+        let enabled = (window as NSUserInterfaceValidations).validateUserInterfaceItem(item)
+        say("menu item '\(item.title)' key=\(item.keyEquivalent) enabled=\(enabled)")
+    } else { say("no full-screen menu item") }
+    window.toggleFullScreen(nil)
+    try? await Task.sleep(for: .seconds(2.5))
+    say("after toggleFullScreen full=\(window.styleMask.contains(.fullScreen))")
+    if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil); try? await Task.sleep(for: .seconds(2.5)) }
+    let before = window.frame
+    window.standardWindowButton(.zoomButton)?.performClick(nil)
+    try? await Task.sleep(for: .seconds(2.5))
+    say("after green button full=\(window.styleMask.contains(.fullScreen)) frame \(before) -> \(window.frame) screen=\(window.screen?.frame ?? .zero) behaviorNow none=\(window.collectionBehavior.contains(.fullScreenNone))")
+    if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil); try? await Task.sleep(for: .seconds(2.5)) }
+    NSApp.terminate(nil)
+}
+
 private extension NSPoint {
     /// A point in AppKit's screen coordinates (origin bottom left) in Core Graphics' (origin top left).
     func flipped(in screen: NSScreen) -> CGPoint { CGPoint(x: x, y: (NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY) - y) }
