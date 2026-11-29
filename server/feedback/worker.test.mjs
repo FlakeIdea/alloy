@@ -215,3 +215,12 @@ test("diagnostics are kept even when there is no email set up, and refused when 
   assert.equal((await postTo(env, "/api/feedback/diagnostics", { game: "A", body: "" })).status, 400);
   assert.equal((await postTo(env, "/api/feedback/diagnostics", { game: "A", body: "x".repeat(470_000) })).status, 413);
 });
+
+test("the admin page's script is valid JavaScript", async () => {
+  const response = await worker.fetch(new Request("https://flake.co.in/api/feedback/admin",
+    { headers: { Authorization: "Bearer " + TOKEN } }), setup());
+  const html = await response.text();
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.ok(scripts.length > 0);
+  for (const js of scripts) assert.doesNotThrow(() => new Function(js));
+});

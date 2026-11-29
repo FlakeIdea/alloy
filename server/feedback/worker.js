@@ -599,7 +599,7 @@ const ADMIN_HTML = `<!doctype html>
         try {
           const full = await call("/diagnostics/" + d.id);
           $("diagTitle").textContent = full.game + " · Alloy " + full.alloy_version + " · " + when(full.created_at);
-          $("diagBody").textContent = (full.note ? "What happened: " + full.note + "\n\n" : "") + full.body;
+          $("diagBody").textContent = (full.note ? "What happened: " + full.note + "\\n\\n" : "") + full.body;
           $("diagView").showModal();
         } catch (e) { $("error").textContent = e.message; }
       };
