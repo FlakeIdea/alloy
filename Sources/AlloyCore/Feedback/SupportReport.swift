@@ -2,7 +2,7 @@ import Foundation
 
 /// A diagnostic report the person chooses to send to Flake from Diagnostics, so the developers can fix the problem.
 /// It holds what is needed to reproduce it: the Mac (model, chip, memory, macOS), Alloy's version, the game's
-/// settings and files Alloy found, the engine and environment, the findings and the end of the game's log. Home folder
+/// settings and files Alloy found, the engine and environment, the findings, how it ran (`PerformanceRecord`) and the end of the game's log. Home folder
 /// paths and anything that looks like a password or token are removed (`LogRedactor`). It goes only to
 /// `…/api/feedback/diagnostics`, which forwards it to support@flake.co.in, and only after the person clicks Send.
 /// It carries a random reply key so Flake can answer in this Alloy (`SupportThread`); the key identifies nobody.
