@@ -257,7 +257,12 @@ import Testing
         #expect(game.graphics.frameRateCap == .displayMaximum)
         game.graphics.backend = .dxmt
         let dxmt = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120)
-        #expect(dxmt.environment["DXMT_CONFIG"] == "d3d11.preferredMaxFrameRate=120")
+        // At the display maximum vsync alone paces DXMT; a lower cap still reaches it.
+        #expect(dxmt.environment["DXMT_CONFIG"] == nil)
+        game.graphics.frameRateCap = .fixed(60)
+        #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment["DXMT_CONFIG"]
+                == "d3d11.preferredMaxFrameRate=60")
+        game.graphics.frameRateCap = .displayMaximum
         game.graphics.backend = .d3dMetal
         #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment["D3DM_MAX_FPS"] == nil)
         game.graphics.frameRateCap = .fixed(60)
@@ -291,7 +296,7 @@ import Testing
         game.graphics.metalFXSpatialFactor = 1.5
         env = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment
         #expect(env["DXMT_METALFX_SPATIAL_SWAPCHAIN"] == "1")
-        #expect(env["DXMT_CONFIG"] == "d3d11.preferredMaxFrameRate=120;d3d11.metalSpatialUpscaleFactor=1.5")
+        #expect(env["DXMT_CONFIG"] == "d3d11.metalSpatialUpscaleFactor=1.5")
         game.graphics.frameRateCap = .off
         game.graphics.metalFXSpatialFactor = 2
         env = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment
@@ -407,18 +412,17 @@ import Testing
         dir.write(lib + "x86_64-windows/d3d11.dll", Data("MZ....d3d11.metalSpatialUpscaleFactor....".utf8))
         var runtime = makeFakeRuntime(in: dir, moltenVK: true, d3dMetal: true)
         #expect(!runtime.hasFrameLatencyOption && backend.capabilities(of: runtime).frameQueue.isEmpty)
-        #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment["DXMT_CONFIG"]
-                == "d3d11.preferredMaxFrameRate=120")
+        #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment["DXMT_CONFIG"] == nil)
 
         dir.write(lib + "x86_64-windows/d3d11.dll", Data("MZ....dxgi.maxFrameLatency....".utf8))
         runtime = makeFakeRuntime(in: dir, moltenVK: true, d3dMetal: true)
         #expect(runtime.hasFrameLatencyOption && backend.capabilities(of: runtime).frameQueue == [.dxmt])
         let config = { (g: Game) in try self.backend.launchCommand(for: g, prefix: prefix, runtime: runtime, options: at120).environment["DXMT_CONFIG"] }
-        #expect(try config(game) == "d3d11.preferredMaxFrameRate=120;dxgi.maxFrameLatency=2")
+        #expect(try config(game) == "dxgi.maxFrameLatency=2")
         game.graphics.frameQueue = .lowInputDelay
-        #expect(try config(game) == "d3d11.preferredMaxFrameRate=120;dxgi.maxFrameLatency=1")
+        #expect(try config(game) == "dxgi.maxFrameLatency=1")
         game.graphics.frameQueue = .game
-        #expect(try config(game) == "d3d11.preferredMaxFrameRate=120")
+        #expect(try config(game) == nil)
         // Other graphics paths never get it.
         game.graphics.frameQueue = .lowInputDelay
         game.graphics.backend = .d3dMetal

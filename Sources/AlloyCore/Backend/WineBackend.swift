@@ -373,7 +373,9 @@ public struct WineBackend: CompatibilityBackend {
         }
         if let fps = g.frameRateCap.limit(displayRefreshRate: options.displayRefreshRate) {
             switch g.backend {
-            case .dxmt: dxmtConfig.append("d3d11.preferredMaxFrameRate=\(fps)")
+            // DXMT waits a full refresh per frame at the display maximum, so on 60 Hz a late frame queues the rest:
+            // vsync alone limits it there.
+            case .dxmt where g.frameRateCap != .displayMaximum: dxmtConfig.append("d3d11.preferredMaxFrameRate=\(fps)")
             case .dxvk: env["DXVK_FRAME_RATE"] = String(fps)
             // D3DMetal's limiter paces 120 FPS unevenly, so at the display maximum vsync alone limits it.
             case .d3dMetal where g.frameRateCap != .displayMaximum: env["D3DM_MAX_FPS"] = String(fps)
