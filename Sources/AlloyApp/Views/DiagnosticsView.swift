@@ -83,9 +83,9 @@ private struct SendDiagnosticsCard: View {
                     Icon(.export).font(.title3).frame(width: 26)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Send these details to Alloy?").font(.headline)
-                        Text("Usually issues are fixed within a week by the developers.")
+                        Text("Flake can reply to you here in Alloy, under Messages.")
                             .font(.callout).foregroundStyle(.secondary)
-                        Text("Sends your Mac's model and macOS version, Alloy's version, this game's settings, engine, findings and log to support@flake.co.in. Your name and home folder are left out. Preview shows all of it.")
+                        Text("Sends your Mac's model and macOS version, Alloy's version, this game's settings, engine, findings and logs to support@flake.co.in, with a random key that lets only this Mac read Flake's replies. Your name and home folder are left out. Preview shows all of it.")
                             .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
@@ -94,7 +94,7 @@ private struct SendDiagnosticsCard: View {
                 case .sending?:
                     HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Sending…").font(.callout) }
                 case .sent?:
-                    Label { Text("Sent. Thanks, the developers will look into it.") } icon: { Icon(.check) }
+                    Label { Text("Sent. Thanks! If Flake replies, you'll find it under Messages.") } icon: { Icon(.check) }
                         .font(.callout).foregroundStyle(Theme.success)
                 case .failed(let reason)?:
                     HStack {

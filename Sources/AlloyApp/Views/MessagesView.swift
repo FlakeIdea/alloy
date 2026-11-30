@@ -53,13 +53,13 @@ struct MessagesPopover: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Messages from Alloy").font(.system(size: 15, weight: .semibold))
-                Text("Questions you put off with Not Now stay here until you answer them.")
+                Text("Replies from Flake to diagnostics you sent, and questions you put off with Not Now.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
             Divider()
-            if model.messageCount == 0 {
+            if model.messageCount == 0 && model.visibleThreads.isEmpty {
                 VStack(spacing: 8) {
                     GlyphView(glyph: .message, size: 22).foregroundStyle(.secondary)
                     Text("No messages").font(.system(size: 13, weight: .medium))
@@ -69,6 +69,7 @@ struct MessagesPopover: View {
             } else {
                 ScrollView {
                     VStack(spacing: 10) {
+                        ForEach(model.visibleThreads) { ConversationRow(thread: $0) }
                         ForEach(model.waitingQuestions) { QuestionRow(question: $0) }
                         ForEach(model.messages) { MessageRow(message: $0) }
                     }
@@ -81,6 +82,11 @@ struct MessagesPopover: View {
             }
         }
         .frame(width: 440)
+        .task {
+            await model.checkForReplies(soon: true)
+            model.markRepliesSeen()
+        }
+        .onChange(of: model.unreadReplies) { _, unread in if unread > 0 { model.markRepliesSeen() } }
         // Frosted rather than clear glass, so the art behind tints the panel without showing through the text.
         .presentationBackground { ZStack { Rectangle().fill(.thinMaterial); Color.black.opacity(0.25) } }
         .environment(\.colorScheme, .dark)
@@ -160,6 +166,63 @@ private struct QuestionRow: View {
                     Button("No") { withAnimation(.snappy) { writing = true } }
                     Button("Yes") { model.answerFeedback(question, worked: true, review: nil) }
                         .buttonStyle(SolidGlassButton(prominent: true))
+                }
+            }
+            .controlSize(.small)
+        }
+    }
+}
+
+/// A conversation with Flake about diagnostics sent from this Mac, with a box to answer.
+struct ConversationRow: View {
+    @EnvironmentObject var model: AppModel
+    let thread: SupportThread
+    @State private var reply = ""
+    @State private var sending = false
+    @State private var problem: String?
+
+    var body: some View {
+        MessageCard(glyph: .message) {
+            Text("Flake about \(thread.game)").font(.system(size: 13, weight: .semibold))
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(thread.messages) { message in
+                    VStack(alignment: message.fromFlake ? .leading : .trailing, spacing: 2) {
+                        Text(message.fromFlake ? "Flake" : "You").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                        Text(message.body).font(.system(size: 12)).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(message.fromFlake ? Color.white.opacity(0.12) : Color(red: 0.35, green: 0.55, blue: 1.0).opacity(0.32)))
+                    }
+                    .frame(maxWidth: .infinity, alignment: message.fromFlake ? .leading : .trailing)
+                }
+            }
+            if thread.closed {
+                Text("This conversation has ended.").font(.system(size: 12)).foregroundStyle(.secondary)
+            } else {
+                TextField("Reply to Flake", text: $reply, axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(1...5)
+                    .onChange(of: reply) { _, text in
+                        if text.count > SupportReplies.maxMessageLength { reply = String(text.prefix(SupportReplies.maxMessageLength)) }
+                    }
+                if let problem { Text(problem).font(.system(size: 11)).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true) }
+            }
+            HStack(spacing: 8) {
+                Text("Only this Mac can read this conversation.").font(.system(size: 10)).foregroundStyle(.tertiary)
+                Spacer()
+                Button("Remove") { model.removeConversation(thread) }
+                if !thread.closed {
+                    Button(sending ? "Sending\u{2026}" : "Send") {
+                        sending = true
+                        problem = nil
+                        Task {
+                            problem = await model.sendReply(reply, in: thread)
+                            if problem == nil { reply = "" }
+                            sending = false
+                        }
+                    }
+                    .buttonStyle(SolidGlassButton(prominent: true))
+                    .disabled(sending || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .controlSize(.small)

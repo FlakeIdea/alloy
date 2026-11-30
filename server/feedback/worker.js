@@ -17,7 +17,14 @@
 //                                      Worker has an Email Routing binding SUPPORT_EMAIL. Open to everyone.
 //   GET    /api/feedback/diagnostics   Reports sent, newest first (without the body). Token needed.
 //   GET    /api/feedback/diagnostics/<id>     One report with its body. Token needed.
-//   DELETE /api/feedback/diagnostics/<id>     Removes one. Token needed.
+//   DELETE /api/feedback/diagnostics/<id>     Removes one, with its conversation. Token needed.
+//   POST   /api/feedback/diagnostics/<id>/messages  A reply from Flake: {body}. Token needed. Only for reports sent
+//                                             with a reply key (Alloy 2.1 and later).
+//   POST   /api/feedback/replies             Alloy asks for the conversations it started: {threads: [{id, key}]}.
+//                                             Open to everyone; each one needs the key Alloy made when it sent
+//                                             the report, which only that Mac has. The server keeps a SHA-256
+//                                             hash of the key, never the key, and nothing about who sent it.
+//   POST   /api/feedback/replies/send        The player answers: {id, key, body}. Same key.
 //
 // Everything except POST /api/feedback needs the Worker secret ADMIN_TOKEN. A browser sends it as the password of a
 // standard sign-in prompt (HTTP Basic, any user name); scripts can send "Authorization: Bearer <token>". Without it,
@@ -67,6 +74,16 @@ async function route(request, env) {
     if (method === "GET") return authorized(request, env, () => listDiagnostics(env));
     return json({ error: "use POST" }, 405, { Allow: "POST, GET" });
   }
+  if (path === "/api/feedback/replies") {
+    if (method !== "POST") return json({ error: "use POST" }, 405, { Allow: "POST" });
+    return checkReplies(request, env);
+  }
+  if (path === "/api/feedback/replies/send") {
+    if (method !== "POST") return json({ error: "use POST" }, 405, { Allow: "POST" });
+    return playerMessage(request, env);
+  }
+  const reply = path.match(/^\/api\/feedback\/diagnostics\/(\d{1,15})\/messages$/);
+  if (reply && method === "POST") return authorized(request, env, () => flakeMessage(Number(reply[1]), request, env));
   const diag = path.match(/^\/api\/feedback\/diagnostics\/(\d{1,15})$/);
   if (diag && method === "GET") return authorized(request, env, () => oneDiagnostics(Number(diag[1]), env));
   if (diag && method === "DELETE") return authorized(request, env, () => removeDiagnostics(Number(diag[1]), env));
@@ -240,20 +257,26 @@ async function receiveDiagnostics(request, env) {
   if (response) return response;
   const { report, error } = validateDiagnostics(body);
   if (error) return json({ error }, 400);
+  const key = typeof body.replyKey === "string" && REPLY_KEY.test(body.replyKey) ? body.replyKey : null;
   const created = new Date().toISOString();
   const result = await env.DB.prepare(
     "INSERT INTO diagnostics (created_at, game, alloy_version, note, body, emailed) VALUES (?1, ?2, ?3, ?4, ?5, 0)")
     .bind(created, report.game, report.alloyVersion, report.note, report.body).run();
+  let id = result.meta && result.meta.last_row_id;
+  if (!id) id = (await env.DB.prepare("SELECT MAX(id) AS id FROM diagnostics").all()).results[0].id;
+  if (key) {
+    await env.DB.prepare("INSERT INTO threads (diagnostic_id, key_hash, created_at) VALUES (?1, ?2, ?3)")
+      .bind(id, await sha256(key), created).run();
+  }
   let emailed = false;
   if (env.SUPPORT_EMAIL) {
     try {
       await sendEmail(env, report, created);
       emailed = true;
-      const { results } = await env.DB.prepare("SELECT MAX(id) AS id FROM diagnostics").all();
-      await env.DB.prepare("UPDATE diagnostics SET emailed = 1 WHERE id = ?1").bind(results[0].id).run();
+      await env.DB.prepare("UPDATE diagnostics SET emailed = 1 WHERE id = ?1").bind(id).run();
     } catch (e) { console.error("email failed: " + (e && e.message)); }
   }
-  return json({ ok: true, emailed }, 201);
+  return json({ ok: true, id, emailed, replies: Boolean(key) }, 201);
 }
 
 /** A plain-text email with the report attached, sent through Cloudflare Email Routing (`send_email` binding). */
@@ -290,18 +313,105 @@ async function sendEmail(env, report, created) {
 
 async function listDiagnostics(env) {
   const { results } = await env.DB.prepare(
-    "SELECT id, created_at, game, alloy_version, note, emailed, length(body) AS size FROM diagnostics ORDER BY id DESC LIMIT 500").all();
-  return json({ diagnostics: results });
+    "SELECT d.id, d.created_at, d.game, d.alloy_version, d.note, d.emailed, length(d.body) AS size, " +
+    "(t.diagnostic_id IS NOT NULL) AS can_reply, " +
+    "(SELECT COUNT(*) FROM messages m WHERE m.diagnostic_id = d.id) AS message_count, " +
+    "(SELECT m.sender FROM messages m WHERE m.diagnostic_id = d.id ORDER BY m.id DESC LIMIT 1) AS last_from " +
+    "FROM diagnostics d LEFT JOIN threads t ON t.diagnostic_id = d.id ORDER BY d.id DESC LIMIT 500").all();
+  return json({ diagnostics: results.map((d) => ({ ...d, can_reply: Boolean(d.can_reply) })) });
 }
 
 async function oneDiagnostics(id, env) {
   const { results } = await env.DB.prepare("SELECT * FROM diagnostics WHERE id = ?1").bind(id).all();
-  return results.length ? json(results[0]) : json({ error: "no such report" }, 404);
+  if (!results.length) return json({ error: "no such report" }, 404);
+  const thread = await env.DB.prepare("SELECT diagnostic_id FROM threads WHERE diagnostic_id = ?1").bind(id).all();
+  return json({ ...results[0], can_reply: thread.results.length > 0, messages: await conversation(env, id) });
 }
 
 async function removeDiagnostics(id, env) {
   const result = await env.DB.prepare("DELETE FROM diagnostics WHERE id = ?1").bind(id).run();
-  return (result.meta && result.meta.changes) ? json({ ok: true }) : json({ error: "no such report" }, 404);
+  if (!(result.meta && result.meta.changes)) return json({ error: "no such report" }, 404);
+  await env.DB.prepare("DELETE FROM messages WHERE diagnostic_id = ?1").bind(id).run();
+  await env.DB.prepare("DELETE FROM threads WHERE diagnostic_id = ?1").bind(id).run();
+  return json({ ok: true });
+}
+
+// MARK: Replies
+//
+// A conversation belongs to one diagnostic report. When Alloy sends a report it makes a random key (32 bytes) and
+// keeps it on the Mac; the server stores only its SHA-256 hash. Alloy asks for replies with the report's id and the
+// key, so only the Mac that sent the report can read them, and the server never learns who that is.
+
+export const MAX_MESSAGE = 4000;
+const REPLY_KEY = /^[A-Za-z0-9_-]{32,64}$/;
+const MAX_PLAYER_MESSAGES = 30;   // per conversation, so one key can't fill the database
+const MAX_THREADS_PER_CHECK = 50;
+
+async function sha256(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function cleanMessage(value) {
+  return typeof value === "string"
+    ? value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim().slice(0, MAX_MESSAGE) : "";
+}
+
+async function conversation(env, id) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, sender, body, created_at FROM messages WHERE diagnostic_id = ?1 ORDER BY id").bind(id).all();
+  return results.map((m) => ({ id: m.id, from: m.sender, body: m.body, createdAt: m.created_at }));
+}
+
+/** True when `key` is the one Alloy sent with report `id`. */
+async function keyOpens(env, id, key) {
+  if (!Number.isInteger(id) || id < 1 || typeof key !== "string" || !REPLY_KEY.test(key)) return false;
+  const { results } = await env.DB.prepare("SELECT key_hash FROM threads WHERE diagnostic_id = ?1").bind(id).all();
+  return results.length > 0 && results[0].key_hash === await sha256(key);
+}
+
+async function checkReplies(request, env) {
+  const { body, response } = await readJSON(request, 20_000);
+  if (response) return response;
+  if (!Array.isArray(body.threads)) return json({ error: "threads is required" }, 400);
+  const threads = [], closed = [];
+  for (const t of body.threads.slice(0, MAX_THREADS_PER_CHECK)) {
+    const id = t && t.id;
+    if (await keyOpens(env, id, t && t.key)) threads.push({ id, messages: await conversation(env, id) });
+    else if (Number.isInteger(id)) closed.push(id);   // deleted, or not this key: Alloy stops asking
+  }
+  return json({ threads, closed });
+}
+
+async function playerMessage(request, env) {
+  const { body, response } = await readJSON(request, MAX_MESSAGE * 6 + 1000);
+  if (response) return response;
+  if (!(await keyOpens(env, body.id, body.key))) return json({ error: "no such conversation" }, 404);
+  const text = cleanMessage(body.body);
+  if (!text) return json({ error: "body is required" }, 400);
+  const { results } = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM messages WHERE diagnostic_id = ?1 AND sender = 'player'").bind(body.id).all();
+  if (results[0].n >= MAX_PLAYER_MESSAGES) return json({ error: "this conversation is full; email support instead" }, 429);
+  return addMessage(env, body.id, "player", text);
+}
+
+async function flakeMessage(id, request, env) {
+  const { body, response } = await readJSON(request, MAX_MESSAGE * 6 + 1000);
+  if (response) return response;
+  const text = cleanMessage(body.body);
+  if (!text) return json({ error: "write a reply first" }, 400);
+  const { results } = await env.DB.prepare("SELECT diagnostic_id FROM threads WHERE diagnostic_id = ?1").bind(id).all();
+  if (!results.length) {
+    return json({ error: "This report came from an Alloy without replies (before 2.1), so it can't be answered in Alloy." }, 409);
+  }
+  return addMessage(env, id, "flake", text);
+}
+
+async function addMessage(env, id, sender, text) {
+  const created = new Date().toISOString();
+  const result = await env.DB.prepare(
+    "INSERT INTO messages (diagnostic_id, sender, body, created_at) VALUES (?1, ?2, ?3, ?4)").bind(id, sender, text, created).run();
+  return json({ ok: true, message: { id: result.meta && result.meta.last_row_id, from: sender, body: text, createdAt: created } }, 201);
 }
 
 // MARK: Reading reports
@@ -448,7 +558,15 @@ const ADMIN_HTML = `<!doctype html>
   .axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-top: 4px; }
   dialog { max-width: min(960px, 94vw); width: 100%; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--text); padding: 0; }
   dialog header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); gap: 12px; }
-  dialog pre { margin: 0; padding: 16px; max-height: 70vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, Menlo, monospace; }
+  .thread { padding: 12px 16px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+  .msg { padding: 8px 12px; border-radius: 10px; max-width: 80%; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg small { display: block; color: var(--muted); font-size: 11px; margin-bottom: 2px; }
+  .msg.flake { justify-self: end; background: rgba(120, 160, 255, .16); }
+  .msg.player { justify-self: start; background: rgba(255, 255, 255, .07); }
+  .thread textarea { width: 100%; min-height: 70px; resize: vertical; box-sizing: border-box; font: inherit; color: inherit;
+    background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .waiting { color: var(--no); font-weight: 600; }
+  dialog pre { margin: 0; padding: 16px; max-height: 50vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, Menlo, monospace; }
 </style>
 </head>
 <body>
@@ -475,12 +593,12 @@ const ADMIN_HTML = `<!doctype html>
   <h2>Diagnostics sent from Alloy</h2>
   <div class="card scroll">
     <table>
-      <thead><tr><th>When</th><th>Game</th><th>Alloy</th><th>What happened</th><th>Emailed</th><th></th></tr></thead>
+      <thead><tr><th>When</th><th>Game</th><th>Alloy</th><th>What happened</th><th>Replies</th><th></th></tr></thead>
       <tbody id="diags"></tbody>
     </table>
     <p id="diagsEmpty" class="muted" hidden>None yet.</p>
   </div>
-  <dialog id="diagView"><header><b id="diagTitle"></b><span class="row"><button class="plain" id="diagCopy" type="button">Copy</button><button class="plain" id="diagClose" type="button">Close</button></span></header><pre id="diagBody"></pre></dialog>
+  <dialog id="diagView"><header><b id="diagTitle"></b><span class="row"><button class="plain" id="diagCopy" type="button">Copy</button><button class="plain" id="diagClose" type="button">Close</button></span></header><pre id="diagBody"></pre><div class="thread"><b>Conversation in their Alloy</b><div id="diagThread" class="thread" style="padding:0;border:0"></div><p id="diagNoReply" class="muted" hidden>This report came from an Alloy without replies (before 2.1), so it can\u2019t be answered in Alloy.</p><div id="diagReplyBox"><textarea id="diagReply" maxlength="4000" placeholder="Write a reply. It appears under Messages in their Alloy."></textarea><div class="row" style="justify-content:flex-end;margin-top:8px"><button id="diagSend" type="button">Send Reply</button></div></div></div></dialog>
 
   <h2>Game reports</h2>
   <section id="app">
@@ -601,6 +719,36 @@ const ADMIN_HTML = `<!doctype html>
     $("uVersions").textContent = u.versions.length ? "This month: " + u.versions.map((v) => "Alloy " + v.version + " " + v.n).join(" \u00b7 ") : "";
   }
 
+  let openDiag = null;
+  function replies(d) {
+    if (!d.can_reply) return el("td", "Can\u2019t reply", "muted");
+    if (d.last_from === "player") return el("td", "They replied", "waiting");
+    return el("td", d.message_count ? d.message_count + (d.message_count === 1 ? " message" : " messages") : "None yet");
+  }
+  function showThread(messages) {
+    const box = $("diagThread"); box.replaceChildren();
+    if (!messages.length) box.append(el("p", "No messages yet.", "muted"));
+    for (const m of messages) {
+      const div = el("div", null, "msg " + (m.from === "flake" ? "flake" : "player"));
+      div.append(el("small", (m.from === "flake" ? "You" : "Player") + " \u00b7 " + when(m.createdAt)), document.createTextNode(m.body));
+      box.append(div);
+    }
+  }
+  $("diagSend").onclick = async () => {
+    const text = $("diagReply").value.trim();
+    if (!text || openDiag == null) return;
+    $("diagSend").disabled = true;
+    try {
+      await call("/diagnostics/" + openDiag + "/messages", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                             body: JSON.stringify({ body: text }) });
+      const full = await call("/diagnostics/" + openDiag);
+      showThread(full.messages || []);
+      $("diagReply").value = "";
+      loadDiagnostics().catch(() => {});
+    } catch (e) { alert(e.message); }
+    $("diagSend").disabled = false;
+  };
+
   async function loadDiagnostics() {
     const list = (await call("/diagnostics")).diagnostics, tbody = $("diags"); tbody.replaceChildren();
     $("diagsEmpty").hidden = list.length > 0;
@@ -610,8 +758,13 @@ const ADMIN_HTML = `<!doctype html>
       view.onclick = async () => {
         try {
           const full = await call("/diagnostics/" + d.id);
+          openDiag = full.id;
           $("diagTitle").textContent = full.game + " \u00b7 Alloy " + full.alloy_version + " \u00b7 " + when(full.created_at);
           $("diagBody").textContent = (full.note ? "What happened: " + full.note + "\\n\\n" : "") + full.body;
+          showThread(full.messages || []);
+          $("diagNoReply").hidden = full.can_reply;
+          $("diagReplyBox").hidden = !full.can_reply;
+          $("diagReply").value = "";
           $("diagView").showModal();
         } catch (e) { $("error").textContent = e.message; }
       };
@@ -621,7 +774,7 @@ const ADMIN_HTML = `<!doctype html>
       };
       actions.append(view, del);
       tr.append(el("td", when(d.created_at), "when"), el("td", d.game), el("td", d.alloy_version, "num"),
-                el("td", d.note || "", "review"), el("td", d.emailed ? "Yes" : "No"), actions);
+                el("td", d.note || "", "review"), replies(d), actions);
       tbody.append(tr);
     }
   }

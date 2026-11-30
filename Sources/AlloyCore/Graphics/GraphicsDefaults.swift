@@ -1,7 +1,7 @@
 import Foundation
 
 /// Which Direct3D DLLs an executable names. Found by reading the file's bytes; nothing is loaded or run.
-public struct DirectXUsage: OptionSet, Hashable, Codable, Sendable {
+public struct DirectXUsage: OptionSet, Hashable, Codable, Sendable, CustomStringConvertible {
     public let rawValue: Int
     public init(rawValue: Int) { self.rawValue = rawValue }
 
@@ -9,6 +9,16 @@ public struct DirectXUsage: OptionSet, Hashable, Codable, Sendable {
     public static let d3d10 = DirectXUsage(rawValue: 1 << 1)
     public static let d3d11 = DirectXUsage(rawValue: 1 << 2)
     public static let d3d12 = DirectXUsage(rawValue: 1 << 3)
+
+    /// "DirectX 9, 11 and 12", as reports and the command line show it.
+    public var description: String {
+        let names = [(Self.d3d9, "9"), (.d3d10, "10"), (.d3d11, "11"), (.d3d12, "12")].filter { contains($0.0) }.map(\.1)
+        switch names.count {
+        case 0: return "none found"
+        case 1: return "DirectX " + names[0]
+        default: return "DirectX " + names.dropLast().joined(separator: ", ") + " and " + names.last!
+        }
+    }
 
     static let needles: [(DirectXUsage, [UInt8])] = [
         (.d3d9, Array("d3d9.dll".utf8)), (.d3d10, Array("d3d10".utf8)),

@@ -61,6 +61,14 @@ public final class LaunchSession: @unchecked Sendable {
     /// When the session started. Log file lines carry the seconds since then, so a slow start shows where the time went.
     private let started = Date()
 
+    /// "4 s", "2 min 5 s", "1 h 3 min".
+    public static func duration(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds.rounded()))
+        if s < 60 { return "\(s) s" }
+        if s < 3600 { return "\(s / 60) min \(s % 60) s" }
+        return "\(s / 3600) h \(s % 3600 / 60) min"
+    }
+
     public init(command: LaunchCommand, logFile: URL?) {
         self.command = command
         self.logFile = logFile
@@ -192,6 +200,7 @@ public final class LaunchSession: @unchecked Sendable {
     private func finish(_ state: LaunchState) {
         flushPartial(.stdout)
         flushPartial(.stderr)
+        append(.alloy, "[Alloy] Ran for \(Self.duration(Date().timeIntervalSince(started)))")
         append(.alloy, "[Alloy] \(state.summary)")
         setState(state)
         exitGroup.leave()

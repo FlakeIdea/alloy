@@ -7,9 +7,19 @@ public enum LogRedactor {
     static let secretPattern = try! NSRegularExpression(
         pattern: #"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|auth[_-]?code|session[_-]?id)(\s*[=:]\s*)("[^"]*"|\S+)"#)
 
-    public static func redact(_ text: String, homePath: String = LogRedactor.homePath) -> String {
+    /// Wine names the Windows user folder after the Mac account (C:\\users\\<name>), so logs inside it carry the name.
+    public static func userFolderPattern(_ name: String) -> NSRegularExpression? {
+        guard !name.isEmpty else { return nil }
+        return try? NSRegularExpression(pattern: #"(?i)(users[/\\]+)"# + NSRegularExpression.escapedPattern(for: name) + #"(?=[/\\]|$)"#)
+    }
+    public static let accountPattern = userFolderPattern(NSUserName())
+
+    public static func redact(_ text: String, homePath: String = LogRedactor.homePath, account: NSRegularExpression? = LogRedactor.accountPattern) -> String {
         var result = text
         if !homePath.isEmpty, homePath != "/" { result = result.replacingOccurrences(of: homePath, with: "~") }
+        if let account {
+            result = account.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "$1<user>")
+        }
         let range = NSRange(result.startIndex..., in: result)
         result = secretPattern.stringByReplacingMatches(in: result, range: range, withTemplate: "$1$2<redacted>")
         // SteamID64 values identify an account.
@@ -420,7 +430,7 @@ public struct DiagnosticReport: Sendable {
             out += "\n## Game\n- Name: \(game.name)\n- Executable: \(LogRedactor.redact(game.executableURL.path))\n"
             out += "- Arguments: \(ArgumentParser.join(game.arguments))\n"
             out += "- Graphics (requested): \(game.graphics.backend.displayName), preset \(game.graphics.preset.displayName), target \(game.graphics.targetFPS) FPS\n"
-            out += "- Custom environment keys: \(game.environment.keys.sorted().joined(separator: ", "))\n"
+            out += "- Custom environment keys: \(game.environment.isEmpty ? "none" : game.environment.keys.sorted().joined(separator: ", "))\n"
         }
         if let runtime {
             out += "\n## Runtime\n- \(runtime.displayName)\n- Binary: \(LogRedactor.redact(runtime.wineBinary.path))\n"

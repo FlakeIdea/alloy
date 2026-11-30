@@ -20,6 +20,12 @@ Since Alloy 2.0 the same Worker also takes two more things, both described in Al
   "Send these details to Alloy?". Only after they click Send does it post the report (Mac model and chip, macOS,
   Alloy's version, the game's settings, engine and environment, findings and the end of the log, with home folders
   and anything like a password removed). The Worker stores it and emails it to support@flake.co.in.
+- **Replies** (Alloy 2.1). A report from Alloy 2.1 or later carries a random key that only that Mac keeps; the Worker
+  stores the key's SHA-256 hash in `threads`. On the admin page, open a report and write a reply under "Conversation
+  in their Alloy". Their Alloy asks for replies (`POST /api/feedback/replies` with the report's number and key) when
+  it opens and every 3 hours while a conversation is open, shows them under Messages, and can answer
+  (`POST /api/feedback/replies/send`). "They replied" in the Replies column means the player wrote last. Reports from
+  older Alloy versions have no key and can't be answered in Alloy. Deleting a report deletes its conversation.
 
 This folder is a Cloudflare Worker (`worker.js`) with a D1 database (`schema.sql`). The Worker also serves the page
 where you read the reports, `https://flake.co.in/api/feedback/admin`, which is locked with a password.
@@ -36,6 +42,8 @@ where you read the reports, `https://flake.co.in/api/feedback/admin`, which is l
 | `GET /api/feedback/usage`             | Only with the password: people using Alloy today, this week, this month, Macs counted, downloads |
 | `POST /api/feedback/diagnostics`      | Anyone (a report someone chose to send, ≤ 450 KB)   |
 | `GET /api/feedback/diagnostics`, `GET`/`DELETE …/diagnostics/<id>` | Only with the password       |
+| `POST …/diagnostics/<id>/messages`    | Only with the password (your reply)                |
+| `POST /api/feedback/replies`, `…/replies/send` | Anyone with a report's key (the Mac that sent it) |
 
 The password is the Worker secret `ADMIN_TOKEN`. It must be at least 24 characters; if it is missing or shorter,
 the locked addresses refuse everyone (503). When you open the page, your browser asks you to sign in: type anything
@@ -54,8 +62,8 @@ as the user name and the token as the password. Scripts can send `Authorization:
 2. **Create the database.** Storage & Databases → D1 → Create → name it `alloy-feedback`. Open it → Console, paste
    the one line in `schema.sql`, and press Execute. Then type `/tables` and Execute: `reports` should be listed.
    (`schema.sql` has no comments on purpose: the console joins a paste into one line, so a `--` comment would hide
-   everything after it.) `/tables` should list `reports`, `usage` and `diagnostics`. Already set up before 2.0? Paste
-   the line again: it only adds what's missing. The `reports` table holds `id`, `created_at` (UTC, ISO 8601), `game`, `worked` (1 or 0) and
+   everything after it.) `/tables` should list `reports`, `usage`, `diagnostics`, `threads` and `messages`. Already set
+   up before? Paste the line again: it only adds what's missing. The `reports` table holds `id`, `created_at` (UTC, ISO 8601), `game`, `worked` (1 or 0) and
    `review` (only when `worked` is 0). `usage` holds one total per day, kind and Alloy version; `diagnostics` holds the
    reports people sent.
 

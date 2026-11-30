@@ -5,6 +5,7 @@ import Foundation
 /// settings and files Alloy found, the engine and environment, the findings and the end of the game's log. Home folder
 /// paths and anything that looks like a password or token are removed (`LogRedactor`). It goes only to
 /// `…/api/feedback/diagnostics`, which forwards it to support@flake.co.in, and only after the person clicks Send.
+/// It carries a random reply key so Flake can answer in this Alloy (`SupportThread`); the key identifies nobody.
 public struct SupportReport: Codable, Equatable, Sendable {
     public static let maxBytes = 400_000
 
@@ -12,8 +13,11 @@ public struct SupportReport: Codable, Equatable, Sendable {
     public var alloyVersion: String
     public var note: String
     public var body: String
+    /// Lets Flake reply under Messages; only this Mac keeps it (`SupportReplies.newKey()`).
+    public var replyKey: String?
 
-    public init(game: String, alloyVersion: String, note: String, body: String) {
+    public init(game: String, alloyVersion: String, note: String, body: String, replyKey: String? = nil) {
+        self.replyKey = replyKey
         self.game = String(game.prefix(200))
         self.alloyVersion = String(alloyVersion.prefix(40))
         self.note = String(LogRedactor.redact(note).prefix(4000))
@@ -27,7 +31,8 @@ public struct SupportReport: Codable, Equatable, Sendable {
         self.body = text
     }
 
-    /// The Mac, beyond `DiagnosticReport.systemInfo()`: model and chip help most with graphics problems.
+    /// The Mac, beyond `DiagnosticReport.systemInfo()` (already under System): model and chip help most with graphics
+    /// problems.
     public static func macDetails() -> [String: String] {
         func sysctl(_ name: String) -> String? {
             var size = 0
@@ -36,18 +41,25 @@ public struct SupportReport: Codable, Equatable, Sendable {
             guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return nil }
             return String(cString: buffer)
         }
-        var out = DiagnosticReport.systemInfo()
+        var out: [String: String] = [:]
         out["Mac model"] = sysctl("hw.model") ?? "unknown"
         out["Chip"] = sysctl("machdep.cpu.brand_string") ?? "unknown"
         out["CPU cores"] = "\(ProcessInfo.processInfo.activeProcessorCount)"
         out["Low Power Mode"] = ProcessInfo.processInfo.isLowPowerModeEnabled ? "on" : "off"
-        out["Thermal state"] = "\(ProcessInfo.processInfo.thermalState.rawValue)"
+        out["Thermal state"] = switch ProcessInfo.processInfo.thermalState {
+        case .nominal: "normal"
+        case .fair: "warm"
+        case .serious: "hot (macOS is slowing it down)"
+        case .critical: "very hot (macOS is slowing it down a lot)"
+        @unknown default: "unknown"
+        }
         return out
     }
 
     /// The text that is sent: the usual diagnostic report with the extra sections a developer needs.
     public static func compose(report: DiagnosticReport, alloyVersion: String, traits: GameTraits?, runtime: WineRuntime?,
-                               prefix: WinePrefix?, graphics: GraphicsConfiguration?, extra: [String: String] = [:]) -> String {
+                               prefix: WinePrefix?, graphics: GraphicsConfiguration?, gameLog: GameOwnLog.Found? = nil,
+                               extra: [String: String] = [:]) -> String {
         var out = report.markdown()
         out += "\n## Alloy\n- Version: \(alloyVersion)\n"
         out += "\n## Mac\n"
@@ -72,6 +84,11 @@ public struct SupportReport: Codable, Equatable, Sendable {
             out += "\n## Environment\n- Windows version: \(WindowsVersion.current(in: prefix)?.title ?? "unknown")\n"
             out += "- Initialised: \(prefix.isInitialized() ? "yes" : "no")\n"
         }
+        if let gameLog {
+            out += "\n## The game's own log: \(gameLog.kind) (last \(gameLog.lines.count) lines, redacted)\n"
+            out += "- File: \(LogRedactor.redact(gameLog.url.path))\n- Last written: \(ISO8601DateFormatter().string(from: gameLog.modified))\n"
+            out += "```\n\(gameLog.lines.joined(separator: "\n"))\n```\n"
+        }
         for (k, v) in extra.sorted(by: { $0.key < $1.key }) { out += "\n## \(k)\n\(LogRedactor.redact(v))\n" }
         return out
     }
@@ -92,15 +109,23 @@ public struct SupportReport: Codable, Equatable, Sendable {
 
     public enum SendError: Error, Equatable { case noAddress, rejected(Int), offline }
 
-    public func send(to endpoint: URL?, session: URLSession = AlloyHTTP.session) async throws {
+    /// What the server answered: the report's number, and whether it kept the reply key.
+    public struct Receipt: Decodable, Equatable, Sendable {
+        public let id: Int?
+        public let replies: Bool?
+    }
+
+    @discardableResult
+    public func send(to endpoint: URL?, session: URLSession = AlloyHTTP.session) async throws -> Receipt {
         guard let endpoint else { throw SendError.noAddress }
         var request = URLRequest(url: endpoint, timeoutInterval: 30)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(self)
-        guard let (_, response) = try? await session.data(for: request) else { throw SendError.offline }
+        guard let (data, response) = try? await session.data(for: request) else { throw SendError.offline }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw SendError.rejected(status) }
+        return (try? JSONDecoder().decode(Receipt.self, from: data)) ?? Receipt(id: nil, replies: nil)
     }
 }
 

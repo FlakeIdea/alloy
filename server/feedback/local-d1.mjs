@@ -12,7 +12,7 @@ export function localD1(file = ":memory:") {
       let values = [];
       const statement = {
         bind(...v) { values = v; return statement; },
-        async run() { const r = db.prepare(sql).run(...values); return { success: true, meta: { changes: Number(r.changes) } }; },
+        async run() { const r = db.prepare(sql).run(...values); return { success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
         async all() { return { success: true, results: db.prepare(sql).all(...values).map((row) => ({ ...row })) }; },
       };
       return statement;

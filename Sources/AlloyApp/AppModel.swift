@@ -209,6 +209,10 @@ final class AppModel: ObservableObject {
     @Published var waitingQuestions: [PendingFeedback] = []
     /// The Messages from Alloy popover is open.
     @Published var showingMessages = false
+    /// Conversations with Flake about diagnostic reports sent from this Mac (`support-conversations.json`).
+    @Published var supportThreads: [SupportThread] = []
+    /// When Alloy last asked flake.co.in for replies, so opening Messages doesn't ask again straight away.
+    var lastReplyCheck: Date?
     /// Progress of a store the person is adding themselves.
     @Published var customStoreStatus: String?
     /// The Add Another Store sheet is open.
@@ -249,12 +253,14 @@ final class AppModel: ObservableObject {
         prefixes = prefixManager.allPrefixes
         repairStoreGameEnvironments()
         loadMessages()
+        loadSupportThreads()
         readStoreGameTraits()
         refreshRuntimes()
         importStoreGames()
         sendQueuedFeedback()
         if ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] == nil {
             countUseIfDue()
+            startCheckingForReplies()
             checkMissingGames()
             if (settings.acceptedTermsVersion ?? 0) < Terms.version {
                 // People who installed with the .pkg agreed on its licence page.

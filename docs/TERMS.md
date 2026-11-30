@@ -2,7 +2,7 @@
 
 # Alloy Terms of Use
 
-_Version 5, last updated 29 November 2026_
+_Version 5, last updated 30 November 2026_
 
 Alloy is free, open-source software made by Flake. These terms explain what it does, what it doesn't, and what you agree to by using it. They are written to be read.
 
@@ -55,6 +55,8 @@ Once a day, Alloy tells flake.co.in that it was opened, so Flake knows how many 
 After you play a game, Alloy asks whether it worked well. Only if you answer does it send anything: the game's name, your Yes or No, and, if it didn't work well, anything you write. Flake stores that with the time it arrived, not your IP address or anything else about you or your Mac, and uses it to find which games need fixing. Not Now sends nothing, and you can turn the question off in Settings.
 
 Logs and diagnostic reports stay on your Mac unless you send one. Diagnostics offers to send a report to Flake after it checks a game, and Alloy suggests it when a game keeps crashing. Only when you click Send does it go to support@flake.co.in: your Mac's model, chip and macOS version, Alloy's version, the game's name, settings and files Alloy found, the engine, the findings and the end of the game's log, plus anything you write. Reports remove your home folder path and anything that looks like a password or token, and Preview shows all of it first. Flake uses reports only to fix the problem and deletes them once it is fixed.
+
+A report carries a random key that only your Mac keeps, so Flake can reply to you under Messages and you can answer. While you have a conversation open, Alloy asks flake.co.in for replies when it opens and every few hours, sending only the report's number and that key. The server keeps a scrambled copy of the key, never anything that says who you are. A conversation stops when you remove it, when Flake deletes the report, or 60 days after its last message.
 
 For games without artwork on your Mac, Alloy looks the game's name up in Steam's store once and downloads its banner and box art. Only the name is sent. You can turn this off in Settings.
 

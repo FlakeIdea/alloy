@@ -329,19 +329,23 @@ extension AppModel {
         let report = DiagnosticReport(game: game, runtime: runtime, prefix: prefix, state: states[game.id],
                                       findings: findings[game.id] ?? DiagnosticService.preflight(game: game, runtime: runtime, prefix: prefix),
                                       log: fullLog(for: game.id))
+        let gameLog = GameOwnLog.find(executable: game.executableURL, prefix: prefix?.path, since: game.lastPlayed)
         let body = SupportReport.compose(report: report, alloyVersion: Flake.displayVersion, traits: traits[game.id] ?? scans.saved(for: game),
-                                         runtime: runtime, prefix: prefix, graphics: game.graphics)
+                                         runtime: runtime, prefix: prefix, graphics: game.graphics, gameLog: gameLog)
         return SupportReport(game: game.name, alloyVersion: Flake.displayVersion, note: note, body: body)
     }
 
     func sendDiagnostics(for game: Game, note: String, emailIfOffline: Bool = false) {
-        let report = supportReport(for: game, note: note)
+        var report = supportReport(for: game, note: note)
+        let key = SupportReplies.newKey()
+        report.replyKey = key
         diagnosticsSent[game.id] = .sending
         Task { [weak self] in
             do {
-                try await report.send(to: SupportReport.endpoint(from: FeedbackClient.builtInEndpoint))
+                let receipt = try await report.send(to: SupportReport.endpoint(from: FeedbackClient.builtInEndpoint))
+                if let id = receipt.id, receipt.replies == true { self?.startConversation(id: id, key: key, game: game) }
                 self?.diagnosticsSent[game.id] = .sent
-                if emailIfOffline { self?.showDone("Thank you", "\(game.name)'s diagnostics reached Flake. Usually problems are fixed within a week or with the next engine update.") }
+                if emailIfOffline { self?.showDone("Thank you", "\(game.name)'s diagnostics reached Flake. If Flake replies, you'll find it under Messages.") }
             } catch {
                 if emailIfOffline { self?.emailDiagnostics(for: game, note: note) }
                 self?.diagnosticsSent[game.id] = .failed(error as? SupportReport.SendError == .noAddress

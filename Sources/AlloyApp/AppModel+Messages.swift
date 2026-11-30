@@ -12,7 +12,7 @@ extension AppModel {
     var acceptedOlderTerms: Bool { (settings.acceptedTermsVersion ?? 0) > 0 && (settings.acceptedTermsVersion ?? 0) < Terms.version }
 
     /// Questions waiting under Messages from Alloy.
-    var messageCount: Int { messages.count + waitingQuestions.count }
+    var messageCount: Int { messages.count + waitingQuestions.count + unreadReplies }
 
     private var messagesFile: URL { AppSettings.supportDirectory.appendingPathComponent("messages.json") }
 

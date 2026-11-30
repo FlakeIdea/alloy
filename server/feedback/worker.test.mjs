@@ -190,7 +190,7 @@ test("diagnostics are stored and emailed to support", async () => {
   const body = "# Alloy diagnostic report\n\nGame: Cyberpunk 2077 é\n" + "log line\n".repeat(20000);
   const response = await postTo(env, "/api/feedback/diagnostics", { game: "Cyberpunk 2077", alloyVersion: "1.1", note: "Crashes with ray tracing", body });
   assert.equal(response.status, 201);
-  assert.deepEqual(await response.json(), { ok: true, emailed: true });
+  assert.deepEqual(await response.json(), { ok: true, id: 1, emailed: true, replies: false });
   assert.equal(sent.length, 1);
   assert.equal(sent[0].to, "support@flake.co.in");
   assert.match(sent[0].raw, /Subject: =\?UTF-8\?B\?/);
@@ -210,7 +210,7 @@ test("diagnostics are stored and emailed to support", async () => {
 test("diagnostics are kept even when there is no email set up, and refused when empty", async () => {
   const env = setup();
   const response = await postTo(env, "/api/feedback/diagnostics", { game: "Portal", alloyVersion: "1.1", note: "", body: "report" });
-  assert.deepEqual(await response.json(), { ok: true, emailed: false });
+  assert.deepEqual(await response.json(), { ok: true, id: 1, emailed: false, replies: false });
   assert.equal((await postTo(env, "/api/feedback/diagnostics", { game: "", body: "x" })).status, 400);
   assert.equal((await postTo(env, "/api/feedback/diagnostics", { game: "A", body: "" })).status, 400);
   assert.equal((await postTo(env, "/api/feedback/diagnostics", { game: "A", body: "x".repeat(470_000) })).status, 413);
@@ -232,4 +232,68 @@ test("worker.js is plain ASCII, so pasting it into the dashboard can't garble it
   const html = await (await worker.fetch(new Request("https://flake.co.in/api/feedback/admin",
     { headers: { Authorization: "Bearer " + TOKEN } }), setup())).text();
   assert.ok(html.includes("“Did the game work well?”") && html.includes("Didn’t work well"));
+});
+
+test("Flake can reply to a report in the Alloy that sent it, and only that Alloy can read it", async () => {
+  const env = setup();
+  const key = "k".repeat(20) + "_-" + "A1".repeat(11);   // 44 characters, like Alloy's base64url key
+  const admin = { "Content-Type": "application/json", Authorization: "Bearer " + TOKEN };
+  const sent = await postTo(env, "/api/feedback/diagnostics", { game: "Game", alloyVersion: "2.1", body: "log", replyKey: key });
+  assert.equal(sent.status, 201);
+  const { id, replies } = await sent.json();
+  assert.equal(replies, true);
+  // Only the hash is kept.
+  const stored = env.DB.sqlite.prepare("SELECT key_hash FROM threads WHERE diagnostic_id = ?").get(id);
+  assert.match(stored.key_hash, /^[0-9a-f]{64}$/);
+  assert.ok(!JSON.stringify(env.DB.sqlite.prepare("SELECT * FROM threads").all()).includes(key));
+
+  // Nothing yet; a wrong key reads nothing and is told to stop asking.
+  let check = await (await postTo(env, "/api/feedback/replies", { threads: [{ id, key }, { id, key: "x".repeat(44) }, { id: 99, key }] })).json();
+  assert.deepEqual(check, { threads: [{ id, messages: [] }], closed: [id, 99] });
+
+  // Flake replies from the admin page (password needed).
+  assert.equal((await postTo(env, `/api/feedback/diagnostics/${id}/messages`, { body: "Try Balanced mode." })).status, 401);
+  const reply = await postTo(env, `/api/feedback/diagnostics/${id}/messages`, { body: "  Try Balanced mode.\u0007 " }, admin);
+  assert.equal(reply.status, 201);
+  check = await (await postTo(env, "/api/feedback/replies", { threads: [{ id, key }] })).json();
+  assert.equal(check.threads[0].messages.length, 1);
+  assert.deepEqual({ ...check.threads[0].messages[0], createdAt: "t" }, { id: 1, from: "flake", body: "Try Balanced mode.", createdAt: "t" });
+
+  // The player answers with the key; without it, nothing is added.
+  assert.equal((await postTo(env, "/api/feedback/replies/send", { id, key: "y".repeat(44), body: "hi" })).status, 404);
+  assert.equal((await postTo(env, "/api/feedback/replies/send", { id, key, body: "   " })).status, 400);
+  assert.equal((await postTo(env, "/api/feedback/replies/send", { id, key, body: "That fixed it, thanks!" })).status, 201);
+
+  // The admin page sees the conversation and that the player wrote last.
+  const list = await (await worker.fetch(new Request("https://flake.co.in/api/feedback/diagnostics", { headers: admin }), env)).json();
+  assert.equal(list.diagnostics[0].can_reply, true);
+  assert.equal(list.diagnostics[0].message_count, 2);
+  assert.equal(list.diagnostics[0].last_from, "player");
+  const one = await (await worker.fetch(new Request(`https://flake.co.in/api/feedback/diagnostics/${id}`, { headers: admin }), env)).json();
+  assert.deepEqual(one.messages.map((m) => m.from), ["flake", "player"]);
+
+  // Deleting the report deletes the conversation, and Alloy is told it's closed.
+  await worker.fetch(new Request(`https://flake.co.in/api/feedback/diagnostics/${id}`, { method: "DELETE", headers: admin }), env);
+  check = await (await postTo(env, "/api/feedback/replies", { threads: [{ id, key }] })).json();
+  assert.deepEqual(check, { threads: [], closed: [id] });
+  assert.equal(env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM messages").get().n, 0);
+});
+
+test("reports from Alloy before 2.1 have no key and can't be answered in Alloy", async () => {
+  const env = setup();
+  const admin = { "Content-Type": "application/json", Authorization: "Bearer " + TOKEN };
+  const { id, replies } = await (await postTo(env, "/api/feedback/diagnostics", { game: "Old", body: "log" })).json();
+  assert.equal(replies, false);
+  assert.equal((await postTo(env, `/api/feedback/diagnostics/${id}/messages`, { body: "hello" }, admin)).status, 409);
+  // A malformed key is ignored rather than stored.
+  const bad = await (await postTo(env, "/api/feedback/diagnostics", { game: "Bad", body: "log", replyKey: "short" })).json();
+  assert.equal(bad.replies, false);
+});
+
+test("a conversation takes at most 30 messages from the player", async () => {
+  const env = setup();
+  const key = "Z".repeat(43);
+  const { id } = await (await postTo(env, "/api/feedback/diagnostics", { game: "G", body: "log", replyKey: key })).json();
+  for (let i = 0; i < 30; i++) assert.equal((await postTo(env, "/api/feedback/replies/send", { id, key, body: "m" + i })).status, 201);
+  assert.equal((await postTo(env, "/api/feedback/replies/send", { id, key, body: "one more" })).status, 429);
 });
