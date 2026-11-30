@@ -41,6 +41,9 @@ public final class LaunchSession: @unchecked Sendable {
     public let logFile: URL?
     public var onLine: (@Sendable (LogLine) -> Void)?
     public var onStateChange: (@Sendable (LaunchState) -> Void)?
+    /// Takes a line of the program's output for itself, before it is logged: true keeps it out of the log
+    /// (`PerformanceRecord` reads the Metal HUD's frame lines this way).
+    public var divert: (@Sendable (String) -> Bool)?
 
     private let lock = NSLock()
     private var _lines: [LogLine] = []
@@ -224,6 +227,7 @@ public final class LaunchSession: @unchecked Sendable {
     }
 
     private func append(_ stream: LogLine.Stream, _ raw: String) {
+        if stream != .alloy, let divert, divert(raw) { return }
         let text = LogRedactor.redact(raw.trimmingCharacters(in: CharacterSet(charactersIn: "\r")))
         let line: LogLine = lock.withLock {
             let line = LogLine(id: nextID, date: Date(), stream: stream, text: text)

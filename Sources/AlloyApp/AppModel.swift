@@ -425,6 +425,15 @@ final class AppModel: ObservableObject {
         let current = game.graphics.backend
         // A DirectX 12-only game doesn't start on DXMT (DirectX 10 and 11 only), however fast that is for others.
         if GraphicsDefaults.needsD3DMetal(traits.usage), choice.backend == .d3dMetal, current != .d3dMetal { return choice }
+        // A game that asked for DirectX 12 while it ran: the same, though its program also names DirectX 11.
+        if game.askedForDirectX12, !current.runsDirectX12 {
+            var dx12 = traits
+            dx12.usage = [.d3d12]
+            let forDX12 = graphicsDefault(for: game, existingPrefixID: home?.id, traits: dx12)
+            if forDX12.backend == .d3dMetal, forDX12.runtime != nil, home.map({ $0.runtimeID == forDX12.runtime?.id }) ?? true {
+                return forDX12
+            }
+        }
         // A game that ships DLSS Frame Generation, on a path without it: offered even when that path is fast.
         if choice.frameGeneration, !game.declinedFrameGeneration,
            !(capabilities(for: game)?.metalFXFrameGeneration.contains(current) == true && !game.graphics.forceDX11) {
@@ -1465,6 +1474,8 @@ final class AppModel: ObservableObject {
                               message: "Edit the game and choose an Alloy environment (prefix) to run it in.")
             return
         }
+        // A game known to need DirectX 12, on a path without it, would only show its own error: asked about first, once.
+        if extraArguments.isEmpty, askBeforeStartingWithoutDirectX12(game) { return }
         // A Steam game always starts from Alloy, never from Steam: started by Steam, it got the settings Steam was opened
         // with, Alloy lost track of it, and macOS could leave it in the background without Game Mode. When Steam isn't
         // open yet, Alloy opens it quietly first and starts the game once Steam has signed in.
@@ -1738,7 +1749,12 @@ final class AppModel: ObservableObject {
         do {
             let session = try launcher.launch(gameID: game.id, gameName: game.name, command: command)
             FreezeCapture.watch(session)
+            PerformanceRecord.watch(session, prefix: prefix(game.prefixID)?.path)
             let backendKind = game.graphics.backend
+            if !backendKind.runsDirectX12 {
+                let id = game.id
+                DirectX12Request.watch(session) { Task { @MainActor [weak self] in self?.gameAskedForDirectX12(id) } }
+            }
             let store = GameStore.store(for: game)
             let started = Date()
             let usedDLSS = game.graphics.dlss && store == nil
@@ -1752,6 +1768,10 @@ final class AppModel: ObservableObject {
                 }
                 self?.findings[game.id] = DiagnosticService.analyze(log: session.fullLog, exitState: session.state,
                                                                     requestedGraphics: backendKind)
+                // Asked for DirectX 12 and closed before the watcher's wait was over.
+                if !backendKind.runsDirectX12, DirectX12Request.unmet(in: session.fullLog.split(whereSeparator: \.isNewline)) {
+                    self?.gameAskedForDirectX12(game.id)
+                }
                 // Games downloaded while the store app was open join the library.
                 if store != nil { self?.importStoreGames() }
                 self?.offerFeedback(game, setup: setup, isStoreApp: store != nil, ended: session.state)

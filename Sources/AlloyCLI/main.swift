@@ -440,6 +440,11 @@ do {
         }
         let start = Date()
         let session = try launcher.launch(gameID: game.id, gameName: game.name, command: cmd)
+        PerformanceRecord.watch(session, prefix: p.path)
+        if !graphics.backend.runsDirectX12 {
+            let path = graphics.backend.displayName
+            DirectX12Request.watch(session) { print("[alloy] The game asked for DirectX 12, which \(path) doesn't have; use --graphics d3dMetal") }
+        }
         let state = stream(session, timeout: timeout, prefix: p)
         print("[alloy] \(state.summary) after \(Int(Date().timeIntervalSince(start)))s; log: \(session.logFile?.path ?? "-")")
         if let sp = SuperpositionResult.parse(log: session.fullLog) {

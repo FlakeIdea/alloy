@@ -68,6 +68,7 @@ extension AppModel {
         case .oldEngines: count == 1 ? "Keep It" : "Keep Them"
         case .removeEnvironment: "Keep It"
         case .missingGame: "Keep in Library"
+        case .directX12: "Not Now"
         case .crashing, .done: "Dismiss"
         }
     }
@@ -87,6 +88,9 @@ extension AppModel {
                 return fm.fileExists(atPath: game.folder.path)
             case .crashing:
                 return game(message.gameID) == nil
+            case .directX12:
+                // Gone with the game, or answered by a switch made another way.
+                return game(message.gameID).map { $0.graphics.backend.runsDirectX12 } ?? true
             case .done:
                 return true
             }

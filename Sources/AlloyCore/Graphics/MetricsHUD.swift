@@ -20,8 +20,9 @@ public enum MetricsHUD {
 
     /// Environment for a game's processes: the HUD loaded, and hidden until the shortcut shows it unless `shown`.
     /// `layerscale` adds the Retina scale under the HUD's resolution line (the MetalFX section shows when MetalFX runs).
+    /// `MTL_HUD_LOG_ENABLED` writes frame times to the game's output while the HUD is shown, for `PerformanceRecord`.
     public static func environment(shown: Bool) -> [String: String] {
-        var env = ["MTL_HUD_ENABLED": "1", "MTL_HUD_EXTRA_ELEMENTS": "layerscale"]
+        var env = ["MTL_HUD_ENABLED": "1", "MTL_HUD_EXTRA_ELEMENTS": "layerscale", "MTL_HUD_LOG_ENABLED": "1"]
         if !shown { env["MTL_HUD_HIDDEN"] = "1" }
         return env
     }

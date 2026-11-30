@@ -623,7 +623,7 @@ struct NudgeBar: View {
         switch kind {
         case .oldEngines: return .box
         case .removeEnvironment, .missingGame: return .trash
-        case .crashing: return .alert
+        case .crashing, .directX12: return .alert
         case .done: return .check
         }
     }

@@ -4,7 +4,7 @@ import AlloyCore
 
 /// A quiet question along the bottom of the window. Nothing happens unless the person clicks its button.
 struct Nudge: Identifiable, Equatable, Codable {
-    enum Kind: String, Codable { case oldEngines, removeEnvironment, missingGame, crashing, done }
+    enum Kind: String, Codable { case oldEngines, removeEnvironment, missingGame, crashing, directX12, done }
     /// Stable per question, so a dismissed one isn't asked again this session.
     let id: String
     let kind: Kind
@@ -60,6 +60,8 @@ extension AppModel {
             let count = failedStarts[game.id] ?? CrashStreak.threshold
             sendDiagnostics(for: game, note: "Sent from Alloy's suggestion after \(game.name) didn't open \(count) times in a row.",
                             emailIfOffline: true)
+        case .directX12:
+            acceptDirectX12(nudge.gameID)
         case .done:
             break
         }

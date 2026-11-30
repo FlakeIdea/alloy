@@ -20,6 +20,8 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
     public var confirmedExecutableFingerprint: String?
     /// The person chose "Not now" on the frame-generation offer, so the game page doesn't offer it again.
     public var declinedFrameGeneration = false
+    /// The game asked for DirectX 12 on a graphics path without it (`DirectX12Request`), so it needs D3DMetal.
+    public var askedForDirectX12 = false
     /// A Windows app (an editor, a utility, a launcher for something else) rather than a game: opened, not played, and
     /// without game graphics modes or DLSS.
     public var isApp = false
@@ -79,6 +81,7 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
         lastPlayed = try c.decodeIfPresent(Date.self, forKey: .lastPlayed)
         confirmedExecutableFingerprint = try c.decodeIfPresent(String.self, forKey: .confirmedExecutableFingerprint)
         declinedFrameGeneration = try c.decodeIfPresent(Bool.self, forKey: .declinedFrameGeneration) ?? false
+        askedForDirectX12 = try c.decodeIfPresent(Bool.self, forKey: .askedForDirectX12) ?? false
         isApp = try c.decodeIfPresent(Bool.self, forKey: .isApp) ?? false
         customDLLs = try c.decodeIfPresent([CustomDLL].self, forKey: .customDLLs) ?? []
         scrollSpeedPercent = try c.decodeIfPresent(Int.self, forKey: .scrollSpeedPercent) ?? ScrollSpeed.standard

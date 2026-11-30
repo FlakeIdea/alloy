@@ -74,7 +74,7 @@ struct GameDetailView: View {
                 }
                 ProblemsCard(game: game)
                 AntiCheatNote(names: model.antiCheat[game.id] ?? [])
-                if let traits, GraphicsDefaults.needsD3DMetal(traits.usage), !model.canUseD3DMetal(game) {
+                if model.needsDirectX12(game), !game.graphics.backend.runsDirectX12, !model.canUseD3DMetal(game) {
                     DirectX12Note(game: game)
                 }
                 GraphicsCard(game: game)

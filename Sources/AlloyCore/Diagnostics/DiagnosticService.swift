@@ -243,6 +243,18 @@ public enum DiagnosticService {
                 if findings[finding.id] == nil { findings[finding.id] = finding }
             }
         }
+        // DirectX 12 asked for on a path without it, and no DirectX 11 device after: the game's own error box never
+        // reaches the log, so this is the only sign (DirectX12Request).
+        if requestedGraphics?.runsDirectX12 != true, findings.values.allSatisfy({ $0.kind != .directX12Unsupported }),
+           DirectX12Request.unmet(in: log.split(whereSeparator: \.isNewline)) {
+            var f = DiagnosticFinding(kind: .directX12Unsupported, severity: .warning,
+                                      title: "The game asked for DirectX 12, which this graphics path doesn't have",
+                                      detail: "It tried to start with DirectX 12 and made no DirectX 11 device instead, so it can't run this way. Its own error message, if it showed one, doesn't reach this log.",
+                                      suggestion: "Switch the game to D3DMetal, Apple's DirectX 12 layer. If it isn't on this Mac yet, add it from Apple's Game Porting Toolkit.",
+                                      subject: "dx12", evidence: log.split(whereSeparator: \.isNewline).last(where: { DirectX12Request.isRequest(String($0)) }).map(String.init))
+            f.fixes = [.addD3DMetal]
+            findings[f.id] = f
+        }
         // Wine also logs failed large allocations that a game recovers from; after a clean exit they meant nothing.
         if exitState == .exited(code: 0) { findings = findings.filter { $0.value.kind != .outOfMemory } }
         // A specific explanation replaces the general "crashed" one for the same crash.
@@ -395,6 +407,8 @@ public struct DiagnosticReport: Sendable {
     public var state: LaunchState?
     public var findings: [DiagnosticFinding]
     public var logTail: [String]
+    /// `PerformanceRecord` rows from the whole log, not only its tail.
+    public var duringPlay: [String]
 
     public init(game: Game?, runtime: WineRuntime?, prefix: WinePrefix?, state: LaunchState?,
                 findings: [DiagnosticFinding], log: String, tailLines: Int = 400) {
@@ -403,7 +417,11 @@ public struct DiagnosticReport: Sendable {
         self.prefix = prefix
         self.state = state
         self.findings = findings
-        self.logTail = Array(log.split(whereSeparator: \.isNewline).suffix(tailLines).map { LogRedactor.redact(String($0)) })
+        let lines = log.split(whereSeparator: \.isNewline)
+        self.duringPlay = PerformanceRecord.timeline(in: lines)
+        // The rows have their own section.
+        self.logTail = Array(lines.filter { !$0.contains("[Alloy] " + PerformanceRecord.marker) }.suffix(tailLines)
+            .map { LogRedactor.redact(String($0)) })
         self.system = DiagnosticReport.systemInfo()
     }
 
@@ -441,6 +459,10 @@ public struct DiagnosticReport: Sendable {
             out += "\n## Prefix\n- \(prefix.name) (\(prefix.origin.rawValue), \(prefix.architecture))\n- Path: \(LogRedactor.redact(prefix.path.path))\n"
         }
         if let state { out += "\n## Result\n- \(state.summary)\n" }
+        if !duringPlay.isEmpty {
+            out += "\n## During play\nEvery \(Int(PerformanceRecord.rowSpacing)) s, and when something changed sharply. FPS is measured only while metrics are shown.\n```\n"
+            out += duringPlay.joined(separator: "\n") + "\n```\n"
+        }
         out += "\n## Findings\n"
         if findings.isEmpty { out += "- None\n" }
         for f in findings {
