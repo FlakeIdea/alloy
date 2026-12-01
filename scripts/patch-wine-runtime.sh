@@ -12,7 +12,9 @@
 #    cursor the game hid from coming back over it, and scales a game's picture smoothly when it is stretched to the
 #    screen by an uneven ratio (fullscreen at a resolution other than the display's);
 #  - ntdll.so, which starts each Windows program from a small app bundle in the games category, so macOS turns on
-#    Game Mode for it.
+#    Game Mode for it, and reports the Mac's real processor speed;
+#  - wineserver, which saves the registry from a child process, and with ntdll.so takes a thread's msync wait back
+#    out of the server's lists when the thread stops waiting early (a leak that filled the server's pool).
 #
 #   scripts/patch-wine-runtime.sh <crossover-sources-26.3.0.tar.gz> <runtime-dir>...
 #
@@ -102,13 +104,16 @@ case "$mvk" in *" "*) echo "The work folder $work must not contain spaces (set A
 
 echo "Configuring Wine $version (log: $build/configure.log)"
 mkdir -p "$build"
-# 32-bit libraries with SSE2 math, as in scripts/build-wine.sh (x87 math is very slow under Rosetta 2).
+# 32-bit libraries with SSE2 math, as in scripts/build-wine.sh (x87 math is very slow under Rosetta 2). The prefix is
+# build-wine.sh's too: ntdll.so and wineserver keep it as a fallback path, so with it they build identical to the
+# engine's.
 (cd "$build" && i386_CFLAGS="-g -O2 -msse2 -mfpmath=sse" GNUTLS_CFLAGS="-I$deps/include" GNUTLS_LIBS="-L$deps/lib -lgnutls" \
     GSTREAMER_CFLAGS="-I$gst/include/gstreamer-1.0 -I$gst/include/glib-2.0 -I$gst/lib/glib-2.0/include" \
     GSTREAMER_LIBS="-L$gst/lib -lgstvideo-1.0 -lgstaudio-1.0 -lgsttag-1.0 -lgstbase-1.0 -lgstreamer-1.0 -lgobject-2.0 -lglib-2.0" \
     LDFLAGS="-mmacosx-version-min=11.0 -L$mvk -Wl,-rpath,@loader_path/../../ -Wl,-rpath,@loader_path/../../external" \
-    "$src/configure" --host=x86_64-apple-darwin --enable-archs=i386,x86_64 --disable-tests \
-    --without-x --without-wayland --without-alsa --without-oss --without-pulse --without-capi --without-dbus \
+    "$src/configure" --prefix=/tmp/alloy-build/install --host=x86_64-apple-darwin --enable-archs=i386,x86_64 \
+    --disable-tests --without-x --without-wayland --without-alsa --without-oss --without-pulse --without-capi \
+    --without-dbus \
     --without-gphoto --without-gssapi --without-krb5 --without-netapi --without-pcap --without-pcsclite \
     --without-sane --without-udev --without-unwind --without-usb --without-v4l2 --with-gstreamer \
     --without-sdl --without-cups --without-ffmpeg --without-inotify --without-opencl --without-freetype \
@@ -120,11 +125,11 @@ grep -q 'checking for gst_pad_new in -lgstreamer-1.0... yes' "$build/configure.l
 grep -q '^#define SONAME_LIBVULKAN "libMoltenVK.dylib"' "$build/include/config.h" ||
     { echo "Wine's configure did not pick up MoltenVK; see $build/configure.log" >&2; exit 1; }
 
-echo "Building kernelbase, bcrypt, secur32, winegstreamer, winemac and ntdll (log: $build/make.log)"
+echo "Building kernelbase, bcrypt, secur32, winegstreamer, winemac, ntdll and wineserver (log: $build/make.log)"
 products=(dlls/kernelbase/x86_64-windows/kernelbase.dll dlls/kernelbase/i386-windows/kernelbase.dll
           dlls/bcrypt/bcrypt.so dlls/secur32/secur32.so
           dlls/winegstreamer/x86_64-windows/winegstreamer.dll dlls/winegstreamer/i386-windows/winegstreamer.dll
-          dlls/winegstreamer/winegstreamer.so dlls/winemac.drv/winemac.so dlls/ntdll/ntdll.so)
+          dlls/winegstreamer/winegstreamer.so dlls/winemac.drv/winemac.so dlls/ntdll/ntdll.so server/wineserver)
 make -C "$build" -j"$jobs" "${products[@]}" > "$build/make.log" 2>&1 ||
     { grep -m10 -E " error:|\*\*\*" "$build/make.log" >&2; echo "Build failed; see $build/make.log" >&2; exit 1; }
 
@@ -161,6 +166,7 @@ for rt in "$@"; do
     install_file "$rt" "$build/dlls/winegstreamer/winegstreamer.so" lib/wine/x86_64-unix/winegstreamer.so
     install_file "$rt" "$build/dlls/winemac.drv/winemac.so" lib/wine/x86_64-unix/winemac.so
     install_file "$rt" "$build/dlls/ntdll/ntdll.so" lib/wine/x86_64-unix/ntdll.so
+    install_file "$rt" "$build/server/wineserver" bin/wineserver
     # GLib and GStreamer next to libgnutls (winegstreamer.so's rpath), plugins in lib/gstreamer-1.0, which Alloy
     # passes to GStreamer as its plugin path. Only real files are copied; the libraries refer to each other by name.
     mkdir -p "$rt/wine/lib/gstreamer-1.0"

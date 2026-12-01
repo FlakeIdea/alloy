@@ -90,7 +90,9 @@ fi
 archive="$out/$folder.tar.xz"
 echo "Compressing to $archive…"
 installed=$(( $(du -sk "$stage/$folder" | awk '{print $1}') * 1024 ))
-tar -C "$stage" --options xz:compression-level=6,xz:threads=0 -cJf "$archive" "$folder"
+# tar records each file's owner by name; a neutral one keeps the account name out of the package too.
+tar -C "$stage" --uid 0 --gid 0 --uname alloy --gname alloy --options xz:compression-level=6,xz:threads=0 \
+  -cJf "$archive" "$folder"
 sha=$(shasum -a 256 "$archive" | awk '{print $1}')
 bytes=$(stat -f %z "$archive")
 

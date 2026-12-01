@@ -880,3 +880,39 @@ buffers busy, each buffer read back and compared with a copy kept by the test) r
 32-bit program on -10 with 0 mismatches and no GL errors; in a traced run 685 of 1213 unsynchronized maps skipped the
 query. The 32-bit test still runs at about 60% of the 64-bit one at 6000 draws; the rest of that gap isn't measured
 yet. Not tested: any real 32-bit game.
+
+## MSync: "node memory pool exhausted" (engine dxmt-0.80-cx26.3-11, 2026-12-01)
+
+Reported from a diagnostic report (10 Beautiful Postcards through Steam, DXMT, engine -10, M3 MacBook Air): its last
+400 log lines were all `msync: warn: node memory pool exhausted`.
+
+**Cause.** A wait on several objects (`WaitForMultipleObjects`, and every alertable wait, which also waits on the
+thread's APC object) sends its registration to the wineserver and spins until the server has handled it. If one of
+the objects was signalled during that spin, ntdll went back to try the objects again without telling the server. The
+server still handled the registration afterwards and put the thread on each object's wait list, and nothing took
+those entries out. Their pool holds 524,288; past that each new entry is a separate allocation and a warning line,
+the lists keep growing, and every wait that walks them gets slower. The server also missed the first object when it
+found the second one already signalled (`i > 1` where `i > 0` was meant).
+
+**Fixed in engine package -11.** `patches/wine/0015`: ntdll sends the same removal it sends after a normal wake, and
+the server's off-by-one is corrected. Package -11 is -10 with only `ntdll.so` and `wineserver` rebuilt; built without
+0015 in the same folder and with the same flags, both files came out byte-identical to -10's.
+
+Test Mac: M4 MacBook Pro on the charger, -10 and -11 unpacked from their packages (and -11 also installed through
+`alloyctl install-runtime` from a local server), runs alternated, `Tests/engine/run.sh`. Waits per run moved with how
+busy the Mac was, so the ranges are wide; in every back-to-back pair -11 completed 1.6 to 2.2 times as many:
+
+| 15 s, 4 threads (`waitrace`) | -10 | -11 |
+|---|---|---|
+| 64-bit: waits | 0.73–1.45 million | 1.21–3.13 million |
+| 64-bit: pool warnings | 1.1–3.8 million | 0 |
+| 64-bit: threads stopped in | 64–569 ms | 51–61 ms |
+| 32-bit: waits | 1.29–1.37 million | 2.32–2.36 million |
+| 32-bit: pool warnings | 3.4–3.7 million | 0 |
+
+`waitcheck` (semaphore tokens neither lost nor duplicated over 400,000 waits, a mutex taken through multi-object waits
+keeping a counter exact, 1,000 APCs delivered to alertable waits) passes on both, 64- and 32-bit. Steam (a copy of a
+signed-in environment, games left out) ran 2.5 minutes on each with no warnings, MSync errors or crashes; idle Steam
+doesn't trigger the leak, so in the report it most likely came from the game. Not tested: the game in the report.
+Until -11 is installed, setting the game's Synchronisation to Off (with Steam quit first, since every program in an
+environment shares the server) avoids it.
