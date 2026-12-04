@@ -916,3 +916,36 @@ signed-in environment, games left out) ran 2.5 minutes on each with no warnings,
 doesn't trigger the leak, so in the report it most likely came from the game. Not tested: the game in the report.
 Until -11 is installed, setting the game's Synchronisation to Off (with Steam quit first, since every program in an
 environment shares the server) avoids it.
+
+## Chromium games: an empty window (Alloy 2.1.3, 2026-12-04)
+
+A user's report from Disillusion ST (Steam app 2775370, engine -11, M3 MacBook Air): the game started, its music
+played and it took input, but the window showed only its title bar and buttons with nothing behind them, and full
+screen was blank. The log had `err: CreateSwapChain: cross-process swapchain not supported yet` from DXMT, then
+`eglCreateWindowSurface failed with error EGL_BAD_ALLOC` from Chromium.
+
+Cause: the game is built on Chromium (NW.js runs RPG Maker MV and MZ games; Electron runs others). Chromium draws in
+a separate GPU process into the window its main process owns. DXMT refuses a swapchain for another process's window
+(`src/d3d11/d3d11_swapchain.cpp` in v0.80), and Wine's Mac driver can't show drawing from another process anyway, so
+nothing reaches the window. Steam's window has the same cause; the engine starts its web helper with
+`--in-process-gpu --disable-gpu` (`patches/wine/0001`).
+
+Fix: when the program Alloy starts sits next to NW.js's `nw.dll` or `nw_elf.dll`, or next to Electron's
+`resources/app.asar` (or `resources/app/package.json`), `icudtl.dat` and a V8 snapshot, Alloy adds `--in-process-gpu`
+to its arguments (`ChromiumGame`), unless the game's own arguments already choose (`--in-process-gpu`,
+`--disable-gpu`, `--single-process`). Chromium then draws in the process that owns the window, on the GPU. Programs
+that only embed Chromium for menus (CEF, `libcef.dll`) draw their own frames and are left alone. Diagnostics explains
+the DXMT line and points to the switch for a game Alloy doesn't recognise.
+
+Tested on an M4 MacBook Pro with engine -11 on DXMT, using NW.js 0.55.0 (laid out as RPG Maker games ship it, with
+`nw.exe` renamed `Game.exe`) and a WebGL test page:
+
+| Start | DXMT error | WebGL renderer | Frame rate (120 Hz display) | Window |
+|---|---|---|---|---|
+| As before | Yes, with `EGL_BAD_ALLOC` | ANGLE on DXMT | 117 | Title bar only, see-through |
+| `--in-process-gpu` (through Alloy's own launch code) | None | ANGLE on DXMT | 116 to 117 | Page drawn |
+| `--in-process-gpu --disable-gpu` | None | SwiftShader (CPU) | 116 | Not checked |
+| `--disable-gpu` | None | SwiftShader (CPU) | 116 | Not checked |
+
+The window was checked with a capture of that window alone. Not tested: Disillusion ST itself, an Electron game, and
+graphics paths other than DXMT.

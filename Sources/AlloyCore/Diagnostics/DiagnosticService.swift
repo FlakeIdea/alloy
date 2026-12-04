@@ -194,6 +194,14 @@ public enum DiagnosticService {
              "DXMT reported that this Mac cannot run the MetalFX spatial scaler, so frames are shown at the game's own size.",
              "Turn off MetalFX upscaling for this game.", "metalfx-spatial")
         },
+        // Chromium's GPU process drawing into the main process's window (ChromiumGame).
+        Rule(kind: .runtimeLimitation, severity: .warning,
+             pattern: regex(#"CreateSwapChain: cross-process swapchain not supported"#)) { _, _ in
+            ("The game's picture can't reach its window",
+             "The game draws from a separate helper process, as games built on Chromium (NW.js, used by RPG Maker, or Electron) do, and that drawing can't be shown in a window another process owns. The window stays empty or see-through while the game runs and plays sound.",
+             "Alloy starts NW.js and Electron games it recognises with --in-process-gpu, which fixes this. If this game wasn't recognised, add --in-process-gpu to its Launch arguments on the game's page.",
+             "cross-process-swapchain")
+        },
     ]
 
     /// Plain-English explanation of a Windows crash Wine reported, by kind of exception.

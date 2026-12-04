@@ -434,6 +434,11 @@ public struct WineBackend: CompatibilityBackend {
 
         var args = [game.executableURL.path] + game.arguments
         if g.forceDX11 && !game.arguments.contains(where: { $0.lowercased() == "-dx11" }) { args.append("-dx11") }
+        // Chromium games (NW.js, Electron) otherwise draw from another process, which never reaches the window.
+        if let chromium = ChromiumGame.extraArguments(for: game.executableURL, arguments: game.arguments) {
+            args += chromium.arguments
+            notes.append(ChromiumGame.note(gameName: game.name, runtime: chromium.runtime))
+        }
         var command = LaunchCommand(executable: files.wineBinary, arguments: args, environment: env,
                                     workingDirectory: game.executableURL.deletingLastPathComponent(), waitsForChildProcesses: true)
         command.notes = notes
