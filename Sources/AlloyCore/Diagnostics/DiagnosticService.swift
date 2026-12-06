@@ -202,6 +202,14 @@ public enum DiagnosticService {
              "Alloy starts NW.js and Electron games it recognises with --in-process-gpu, which fixes this. If this game wasn't recognised, add --in-process-gpu to its Launch arguments on the game's page.",
              "cross-process-swapchain")
         },
+        // Chromium 63 and older showing frames through DirectComposition, which Wine doesn't have (ChromiumGame).
+        Rule(kind: .runtimeLimitation, severity: .warning,
+             pattern: regex(#"SwapChain11::reset.*HRESULT: 0x80004001"#)) { _, _ in
+            ("The game's old Chromium can't show its picture",
+             "The game is built on an old version of Chromium (NW.js 0.27 or older, or Electron 2 or older) that shows its picture through Windows' DirectComposition, which Wine doesn't have. The window stays black or white, and some of these games close themselves after a few seconds.",
+             "Alloy starts the old NW.js and Electron games it recognises with --disable-direct-composition, which fixes this. If this game wasn't recognised, add --in-process-gpu --disable-direct-composition to its Launch arguments on the game's page.",
+             "direct-composition")
+        },
     ]
 
     /// Plain-English explanation of a Windows crash Wine reported, by kind of exception.

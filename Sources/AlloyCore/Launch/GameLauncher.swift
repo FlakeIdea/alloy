@@ -92,17 +92,34 @@ public final class LaunchSession: @unchecked Sendable {
         env.merge(command.environment) { _, new in new }
         process.environment = env
 
-        let out = Pipe(), err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        process.standardInput = FileHandle.nullDevice
         if let logFile {
             try? FileManager.default.createDirectory(at: logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             FileManager.default.createFile(atPath: logFile.path, contents: nil)
             logHandle = try? FileHandle(forWritingTo: logFile)
         }
-        attach(out.fileHandleForReading, stream: .stdout)
-        attach(err.fileHandleForReading, stream: .stderr)
+        // The parent's copies of the ends the process writes to: closed once it runs, so only it holds them.
+        let closeChildEnds: () -> Void
+        let files = command.outputToFiles ? try? OutputFiles() : nil
+        if let files {
+            process.standardOutput = files.outWriter
+            process.standardError = files.errWriter
+            process.standardInput = files.lifeReader
+            tail(files.outReader, stream: .stdout, files: files)
+            tail(files.errReader, stream: .stderr, files: files)
+            files.removeWhenRead()
+            closeChildEnds = files.closeChildEnds
+        } else {
+            let out = Pipe(), err = Pipe()
+            process.standardOutput = out
+            process.standardError = err
+            process.standardInput = FileHandle.nullDevice
+            attach(out.fileHandleForReading, stream: .stdout)
+            attach(err.fileHandleForReading, stream: .stderr)
+            closeChildEnds = {
+                try? out.fileHandleForWriting.close()
+                try? err.fileHandleForWriting.close()
+            }
+        }
 
         exitGroup.enter()
         logWriters.enter()
@@ -129,8 +146,8 @@ public final class LaunchSession: @unchecked Sendable {
         } catch {
             process.terminationHandler = nil
             // Lets the reader threads see EOF instead of blocking forever; the log closes once they have.
-            try? out.fileHandleForWriting.close()
-            try? err.fileHandleForWriting.close()
+            closeChildEnds()
+            files?.end()
             exitGroup.leave()
             let state = LaunchState.failed(error.localizedDescription)
             append(.alloy, "[Alloy] \(state.summary)")
@@ -139,6 +156,10 @@ public final class LaunchSession: @unchecked Sendable {
             throw AlloyError.launchFailed(error.localizedDescription)
         }
         setState(.running(pid: process.processIdentifier))
+        if let files {
+            closeChildEnds()
+            files.watchForEnd()
+        }
     }
 
     /// Adds an Alloy line to the session's log.
@@ -194,6 +215,39 @@ public final class LaunchSession: @unchecked Sendable {
                     continue
                 } else {
                     break
+                }
+            }
+            withExtendedLifetime(handle) {}
+        }
+    }
+
+    /// Reads a file the process writes its output to, as it grows, until every process holding the session's input
+    /// pipe has exited and what they wrote has been read.
+    private func tail(_ handle: FileHandle, stream: LogLine.Stream, files: OutputFiles) {
+        readers.enter()
+        logWriters.enter()
+        files.tails.enter()
+        let group = logWriters
+        Thread.detachNewThread { [weak self] in
+            defer { self?.readers.leave(); group.leave(); files.tails.leave() }
+            let fd = handle.fileDescriptor
+            var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+            var readAfterEnd = false
+            while true {
+                let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+                if count > 0 {
+                    self?.ingest(Data(buffer[..<count]), stream: stream)
+                    readAfterEnd = false
+                } else if count < 0 && errno == EINTR {
+                    continue
+                } else if count < 0 {
+                    break
+                } else if files.ended {
+                    // One more read after the end was seen, for anything written just before it.
+                    if readAfterEnd { break }
+                    readAfterEnd = true
+                } else {
+                    usleep(50_000)
                 }
             }
             withExtendedLifetime(handle) {}
@@ -256,6 +310,80 @@ public final class LaunchSession: @unchecked Sendable {
     private func setState(_ state: LaunchState) {
         lock.withLock { _state = state }
         onStateChange?(state)
+    }
+}
+
+/// Output files and the input pipe of a session with `LaunchCommand.outputToFiles`. Every process of the game
+/// inherits the pipe's read end as its standard input; when the last one exits, the write end Alloy keeps reports
+/// EOF, which is how the session knows the game has ended without a pipe on its output. The files are deleted once
+/// both have been read to the end.
+private final class OutputFiles: @unchecked Sendable {
+    let folder: URL
+    let outWriter: FileHandle, errWriter: FileHandle
+    let outReader: FileHandle, errReader: FileHandle
+    let lifeReader: FileHandle, lifeWriter: FileHandle
+    let tails = DispatchGroup()
+    private let lock = NSLock()
+    private var _ended = false
+
+    var ended: Bool { lock.withLock { _ended } }
+
+    init() throws {
+        let fm = FileManager.default
+        folder = fm.temporaryDirectory.appendingPathComponent("alloy-output-\(UUID().uuidString)")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let out = folder.appendingPathComponent("stdout.log"), err = folder.appendingPathComponent("stderr.log")
+        fm.createFile(atPath: out.path, contents: nil)
+        fm.createFile(atPath: err.path, contents: nil)
+        outWriter = try FileHandle(forWritingTo: out)
+        errWriter = try FileHandle(forWritingTo: err)
+        outReader = try FileHandle(forReadingFrom: out)
+        errReader = try FileHandle(forReadingFrom: err)
+        let pipe = Pipe()
+        lifeReader = pipe.fileHandleForReading
+        lifeWriter = pipe.fileHandleForWriting
+    }
+
+    /// Closes the files and deletes them once both readers have finished. Call after they have started.
+    func removeWhenRead() {
+        let folder = self.folder, readers = [outReader, errReader]
+        tails.notify(queue: .global()) {
+            for handle in readers { try? handle.close() }
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    func closeChildEnds() {
+        try? outWriter.close()
+        try? errWriter.close()
+        try? lifeReader.close()
+    }
+
+    /// Waits on its own thread until no process holds the input pipe's read end any more.
+    func watchForEnd() {
+        let fd = lifeWriter.fileDescriptor
+        Thread.detachNewThread { [self] in
+            let queue = kqueue()
+            if queue >= 0 {
+                var change = kevent(ident: UInt(fd), filter: Int16(EVFILT_WRITE), flags: UInt16(EV_ADD | EV_CLEAR),
+                                    fflags: 0, data: 0, udata: nil)
+                if kevent(queue, &change, 1, nil, 0, nil) == 0 {
+                    var event = kevent()
+                    while true {
+                        let n = kevent(queue, nil, 0, &event, 1, nil)
+                        if n < 0 && errno == EINTR { continue }
+                        if n <= 0 || event.flags & UInt16(EV_EOF) != 0 { break }
+                    }
+                }
+                close(queue)
+            }
+            end()
+        }
+    }
+
+    func end() {
+        lock.withLock { _ended = true }
+        try? lifeWriter.close()
     }
 }
 

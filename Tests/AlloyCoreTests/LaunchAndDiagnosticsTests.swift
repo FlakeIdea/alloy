@@ -62,6 +62,45 @@ import Testing
         #expect(texts.last == "[Alloy] Exited normally (code 0)")
     }
 
+    /// Electron games write to files instead of pipes; the session still runs until the game's last process exits,
+    /// with every line read, both streams kept apart, and the files removed afterwards.
+    @Test func outputToFilesRunsUntilChildProcessesExit() throws {
+        let dir = TempDir()
+        var command = LaunchCommand(executable: URL(fileURLWithPath: "/bin/sh"),
+                                    arguments: ["-c", "(sleep 2; echo game-out; echo game-err >&2; test -p /dev/stdin && echo input-is-a-pipe) <&0 & echo launcher-done; [ -f /dev/stdout ] && echo output-is-a-file"],
+                                    workingDirectory: dir.url, waitsForChildProcesses: true)
+        command.outputToFiles = true
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? []).filter { $0.hasPrefix("alloy-output-") }
+        let session = LaunchSession(command: command, logFile: dir.url.appendingPathComponent("files.log"))
+        try session.start()
+        Thread.sleep(forTimeInterval: 1)
+        #expect(session.state.isRunning && session.launcherHasExited)
+        #expect(session.waitUntilExit(timeout: 10) == .exited(code: 0))
+        let lines = session.lines
+        #expect(lines.contains { $0.text == "launcher-done" && $0.stream == .stdout })
+        #expect(lines.contains { $0.text == "output-is-a-file" })
+        #expect(lines.contains { $0.text == "game-out" && $0.stream == .stdout })
+        #expect(lines.contains { $0.text == "game-err" && $0.stream == .stderr })
+        #expect(lines.contains { $0.text == "input-is-a-pipe" })
+        #expect(lines.last?.text == "[Alloy] Exited normally (code 0)")
+        let deadline = Date().addingTimeInterval(3)
+        var after: Set<String> = []
+        repeat {
+            after = Set((try? FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? []).filter { $0.hasPrefix("alloy-output-") }
+            if after.subtracting(before).isEmpty { break }
+            usleep(50_000)
+        } while Date() < deadline
+        #expect(after.subtracting(before).isEmpty)
+    }
+
+    @Test func outputToFilesWhenTheProgramCantStart() {
+        var command = LaunchCommand(executable: URL(fileURLWithPath: "/nonexistent/program"), arguments: [])
+        command.outputToFiles = true
+        let session = LaunchSession(command: command, logFile: nil)
+        #expect(throws: (any Error).self) { try session.start() }
+        if case .failed = session.waitUntilExit(timeout: 5) {} else { Issue.record("expected a failed start") }
+    }
+
     @Test func preservesWorkingDirectoryAndEnvironment() throws {
         let dir = TempDir()
         let command = LaunchCommand(executable: URL(fileURLWithPath: "/bin/sh"),

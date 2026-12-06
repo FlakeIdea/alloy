@@ -11,6 +11,10 @@ public struct LaunchCommand: Equatable, Sendable {
     public var waitsForChildProcesses: Bool
     /// Plain-English notes about how this start differs from the game's settings, written to the session log.
     public var notes: [String] = []
+    /// The game's output goes to files that Alloy reads as they grow, instead of pipes, and the end of the session is
+    /// seen on a pipe given as its input. Electron's Node.js (Electron 45, Node 24) stops at its first write to a pipe
+    /// under Wine ("open EBADF", or a silent hang), but writes to a file normally (`ChromiumGame`).
+    public var outputToFiles = false
 
     public init(executable: URL, arguments: [String], environment: [String: String] = [:], workingDirectory: URL? = nil,
                 waitsForChildProcesses: Bool = false) {

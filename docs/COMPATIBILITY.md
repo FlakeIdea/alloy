@@ -949,3 +949,67 @@ Tested on an M4 MacBook Pro with engine -11 on DXMT, using NW.js 0.55.0 (laid ou
 
 The window was checked with a capture of that window alone. Not tested: Disillusion ST itself, an Electron game, and
 graphics paths other than DXMT.
+
+## Chromium games: old NW.js and Electron, and every version since (Alloy 2.1.4, 2026-12-06)
+
+A user's report from Dujanah (Steam app 681240) on Alloy 2.1.3: the game ran for about ten seconds and then closed
+itself. The log showed Alloy's `--in-process-gpu` on its command line, ten `eglCreateWindowSurface failed with error
+EGL_BAD_ALLOC` lines, then `FATAL:browser_process_impl.cc(1344) Check failed`. The line numbers match NW.js 0.23.
+
+Cause: Chromium 63 and older (NW.js 0.27 and older, Electron 2 and older) show their picture through DirectComposition,
+which Wine doesn't have. ANGLE's swap chain fails (`rx::SwapChain11::reset … HRESULT: 0x80004001`) and the window
+stays black or white. With the GPU in the main process, some of these games then stop themselves. Chromium 64 and
+newer check for DirectComposition themselves and fall back to an ordinary swap chain.
+
+Fix: for Chromium 63 and older Alloy also adds `--disable-direct-composition` (`ChromiumGame`), unless the game's own
+arguments have it. Alloy reads Chromium's version from its version string in `nw.dll` (NW.js) or the program itself
+(Electron). It reads only builds without `v8_context_snapshot.bin`, because every build that has that file is newer.
+Each file is read once per run of Alloy (about 50 to 175 ms on an M4). If the version can't be read, Alloy leaves
+the switch out, as in 2.1.3. Diagnostics explains the `SwapChain11` line and points to the switches for a game Alloy
+doesn't recognise.
+
+The switch is not given to newer versions. On Chromium 64 to 69 it shifts the colours of the whole picture: the test
+page's background (25,77,203) came out as (2,20,154) on NW.js 0.28 and 0.29, and as (8,47,255) on 0.33. Those
+versions run many RPG Maker MV games.
+
+Tested on an M4 MacBook Pro (120 Hz display) with engine -11 on DXMT, using a WebGL test page laid out as RPG Maker
+games ship NW.js (`nw.exe` renamed `Game.exe`), or as an Electron app in `resources/app`. Each window was captured
+alone and its pixels checked:
+
+| Runtime (Chromium) | No switch | `--in-process-gpu` | `--in-process-gpu --disable-direct-composition` |
+|---|---|---|---|
+| NW.js 0.23.7 (59) | Black, `EGL_BAD_ALLOC` | Black, `EGL_BAD_ALLOC` | Right, 65 to 118 FPS |
+| NW.js 0.26.6 (62) | Black | Black | Right |
+| NW.js 0.27.5 (63) | Not run | Black | Right, 118 FPS |
+| Electron 2.0.18 (61) | White | White | Right, 118 FPS |
+| NW.js 0.28.3 (64) | Not run | Right | Wrong colours |
+| NW.js 0.29.4 (65) | Right | Right | Wrong colours |
+| NW.js 0.33.4 (69) | Right | Right | Wrong colours |
+| NW.js 0.55.0 (92) | Empty, DXMT cross-process error | Right | Right |
+| NW.js 0.80.0, 0.100.0 (117, 137) | Black | Right, 116 to 118 FPS | Not run |
+| NW.js 0.110.0, 0.119.0, 0.120.0 (147, 156, 157) | Not run | Right, 113 to 119 FPS | Not run |
+| NW.js 0.121.0 (158, newest) | Black | Right, 115 FPS | Not run |
+| Electron 38.8.6 (140) | Not run | Right, 118 FPS | Not run |
+| Electron 45.6.1 (156, newest) | Black | Right, 119 FPS | Not run |
+
+WebGL ran on the GPU through DXMT in every run (`ANGLE … Apple M4 … Direct3D11`). Electron 45 and NW.js 0.121 first
+showed a black or hidden window in runs made while something else may have covered the screen. Every run of them
+since, including a fresh copy of NW.js 0.121, drew correctly, so those early runs aren't counted above.
+
+Electron 45 found a second problem, unrelated to graphics. When Alloy started it, it stopped at once with
+`Uncaught Error: open EBADF` while Node.js started. Alloy reads a game's output through pipes, and under Wine
+Electron 45's Node.js (24) fails on a pipe: on stderr it stops at start, and on stdout it hangs at its first
+`console.log`. Electron 38 and 2 ran with pipes. With regular files as stdout and stderr, Electron 45 ran, logged
+and drew. A socket failed like a pipe. A terminal (pty) worked, but macOS drops what's still buffered in a pty once
+the program closes, which would lose a crashing game's last lines.
+
+Fix: for NW.js and Electron games Alloy now gives the game two temporary files as stdout and stderr and reads them as
+they grow (`LaunchCommand.outputToFiles`). Alloy knows a game has ended through a pipe given as its standard input:
+every process of the game inherits it and never reads it, and the end Alloy keeps reports EOF when the last one has
+exited, which is how the pipes worked before. The files are deleted once read. Other games keep pipes. Through
+alloyctl, Electron 45 then drew, logged all 31 of its lines, and its session ended when it quit. The other eight
+runtimes in the table drew correctly through alloyctl with the switches above, with no temporary files left after.
+
+Not covered: a game started with the Play button inside Steam's own window, because Alloy doesn't build that command
+line. Games in Alloy's library, including Steam games, start through Alloy and get the switches. Not tested: Dujanah
+itself, other graphics paths than DXMT, and 32-bit NW.js builds.
