@@ -7,7 +7,7 @@ struct DiagnosticsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PageHeader(title: "Diagnostics", subtitle: "Logs and troubleshooting. Nothing leaves your Mac unless you send it.") {
+            PageHeader(title: "Diagnostics", subtitle: "Logs and troubleshooting") {
                 HStack {
                     GamePicker()
                     Button("Open Logs Folder") {
@@ -16,6 +16,9 @@ struct DiagnosticsView: View {
                     }
                 }
             }
+            Text("Nothing leaves your Mac unless you send it.")
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.horizontal, 28).padding(.bottom, 10)
             if let game = model.game(model.selectedGameID) {
                 let runtime = model.runtime(for: game)
                 let prefix = model.prefix(game.prefixID)
@@ -27,7 +30,7 @@ struct DiagnosticsView: View {
                                 GridRow { Text("Result").foregroundStyle(.secondary); StatusPill(state: model.state(of: game.id)) }
                                 GridRow { Text("Runtime").foregroundStyle(.secondary); Text(runtime?.displayName ?? "None") }
                                 GridRow { Text("Environment").foregroundStyle(.secondary); Text(prefix?.name ?? "None") }
-                                GridRow { Text("Graphics").foregroundStyle(.secondary); Text("\(game.graphics.backend.displayName) (requested)") }
+                                GridRow { Text("Graphics").foregroundStyle(.secondary); Text("\(game.graphics.backend.displayName(on: model.runtime(for: game))) (requested)") }
                             }
                         }
                         Panel("Findings") {
@@ -56,7 +59,7 @@ struct DiagnosticsView: View {
                             .primaryAction(Theme.accent)
                         }
                         Text("Reports redact your home folder path and credential-looking values. Review before sharing.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(.secondary)
                     }
                     .padding(28)
                 }
@@ -86,7 +89,7 @@ private struct SendDiagnosticsCard: View {
                         Text("Flake can reply to you here in Alloy, under Messages.")
                             .font(.callout).foregroundStyle(.secondary)
                         Text("Sends your Mac's model and macOS version, Alloy's version, this game's settings, engine, findings and logs to support@flake.co.in, with a random key that lets only this Mac read Flake's replies. Your name and home folder are left out. Preview shows all of it.")
-                            .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                            .font(.callout).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                 }

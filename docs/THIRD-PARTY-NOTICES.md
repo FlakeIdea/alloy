@@ -22,6 +22,8 @@ A separate download, installed from Setup. Its licences/ folder holds every lice
 | [Wine](https://www.winehq.org) | LGPL-2.1 or later | Runs Windows programs. Built from the open-source parts of CrossOver 26.3 that CodeWeavers publishes, with Alloy's patches. |
 | [vkd3d](https://gitlab.winehq.org/wine/vkd3d) | LGPL-2.1 or later | Part of Wine: Direct3D 12 shader support. |
 | [DXMT](https://github.com/3Shain/dxmt) | MIT | Turns Direct3D 10 and 11 into Metal. |
+| [FidelityFX SDK interface headers](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) | MIT | DirectX 12 test engine only: the FSR interface games call. None of AMD's implementation is included; Apple's MetalFX does the upscaling and makes the frames. |
+| [Streamline interface declarations](https://github.com/NVIDIA-RTX/Streamline) | MIT | DirectX 12 test engine only: the interface games use for DLSS Frame Generation. None of NVIDIA's implementation is included; Apple's MetalFX makes the frames. |
 | [MoltenVK](https://github.com/KhronosGroup/MoltenVK) | Apache-2.0 | Vulkan on Metal. |
 | [GStreamer](https://gstreamer.freedesktop.org) | LGPL-2.1 or later | Video playback in games. Video is decoded by macOS itself. |
 | [GLib, proxy-libintl](https://gitlab.gnome.org/GNOME/glib) | LGPL-2.1 or later | Used by GStreamer. |

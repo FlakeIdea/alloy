@@ -47,7 +47,7 @@ struct ControllersCard: View {
         Panel("Controllers") {
             if monitor.controllers.isEmpty {
                 Text("No controller connected. \(GameControllers.help)")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 ForEach(monitor.controllers) { controller in
                     HStack(alignment: .top, spacing: 10) {
@@ -55,7 +55,7 @@ struct ControllersCard: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(controller.name)
                             Text(GameControllers.summary(GameControllers.reach(productCategory: controller.category)))
-                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }

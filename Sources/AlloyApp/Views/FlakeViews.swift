@@ -109,8 +109,8 @@ struct MadeByFlake: View {
 
     var body: some View {
         HStack(spacing: size * 0.4) {
+            Text("by Flake").font(.system(size: size, weight: .medium))
             FlakeMark().frame(width: size * 0.8, height: size * 1.1)
-            Text("by FLAKE").font(.system(size: size * 0.82, weight: .semibold)).tracking(size * 0.22)
         }
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .ignore)
@@ -157,12 +157,12 @@ struct TimelineSteps: View {
                             circle(for: stop.id)
                             VStack(spacing: 3) {
                                 Text(stop.label)
-                                    .font(.system(size: 10.5, weight: .medium))
+                                    .font(.system(size: 12, weight: .medium))
                                     .tracking(1.2).textCase(.uppercase)
                                     .foregroundStyle(stop.id == current ? .primary : .secondary)
                                 if let title = stop.title { Text(title).font(.headline) }
                                 if let detail = stop.detail {
-                                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                                    Text(detail).font(.callout).foregroundStyle(.secondary)
                                         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
@@ -215,50 +215,71 @@ struct TimelineSteps: View {
     }
 }
 
-/// Alloy's About window: the version, who makes it, what comes next and where to get help.
+/// Alloy's About window, laid out like a Mac app's: icon, name, version, what it is, who makes it, then links.
 struct AboutAlloyView: View {
     @Environment(\.openWindow) private var openWindow
 
+    private var build: String? { Bundle.main.infoDictionary?["CFBundleVersion"] as? String }
+
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 10) {
-                Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 88, height: 88)
-                Text("Alloy").font(.system(size: 26, weight: .semibold))
-                Text("Version \(Flake.displayVersion)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                MadeByFlake(size: 13).padding(.top, 2)
+            Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 96, height: 96)
+                .padding(.top, 34)
+            Text("Alloy").font(.system(size: 28, weight: .semibold)).padding(.top, 10)
+            MadeByFlake(size: 14).padding(.top, 2)
+            Text(build.map { "Version \(Flake.displayVersion) (\($0))" } ?? "Version \(Flake.displayVersion)")
+                .font(.system(size: 13)).foregroundStyle(.secondary).textSelection(.enabled).padding(.top, 10)
+            Text("Play Windows games on your Mac.")
+                .font(.system(size: 14)).padding(.top, 14)
+
+            Button("Check for Updates…") { openWindow(id: "updates"); Task { await Updater.shared.check() } }
+                .controlSize(.large).padding(.top, 22)
+
+            VStack(spacing: 0) {
+                AboutLink(title: "Alloy Website", detail: "flake.co.in/alloy") { NSWorkspace.shared.open(Flake.alloyPage) }
+                Divider().opacity(0.5)
+                AboutLink(title: "Guide", detail: "How to set up and play") { NSWorkspace.shared.open(Flake.guide) }
+                Divider().opacity(0.5)
+                AboutLink(title: "Get Support", detail: Flake.supportEmail) { NSWorkspace.shared.open(Flake.email(subject: "Alloy support")) }
+                Divider().opacity(0.5)
+                AboutLink(title: "Report a Bug", detail: "Tell Flake what went wrong") { NSWorkspace.shared.open(Flake.bugReport) }
+                Divider().opacity(0.5)
+                AboutLink(title: "Source Code", detail: "Free and open source, GPL-3.0") { NSWorkspace.shared.open(Flake.sourceCode) }
             }
-            .padding(.top, 30)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 1))
+            .padding(.horizontal, 26).padding(.top, 22)
 
-            VStack(alignment: .leading, spacing: 14) {
-                Text("What's next")
-                    .font(.system(size: 10.5, weight: .medium)).tracking(1.2).textCase(.uppercase)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 18) {
-                    FlakeWireframe().frame(width: 150, height: 96)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Something new is taking shape").font(.headline)
-                        Text("Flake is working on its next app. When it's ready, you'll see it here first.")
-                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .padding(.horizontal, 28).padding(.top, 26)
-
-            Spacer(minLength: 18)
-
-            HStack(spacing: 10) {
-                Button("Check for Updates") { openWindow(id: "updates"); Task { await Updater.shared.check() } }
-                Button("Get Support") { NSWorkspace.shared.open(Flake.email(subject: "Alloy support")) }
-                Button("Report a Bug") { NSWorkspace.shared.open(Flake.bugReport) }
-            }
-            .controlSize(.large)
-
-            Text("© \(String(Calendar.current.component(.year, from: Date()))) Flake. Alloy is free, open-source software (GPL-3.0), built on Wine and other open-source projects.")
-                .font(.caption).foregroundStyle(.tertiary).multilineTextAlignment(.center)
-                .padding(.horizontal, 28).padding(.top, 14).padding(.bottom, 22)
+            Text("© \(String(Calendar.current.component(.year, from: Date()))) Flake. Built on Wine and other open-source projects.")
+                .font(.system(size: 12)).foregroundStyle(.tertiary).multilineTextAlignment(.center)
+                .padding(.horizontal, 26).padding(.top, 16).padding(.bottom, 20)
         }
-        .frame(width: 460, height: 500)
+        .frame(width: 400)
         .background(Theme.background)
         .preferredColorScheme(.dark)
+    }
+}
+
+/// A row of the About window's list: what it is, a short note, and an arrow; the whole row opens it.
+private struct AboutLink: View {
+    let title: String
+    let detail: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 8)
+                Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14).frame(height: 38)
+            .background(Color.white.opacity(hovering ? 0.06 : 0))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }

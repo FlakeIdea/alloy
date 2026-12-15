@@ -19,6 +19,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var metricsShortcut: Bool
     /// Look for a newer Alloy once a day (one request to flake.co.in that sends nothing about this Mac).
     public var checkForUpdates: Bool
+    /// When the daily check finds a newer Alloy, download it in the background and put it in place when Alloy quits,
+    /// so the next launch is the new version. Off: the update waits for Install and Restart.
+    public var installUpdatesAutomatically: Bool
     /// While a game plays, Steam in its environment runs at background priority (`SteamBackground`).
     public var steamInBackground: Bool
     /// When a game that is given ray tracing hardware starts, Alloy's ray tracing tag shows over it for a few seconds.
@@ -28,6 +31,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var backupSaves: Bool?
     /// After a game ends, ask whether it worked well (`GameFeedback`); answers are sent to Flake only when given.
     public var askHowGamesRan: Bool
+    /// When the person answers that a game didn't run well, send that game's diagnostic report (`SupportReport`) to
+    /// Flake with the answer, without asking again. Chosen during setup (on unless unticked) and in Settings.
+    public var sendDiagnosticsWhenGamesRunBadly: Bool
+    public static let autoDiagnosticsHelp = "When you answer that a game didn't run well, Alloy also sends that game's diagnostic report to Flake, so it can be fixed: your Mac's model, chip and macOS version, the game's settings, the engine, how it ran and the end of its log. Your home folder path and anything that looks like a password is removed. Flake may reply under Messages."
     /// Look up banners and box art for games without any on the Mac, on Steam's public store (`OnlineArtwork`):
     /// sends the game's name only.
     public var findArtworkOnline: Bool
@@ -47,13 +54,17 @@ public struct AppSettings: Codable, Equatable, Sendable {
             .flatMap { $0.isEmpty ? nil : URL(string: $0) }
     }
 
+    /// A test build ("Alloy Test", `ALLOY_TEST_BUILD=1 scripts/build-app.sh`): its own data folder, and no updates, so
+    /// it never touches the regular Alloy's library or replaces itself with a release.
+    public static let isTestBuild = Bundle.main.object(forInfoDictionaryKey: "AlloyTestBuild") as? Bool == true
+
     /// `ALLOY_DATA_DIR` points Alloy at another folder, for screenshots and testing with a demo library.
     public static let supportDirectory: URL = {
         if let custom = ProcessInfo.processInfo.environment["ALLOY_DATA_DIR"], custom.hasPrefix("/") {
             return URL(fileURLWithPath: custom, isDirectory: true)
         }
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Alloy")
+            .appendingPathComponent(isTestBuild ? "Alloy Test" : "Alloy")
     }()
 
     public init(supportDirectory: URL = AppSettings.supportDirectory) {
@@ -68,10 +79,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         acceptedTermsVersion = nil
         metricsShortcut = true
         checkForUpdates = true
+        installUpdatesAutomatically = true
         steamInBackground = true
         rayTracingOverlay = true
         backupSaves = nil
         askHowGamesRan = true
+        sendDiagnosticsWhenGamesRunBadly = true
         findArtworkOnline = true
         countActiveUse = true
         keptEngines = []
@@ -92,10 +105,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         acceptedTermsVersion = try c.decodeIfPresent(Int.self, forKey: .acceptedTermsVersion)
         metricsShortcut = try c.decodeIfPresent(Bool.self, forKey: .metricsShortcut) ?? true
         checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? true
+        installUpdatesAutomatically = try c.decodeIfPresent(Bool.self, forKey: .installUpdatesAutomatically) ?? true
         steamInBackground = try c.decodeIfPresent(Bool.self, forKey: .steamInBackground) ?? true
         rayTracingOverlay = try c.decodeIfPresent(Bool.self, forKey: .rayTracingOverlay) ?? true
         backupSaves = try c.decodeIfPresent(Bool.self, forKey: .backupSaves)
         askHowGamesRan = try c.decodeIfPresent(Bool.self, forKey: .askHowGamesRan) ?? true
+        sendDiagnosticsWhenGamesRunBadly = try c.decodeIfPresent(Bool.self, forKey: .sendDiagnosticsWhenGamesRunBadly) ?? true
         findArtworkOnline = try c.decodeIfPresent(Bool.self, forKey: .findArtworkOnline) ?? true
         countActiveUse = try c.decodeIfPresent(Bool.self, forKey: .countActiveUse) ?? true
         keptEngines = try c.decodeIfPresent([String].self, forKey: .keptEngines) ?? []

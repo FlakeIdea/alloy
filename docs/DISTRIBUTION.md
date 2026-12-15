@@ -97,17 +97,19 @@ In Alloy, open **Advanced → Settings → Downloads**, enter `http://127.0.0.1:
 
 ## 3. Upload
 
-Alloy reads a fixed address, `https://flake.co.in/alloy/components.json` (built into the app by `build-app.sh`), so
-the engine can move or be updated without a new app. The engine itself is too big for Cloudflare's 25 MiB file limit,
+Alloy reads a fixed address (built into the app by `build-app.sh`), so the engine can move or be updated without a
+new app: Alloy 3.0 and later read `https://flake.co.in/alloy/components-3.json`, Alloy 2.1.4 and older
+`https://flake.co.in/alloy/components.json`. Older apps offer the first engine in their list, so a new kind of engine
+goes in a new list with a new app, never at the top of an older app's list. The engine itself is too big for Cloudflare's 25 MiB file limit,
 so it lives elsewhere:
 
 1. Upload everything in `release/` (the `.tar.xz`, `SOURCES.md`, the sources archive and the CrossOver source
    tarball) to one public folder, for example a GitHub release with the tag `engine-0.80`.
-2. Copy `release/components.json` to `flake-site/engine/components.json`.
-3. In `flake-site/build.py`, set `ENGINE_BASE_URL` to that folder's address, for example
+2. Copy `release/components.json` to `flake-site/engine/components-3.json` (the list Alloy 3.0 reads).
+3. In `flake-site/build.py`, set `ENGINE3_BASE_URL` (`ENGINE_BASE_URL` for the older list) to that folder's address, for example
    `https://github.com/<owner>/<repo>/releases/download/engine-0.80`, run `python3 build.py` and upload `public/`.
 
-Until `ENGINE_BASE_URL` is set, no `components.json` is published and Alloy says the engine isn't available yet.
+Until a list's base address is set, that list is not published and Alloy says the engine isn't available yet.
 
 ## 4. Build the installer and the app
 

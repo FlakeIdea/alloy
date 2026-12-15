@@ -146,4 +146,29 @@ struct SteamAppInfoTests {
         try FileManager.default.removeItem(at: game.appendingPathComponent("McEngine_dx11.exe"))
         #expect(SteamDirectLaunch.directGame(for: entry, steamFolder: steam, apps: apps) == nil)
     }
+
+    /// Hogwarts Legacy's list starts with a test program only the developer's branches have; the game comes later.
+    @Test func passesOverALaunchWhoseProgramIsNotInstalled() throws {
+        let steam = FileManager.default.temporaryDirectory.appendingPathComponent("steam-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: steam) }
+        let folder = steam.appendingPathComponent("steamapps/common/Some Game")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appendingPathComponent("Game.exe"))
+        try "\"AppState\"\n{\n\t\"appid\"\t\t\"990080\"\n\t\"installdir\"\t\t\"Some Game\"\n}\n"
+            .write(to: steam.appendingPathComponent("steamapps/appmanifest_990080.acf"), atomically: true, encoding: .utf8)
+        let entry = Game(name: "Some Game", folder: steam, executableRelativePath: "steam.exe", prefixID: UUID(),
+                         arguments: ["-cef-disable-gpu", "steam://rungameid/990080"])
+        func launch(_ executable: String, _ arguments: String, _ type: String) -> SteamAppInfo.Launch {
+            SteamAppInfo.Launch(executable: executable, arguments: arguments, type: type, oslist: ["windows"],
+                                workingDirectory: "", betaKey: "", needsDLC: false)
+        }
+        let launches = [launch("Game-Test.exe", "-test", ""), launch("Game.exe", "-other", "option1"),
+                        launch("Game.exe", "-play", "default"), launch("Game-Test.exe", "", "")]
+        let apps: [UInt32: SteamAppInfo] = [990080: SteamAppInfo(appID: 990080, oslist: ["windows"], installDirectory: "Some Game",
+                                                                 launches: launches)]
+        #expect(SteamDirectLaunch.ranked(launches).map(\.executable) == ["Game-Test.exe", "Game.exe", "Game-Test.exe", "Game.exe"])
+        let direct = try #require(SteamDirectLaunch.directGame(for: entry, steamFolder: steam, apps: apps))
+        #expect(direct.game.executableURL.lastPathComponent == "Game.exe")
+        #expect(direct.launch.arguments == "-play")
+    }
 }

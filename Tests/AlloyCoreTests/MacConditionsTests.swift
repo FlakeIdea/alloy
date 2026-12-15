@@ -29,3 +29,12 @@ struct WindowsAppEntryTests {
         #expect(back.isApp)
     }
 }
+
+@Suite struct MacConditionsRefreshRateTests {
+    @Test func batterySaverIsOnlyNamedOnFastDisplays() {
+        #expect(MacConditions.notice(thermal: .critical, lowPowerMode: false, refreshRate: 120)?.contains("Battery Saver") == true)
+        #expect(MacConditions.notice(thermal: .critical, lowPowerMode: false, refreshRate: 60)?.contains("Battery Saver") == false)
+        #expect(MacConditions.notice(thermal: .serious, lowPowerMode: false, refreshRate: 60)?.contains("Battery Saver") == false)
+        #expect(MacConditions.notice(thermal: .serious, lowPowerMode: false, refreshRate: 60)?.contains("120") == false)
+    }
+}

@@ -186,8 +186,12 @@ enum KeyValuesText {
                 tokens.append(s); kinds.append("s")
             }
         }
-        var pos = 0
+        var pos = 0, depth = 0
         func object(top: Bool) -> [(String, Value)]? {
+            // (A file nested without end ran the stack out.)
+            depth += 1
+            defer { depth -= 1 }
+            guard depth <= 64 else { return nil }
             var pairs: [(String, Value)] = []
             while pos < kinds.count {
                 if kinds[pos] == "}" { pos += 1; return top ? nil : pairs }

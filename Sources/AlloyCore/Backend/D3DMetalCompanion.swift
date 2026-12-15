@@ -39,7 +39,26 @@ public enum D3DMetalCompanion {
               let stamp = JSONFileStore<Stamp?>(fileURL: companion.deletingLastPathComponent().appendingPathComponent(stampName)).load(default: nil),
               let now = ntdllStamp(engineRoot: root, fileManager: fileManager),
               stamp.engineNtdllSize == now.size, stamp.engineNtdllModified == now.modified else { return nil }
+        // Copies made before Alloy left the engine's stand-ins out still have them: take them out now.
+        removeEngineStandIns(wineRoot: companion, fileManager: fileManager)
         return companion
+    }
+
+    /// The engine's own stand-ins for a game's `sl.interposer.dll` and `amd_fidelityfx_dx12.dll` forward their
+    /// functions to DXMT's Direct3D 12. D3DMetal's d3d12 has none of them, so in the D3DMetal copy Wine would load a
+    /// stand-in whose functions lead nowhere, and the game stops at start (Cyberpunk 2077: "unimplemented function
+    /// sl.interposer.dll.slInit", or a read at address 0 from its FSR 3.1 query). Without them the game's own files load,
+    /// as they do with D3DMetal in CrossOver. Only Alloy's stand-ins are taken out (each is told by the forward it holds),
+    /// and only in the copy: the engine's own files are a separate clone and stay.
+    static func removeEngineStandIns(wineRoot: URL, fileManager: FileManager) {
+        let windows = wineRoot.appendingPathComponent("lib/wine/x86_64-windows")
+        for (name, marker) in [(StreamlineStandIn.fileName, StreamlineStandIn.marker),
+                               (FidelityFXStandIn.fileName, FidelityFXStandIn.marker)] {
+            let file = windows.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: file, options: .alwaysMapped),
+                  data.range(of: Data(marker.utf8)) != nil else { continue }
+            try? fileManager.removeItem(at: file)
+        }
     }
 
     /// An engine Alloy installed whose Wine has CrossOver's D3DMetal hooks and no D3DMetal of its own.
@@ -67,6 +86,7 @@ public enum D3DMetalCompanion {
             // APFS clones: the copy shares the engine's blocks until a file changes.
             try fileManager.copyItem(at: runtime.root.resolvingSymlinksInPath(), to: staging)
             try layer(redist, into: staging, fileManager: fileManager)
+            removeEngineStandIns(wineRoot: staging, fileManager: fileManager)
             try MetalFXDLSS.provideD3DMetalShim(wineRoot: staging, fileManager: fileManager)
             guard let now = ntdllStamp(engineRoot: runtime.root, fileManager: fileManager) else {
                 throw AlloyError.runtimeUnavailable("The engine has no ntdll.so.")

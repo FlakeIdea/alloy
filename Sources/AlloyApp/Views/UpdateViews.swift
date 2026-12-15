@@ -2,7 +2,9 @@ import AppKit
 import SwiftUI
 import AlloyCore
 
-/// Checks flake.co.in for a newer Alloy and, when asked, installs it and restarts.
+/// Checks flake.co.in for a newer Alloy. With automatic updates on (the default), a newer version found by the daily
+/// check is downloaded and verified in the background and put in place when Alloy quits, so the next launch is the new
+/// version; Restart Now finishes it at once. With them off, nothing is installed until Install and Restart.
 @MainActor
 final class Updater: ObservableObject {
     static let shared = Updater()
@@ -14,16 +16,21 @@ final class Updater: ObservableObject {
         case available(AppRelease)
         case needsNewerMacOS(AppRelease)
         case downloading(AppRelease, Double)
+        /// Downloaded and verified in the background; put in place when Alloy quits (or on Restart Now).
+        case ready(AppRelease)
         case installing(AppRelease)
         case failed(String, AppRelease?)
     }
 
     @Published private(set) var state: State = .idle
+    /// The verified new Alloy.app waiting in a temporary folder, while `state` is `.ready`.
+    private var pending: URL?
+    private var quitObserver: NSObjectProtocol?
 
     /// The newer version found by the last check, for the sidebar notice.
     var available: AppRelease? {
         switch state {
-        case .available(let r), .downloading(let r, _), .installing(let r): return r
+        case .available(let r), .downloading(let r, _), .ready(let r), .installing(let r): return r
         case .failed(_, let r): return r
         default: return nil
         }
@@ -38,6 +45,12 @@ final class Updater: ObservableObject {
 
     func check() async {
         guard !busy else { return }
+        if case .ready = state { return }
+        // A test build would replace itself with the release: it never updates.
+        if AppSettings.isTestBuild {
+            state = .failed("This is a test build of Alloy, so it doesn't update. Your regular Alloy updates as usual.", nil)
+            return
+        }
         state = .checking
         do {
             switch try await AppUpdate.check(currentVersion: Flake.version) {
@@ -50,17 +63,89 @@ final class Updater: ObservableObject {
         }
     }
 
-    /// The once-a-day check at launch. Quiet: it changes nothing on screen unless it finds a newer version.
+    /// At launch and then every hour while Alloy is open: the daily check (`checkIfDue`), so someone who leaves Alloy
+    /// open for days still gets new versions.
+    func keepChecking(model: AppModel) async {
+        while !Task.isCancelled {
+            await checkIfDue(model: model)
+            try? await Task.sleep(nanoseconds: 3_600_000_000_000)
+        }
+    }
+
+    /// The once-a-day check. Quiet: it changes nothing on screen unless it finds a newer version, which it then
+    /// downloads in the background when automatic updates are on.
     func checkIfDue(model: AppModel) async {
-        guard model.settings.checkForUpdates, ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] == nil else { return }
+        guard model.settings.checkForUpdates, !AppSettings.isTestBuild,
+              ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] == nil else { return }
         let key = "lastUpdateCheck"
         let last = UserDefaults.standard.double(forKey: key)
         if last > 0, Date().timeIntervalSince1970 - last < AppUpdate.interval { return }
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
         // The game engine list too, so an engine update shows on game pages without opening Setup.
         if model.manifest == nil, model.settings.componentsURL != nil { model.loadManifest() }
         guard case .idle = state, let result = try? await AppUpdate.check(currentVersion: Flake.version) else { return }
-        if case .available(let release) = result { state = .available(release) }
+        // Only a check that got an answer counts: stamped before, an offline Mac at launch went a day unchecked.
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+        if case .available(let release) = result {
+            state = .available(release)
+            if model.settings.installUpdatesAutomatically { await downloadInBackground(release) }
+        }
+    }
+
+    /// Downloads and verifies the release without asking, then waits for Alloy to quit to put it in place. A failed
+    /// download leaves the update offered as before (Install and Restart), and is tried again by the next day's check.
+    func downloadInBackground(_ release: AppRelease) async {
+        guard canInstallInPlace, case .available = state else { return }
+        state = .downloading(release, 0)
+        do {
+            let app = try await AppUpdate.download(release, currentVersion: Flake.version) { fraction in
+                Task { @MainActor in
+                    if case .downloading(let r, _) = Updater.shared.state { Updater.shared.state = .downloading(r, fraction) }
+                }
+            }
+            pending = app
+            state = .ready(release)
+            installWhenAlloyQuits(release)
+        } catch {
+            state = .available(release)
+        }
+    }
+
+    /// Puts the downloaded version in place as Alloy quits. Running games aren't affected: Wine and the game engine
+    /// live outside the app, and the next game started uses the new Alloy.
+    private func installWhenAlloyQuits(_ release: AppRelease) {
+        if let quitObserver { NotificationCenter.default.removeObserver(quitObserver) }
+        quitObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated { _ = Updater.shared.finishPendingUpdate(release) }
+        }
+    }
+
+    /// Replaces this Alloy with the downloaded one, if it's still there and this copy is still older. True when done.
+    @discardableResult
+    func finishPendingUpdate(_ release: AppRelease) -> Bool {
+        let current = Bundle.main.bundleURL
+        guard let app = pending, AppUpdate.shouldFinish(pending: app, release: release, replacing: current),
+              AppUpdate.canReplace(current) else { return false }
+        do { try AppUpdate.install(app, replacing: current) } catch { return false }
+        pending = nil
+        return true
+    }
+
+    /// Restart Now: the downloaded version goes in place and Alloy opens again.
+    func restartNow(_ release: AppRelease, gamesRunning: Bool) {
+        guard !gamesRunning else {
+            state = .failed("Quit your games first, or keep playing: Alloy updates itself when you quit it.", release)
+            return
+        }
+        state = .installing(release)
+        if let quitObserver { NotificationCenter.default.removeObserver(quitObserver); self.quitObserver = nil }
+        guard finishPendingUpdate(release) else {
+            pending = nil
+            state = .available(release)
+            Task { await install(release, gamesRunning: gamesRunning) }
+            return
+        }
+        try? AppUpdate.relaunch(Bundle.main.bundleURL)
+        NSApplication.shared.terminate(nil)
     }
 
     var canInstallInPlace: Bool { AppUpdate.canReplace(Bundle.main.bundleURL) }
@@ -122,8 +207,10 @@ struct UpdateView: View {
             Spacer(minLength: 0)
             Divider().opacity(0.4)
             HStack {
-                Text(model.settings.checkForUpdates ? "Alloy also checks once a day." : "Daily checks are off in Settings.")
-                    .font(.caption).foregroundStyle(.tertiary)
+                Text(!model.settings.checkForUpdates ? "Daily checks are off in Settings."
+                     : model.settings.installUpdatesAutomatically ? "Alloy checks once a day and updates itself when you quit it."
+                     : "Alloy also checks once a day.")
+                    .font(.callout).foregroundStyle(.tertiary)
                 Spacer()
                 buttons
             }
@@ -152,7 +239,7 @@ struct UpdateView: View {
             Text(updater.canInstallInPlace
                  ? "Alloy restarts to finish. Your games, settings and game engine stay as they are."
                  : "Alloy can't replace itself from where it is. Download the new version and drag it into Applications.")
-                .font(.caption).foregroundStyle(.tertiary).padding(.top, 4)
+                .font(.callout).foregroundStyle(.tertiary).padding(.top, 4)
         case .needsNewerMacOS(let release):
             Text("Alloy \(release.version) needs a newer macOS").font(.title3.weight(.semibold))
             Text("It needs macOS \(release.minimumSystemVersion ?? "") or later. This version of Alloy keeps working.")
@@ -160,6 +247,11 @@ struct UpdateView: View {
         case .downloading(let release, let fraction):
             Text("Downloading Alloy \(release.version)…").font(.title3.weight(.semibold))
             ProgressView(value: fraction).frame(width: 300).padding(.top, 4)
+        case .ready(let release):
+            Text("Alloy \(release.version) is ready").font(.title3.weight(.semibold))
+            Text("It's installed when you quit Alloy, so the next time you open it you have the new version. Or restart now.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            notes(release)
         case .installing(let release):
             Text("Installing Alloy \(release.version)…").font(.title3.weight(.semibold))
             Text("Alloy will restart in a moment.").foregroundStyle(.secondary)
@@ -201,7 +293,14 @@ struct UpdateView: View {
             } else {
                 Button("Try Again") { Task { await updater.check() } }.keyboardShortcut(.defaultAction)
             }
-        case .downloading, .installing, .checking, .idle:
+        case .ready(let release):
+            Button("Later") { dismissWindow(id: "updates") }
+            Button("Restart Now") { updater.restartNow(release, gamesRunning: model.anyGameRunning) }
+                .keyboardShortcut(.defaultAction)
+        case .downloading:
+            // A background download carries on with the window closed.
+            Button("Close") { dismissWindow(id: "updates") }
+        case .installing, .checking, .idle:
             Button("Close") { dismissWindow(id: "updates") }.disabled(true)
         default:
             Button("Done") { dismissWindow(id: "updates") }.keyboardShortcut(.defaultAction)

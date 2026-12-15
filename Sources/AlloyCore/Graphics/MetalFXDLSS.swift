@@ -196,7 +196,7 @@ public enum FrameGeneration: Equatable, Sendable {
         case .gameRuns:
             return "This game includes AMD FidelityFX. If its settings offer FSR Frame Generation, you can turn it on there: the game makes the extra frames itself. Not yet tested in Alloy."
         case .unsupported:
-            return "Not available: this game doesn't provide the motion data frame generation needs. Alloy doesn't guess frames without it, because that smears moving edges and the HUD and adds input delay."
+            return "Not available: this game doesn't provide the motion data DLSS Frame Generation needs. Alloy frame generation, further down, can add frames from the motion in the picture instead."
         }
     }
 }

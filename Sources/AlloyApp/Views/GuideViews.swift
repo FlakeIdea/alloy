@@ -63,11 +63,11 @@ struct LicencesSheet: View {
                                             } else {
                                                 Text(component.name).font(.body.weight(.semibold))
                                             }
-                                            Text(component.use).font(.caption).foregroundStyle(.secondary)
+                                            Text(component.use).font(.callout).foregroundStyle(.secondary)
                                                 .fixedSize(horizontal: false, vertical: true)
                                         }
                                         Spacer(minLength: 12)
-                                        Text(component.licence).font(.caption).foregroundStyle(.secondary)
+                                        Text(component.licence).font(.callout).foregroundStyle(.secondary)
                                             .multilineTextAlignment(.trailing).frame(maxWidth: 190, alignment: .trailing)
                                     }
                                     .padding(.vertical, 8)
@@ -83,7 +83,7 @@ struct LicencesSheet: View {
             }
             Divider()
             HStack {
-                Text("Full licence texts are in the engine's licences folder.").font(.caption).foregroundStyle(.secondary)
+                Text("Full licence texts are in the engine's licences folder.").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Done") { model.sheet = nil }.keyboardShortcut(.defaultAction).primaryAction()
             }

@@ -39,6 +39,51 @@ public enum WineProcesses {
         }
     }
 
+    /// Steam's helper programs, which can keep running after `steam.exe` itself has gone.
+    static let steamHelpers: Set<String> = ["steamwebhelper.exe", "steamservice.exe", "steamerrorreporter.exe",
+                                             "steamerrorreporter64.exe", "gameoverlayui.exe", "gameoverlayui64.exe"]
+    /// Wine's own programs, running in every environment that has anything open.
+    static let wineSystem: Set<String> = ["wineserver", "services.exe", "winedevice.exe", "explorer.exe", "plugplay.exe",
+                                          "svchost.exe", "rpcss.exe", "conhost.exe", "start.exe", "winemenubuilder.exe",
+                                          "tabtip.exe", "rundll32.exe", "wineboot.exe"]
+
+    /// Steam half closed in this environment: `steam.exe` has gone but some of its helpers still run, and nothing else
+    /// does besides Wine's own programs (no game, no installer). Steam then won't open again until they are stopped.
+    public static func onlySteamLeftovers(in prefix: URL) -> Bool {
+        onlySteamLeftovers(in: prefix, among: processes())
+    }
+
+    static func onlySteamLeftovers(in prefix: URL, among processes: [ProcessCommandLine]) -> Bool {
+        let wanted = prefix.standardizedFileURL.path
+        let mine = processes.filter { process in
+            process.environment["WINEPREFIX"].map { URL(fileURLWithPath: $0).standardizedFileURL.path == wanted } == true
+        }.map(\.programName)
+        return mine.contains(where: steamHelpers.contains)
+            && mine.allSatisfy { steamHelpers.contains($0) || wineSystem.contains($0) || $0.hasPrefix("wine") }
+    }
+
+    /// The game Steam started in this environment after `steam.exe steam://rungameid/…` handed the request on and
+    /// exited: the process running `expected` (the program Steam's files name for the game), else the first Windows
+    /// program there that is neither Steam's nor Wine's own. Nil while the game hasn't appeared (or has closed).
+    public static func handedOffGame(in prefix: URL, expected: String?) -> pid_t? {
+        handedOffGame(in: prefix, expected: expected, among: processes())
+    }
+
+    static func handedOffGame(in prefix: URL, expected: String?, among processes: [ProcessCommandLine]) -> pid_t? {
+        let wanted = prefix.standardizedFileURL.path
+        let mine = processes.filter { process in
+            process.environment["WINEPREFIX"].map { URL(fileURLWithPath: $0).standardizedFileURL.path == wanted } == true
+        }
+        if let expected = expected?.lowercased(), let match = mine.first(where: { $0.programName == expected }) {
+            return match.pid
+        }
+        return mine.first { process in
+            let name = process.programName
+            return name.hasSuffix(".exe") && name != "steam.exe" && !steamHelpers.contains(name)
+                && !wineSystem.contains(name) && !name.hasPrefix("wine")
+        }?.pid
+    }
+
     /// The processes of this user running in Wine environments (those with `WINEPREFIX` set).
     public static func inWineEnvironments() -> [ProcessCommandLine] {
         processes().filter { $0.environment["WINEPREFIX"] != nil }

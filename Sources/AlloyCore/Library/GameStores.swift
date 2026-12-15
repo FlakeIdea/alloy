@@ -136,7 +136,7 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
         case .epic: return "Play games from the Epic Games Store, including free weekly games."
         case .ea: return "EA games such as EA Sports FC and The Sims. Experimental."
         case .ubisoft: return "Ubisoft games such as Assassin’s Creed. Experimental."
-        case .gog: return "Experimental. GOG games also come as offline installers on gog.com: add one with Install from Setup File."
+        case .gog: return "GOG games also come as offline installers on gog.com: add one with Install from Setup File or Package. Experimental."
         case .battlenet: return "Blizzard games such as Diablo and Overwatch. Experimental."
         }
     }
@@ -203,7 +203,7 @@ public enum StoreInstaller {
         if !prefix.isInitialized() {
             let boot = LaunchSession(command: try backend.initializePrefixCommand(prefix: prefix, runtime: runtime), logFile: nil)
             try boot.start()
-            guard boot.waitUntilExit(timeout: 300) == .exited(code: 0) else {
+            guard boot.waitUntilExit(timeout: 300) == .exited(code: 0), prefix.waitUntilInitialized() else {
                 throw AlloyError.launchFailed("Wine could not set up the \(prefix.name) environment.")
             }
         }
@@ -289,6 +289,25 @@ public enum StoreLibraryScanner {
         GameStore.store(for: game) != nil && game.arguments.last?.contains("://") == true
     }
 
+    /// The address a store game's entry ends with (`steam://rungameid/…`): it tells the store which game to start.
+    public static func launchAddress(of game: Game) -> String? {
+        startsAGame(game) ? game.arguments.last : nil
+    }
+
+    /// Arguments typed in a game's editor, with the game's store address put back at the end. Without the address the
+    /// entry would start the store itself, and the game would leave the library: so the editor never shows it and a
+    /// save can never drop it.
+    public static func arguments(_ edited: [String], keepingAddressOf game: Game) -> [String] {
+        guard let address = launchAddress(of: game) else { return edited }
+        return edited.filter { $0 != address } + [address]
+    }
+
+    /// The part of a game's arguments a person may edit: everything but the store address.
+    public static func editableArguments(of game: Game) -> [String] {
+        guard let address = launchAddress(of: game) else { return game.arguments }
+        return game.arguments.filter { $0 != address }
+    }
+
     /// Library entries for found games that the library does not have yet. They start the store app with its own
     /// arguments plus the game's address.
     public static func newEntries(for found: [Found], storeEntry: Game, existing: [Game]) -> [Game] {
@@ -367,9 +386,13 @@ public enum StoreConnectivity {
     /// Apple's own connectivity check page.
     public static let controlURL = URL(string: "https://www.apple.com/library/test/success.html")!
 
+    /// Both addresses are asked at once, so a network that silently drops the store's traffic is named after one
+    /// timeout (8 seconds) instead of two in a row: Play waits on this.
     public static func check(_ store: GameStore, session: URLSession = AlloyHTTP.session) async -> Status {
-        if await reachable(store.serviceURL, session: session) { return .reachable }
-        return await reachable(controlURL, session: session) ? .blockedByNetwork : .offline
+        async let storeAnswers = reachable(store.serviceURL, session: session)
+        async let internetAnswers = reachable(controlURL, session: session)
+        if await storeAnswers { return .reachable }
+        return await internetAnswers ? .blockedByNetwork : .offline
     }
 
     /// Any answer from the real server counts, even an error status: only no answer, or a filter's page, does not.

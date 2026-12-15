@@ -5,7 +5,8 @@ public enum LogRedactor {
     public static let homePath = FileManager.default.homeDirectoryForCurrentUser.path
     static let steamIDPattern = try! NSRegularExpression(pattern: #"\b7656119\d{10}\b"#)
     static let secretPattern = try! NSRegularExpression(
-        pattern: #"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|auth[_-]?code|session[_-]?id)(\s*[=:]\s*)("[^"]*"|\S+)"#)
+        pattern: #"(?i)([A-Za-z0-9_-]{0,40}(?:password|passwd|pwd|token|secret|api[_-]?key|auth[_-]?code|session[_-]?id)[A-Za-z0-9_-]{0,40}"?)(\s*[=:]\s*)("[^"]*"|\S+)"#)
+    static let bearerPattern = try! NSRegularExpression(pattern: #"(?i)\b(Bearer)(\s+)(\S+)"#)
 
     /// Wine names the Windows user folder after the Mac account (C:\\users\\<name>), so logs inside it carry the name.
     public static func userFolderPattern(_ name: String) -> NSRegularExpression? {
@@ -22,6 +23,7 @@ public enum LogRedactor {
         }
         let range = NSRange(result.startIndex..., in: result)
         result = secretPattern.stringByReplacingMatches(in: result, range: range, withTemplate: "$1$2<redacted>")
+        result = bearerPattern.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "$1$2<redacted>")
         // SteamID64 values identify an account.
         let idRange = NSRange(result.startIndex..., in: result)
         return steamIDPattern.stringByReplacingMatches(in: result, range: idRange, withTemplate: "<steamid>")
@@ -191,7 +193,7 @@ public enum DiagnosticService {
         Rule(kind: .runtimeLimitation, severity: .warning,
              pattern: regex(#"MetalFX spatial scaler is not supported on this device"#)) { _, _ in
             ("MetalFX upscaling is not active",
-             "DXMT reported that this Mac cannot run the MetalFX spatial scaler, so frames are shown at the game's own size.",
+             "Alloy's engine reported that this Mac cannot run the MetalFX spatial scaler, so frames are shown at the game's own size.",
              "Turn off MetalFX upscaling for this game.", "metalfx-spatial")
         },
         // Chromium's GPU process drawing into the main process's window (ChromiumGame).
@@ -269,6 +271,16 @@ public enum DiagnosticService {
                                       suggestion: "Switch the game to D3DMetal, Apple's DirectX 12 layer. If it isn't on this Mac yet, add it from Apple's Game Porting Toolkit.",
                                       subject: "dx12", evidence: log.split(whereSeparator: \.isNewline).last(where: { DirectX12Request.isRequest(String($0)) }).map(String.init))
             f.fixes = [.addD3DMetal]
+            findings[f.id] = f
+        }
+        // DXMT's own Direct3D 12 (Alloy Game Engine DirectX 1–12, the test engine) was asked for a device and couldn't make one.
+        if findings.values.allSatisfy({ $0.kind != .directX12Unsupported }),
+           let line = log.split(whereSeparator: \.isNewline).last(where: { $0.contains(DirectX12Request.dxmtD3D12DeviceFailed) }) {
+            let f = DiagnosticFinding(kind: .directX12Unsupported, severity: .warning,
+                                      title: "Alloy's engine couldn't start this game with DirectX 12",
+                                      detail: "The game asked for a DirectX 12 device and Alloy's engine couldn't make one. DirectX 12 on Alloy's engine is experimental, so some games don't run with it yet.",
+                                      suggestion: "Switch the game to D3DMetal, Apple's DirectX 12 layer.",
+                                      subject: "dx12-dxmt", evidence: String(line))
             findings[f.id] = f
         }
         // Wine also logs failed large allocations that a game recovers from; after a clean exit they meant nothing.
@@ -368,7 +380,7 @@ public enum DiagnosticService {
             return "It comes with Microsoft's Visual C++ runtime. Click Install Visual C++: Alloy downloads it from Microsoft and installs it in this environment."
         }
         if name.hasPrefix("d3dx9") || name.hasPrefix("d3dx10") || name.hasPrefix("d3dx11") || name.hasPrefix("xinput1_") || name.hasPrefix("xaudio2_") || name.hasPrefix("d3dcompiler") {
-            return "It's part of Microsoft's older DirectX runtime (June 2010). Many games ship its installer in a folder such as _CommonRedist or DirectX: run DXSETUP.exe from there with Install from Setup File, in this game's environment."
+            return "It's part of Microsoft's older DirectX runtime (June 2010). Many games ship its installer in a folder such as _CommonRedist or DirectX: run DXSETUP.exe from there with Install from Setup File or Package, in this game's environment."
         }
         if name == "mscoree.dll" {
             return "The game is a .NET program. Click Install .NET: Alloy installs Wine Mono, Wine's own .NET, from WineHQ."
@@ -376,7 +388,7 @@ public enum DiagnosticService {
         if name.hasPrefix("d3d12") {
             return "The game needs DirectX 12 here. Unreal Engine games can usually use DirectX 11 instead; otherwise add Apple's D3DMetal."
         }
-        return "Look in the game's folder for a redistributables folder (often _CommonRedist or Redist) with the installer that provides \(dll), and run it with Install from Setup File in this game's environment. If you have the file itself from the program's maker, click Add DLL. Avoid DLL download websites: they often spread malware."
+        return "Look in the game's folder for a redistributables folder (often _CommonRedist or Redist) with the installer that provides \(dll), and run it with Install from Setup File or Package in this game's environment. If you have the file itself from the program's maker, click Add DLL. Avoid DLL download websites: they often spread malware."
     }
 }
 
@@ -386,7 +398,8 @@ public enum GraphicsVerifier {
         .dxvk: ["info:  DXVK: v", "DXVK: v"],
         .d3dMetal: ["D3DMetal", "D3DM"],
         // DXVK prints "D3D11InternalCreateDevice: Maximum supported…", so this exact form is DXMT's.
-        .dxmt: ["info:  Maximum supported feature level: "],
+        // DXMT's own Direct3D 12 (Alloy Game Engine DirectX 1–12, the test engine) announces its device the same way (patches/dxmt-main/0004).
+        .dxmt: ["info:  Maximum supported feature level: ", "info:  " + DirectX12Request.dxmtMadeD3D12Device],
         .wined3dVulkan: ["Using the Vulkan renderer", "wined3d_adapter_vk"],
         .vkd3d: ["vkd3d:", "vkd3d-"],
         .wined3dOpenGL: ["Using the OpenGL renderer", "wined3d_adapter_gl"],
@@ -461,9 +474,9 @@ public struct DiagnosticReport: Sendable {
         var out = "# Alloy diagnostic report\n\nGenerated: \(ISO8601DateFormatter().string(from: generatedAt))\n\n## System\n"
         for key in system.keys.sorted() { out += "- \(key): \(system[key]!)\n" }
         if let game {
-            out += "\n## Game\n- Name: \(game.name)\n- Executable: \(LogRedactor.redact(game.executableURL.path))\n"
-            out += "- Arguments: \(ArgumentParser.join(game.arguments))\n"
-            out += "- Graphics (requested): \(game.graphics.backend.displayName), preset \(game.graphics.preset.displayName), target \(game.graphics.targetFPS) FPS\n"
+            out += "\n## Game\n- Name: \(LogRedactor.redact(game.name))\n- Executable: \(LogRedactor.redact(game.executableURL.path))\n"
+            out += "- Arguments: \(LogRedactor.redact(ArgumentParser.join(game.arguments)))\n"
+            out += "- Graphics (requested): \(game.graphics.backend.displayName), preset \(game.graphics.preset.displayName)\n"
             out += "- Custom environment keys: \(game.environment.isEmpty ? "none" : game.environment.keys.sorted().joined(separator: ", "))\n"
         }
         if let runtime {
@@ -472,7 +485,7 @@ public struct DiagnosticReport: Sendable {
             out += "- MoltenVK: \(runtime.hasMoltenVK ? "yes" : "no"), D3DMetal: \(runtime.hasD3DMetal ? "yes" : "no")\n"
         }
         if let prefix {
-            out += "\n## Prefix\n- \(prefix.name) (\(prefix.origin.rawValue), \(prefix.architecture))\n- Path: \(LogRedactor.redact(prefix.path.path))\n"
+            out += "\n## Prefix\n- \(LogRedactor.redact(prefix.name)) (\(prefix.origin.rawValue), \(prefix.architecture))\n- Path: \(LogRedactor.redact(prefix.path.path))\n"
         }
         if let state { out += "\n## Result\n- \(state.summary)\n" }
         if !duringPlay.isEmpty {

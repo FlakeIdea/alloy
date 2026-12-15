@@ -31,7 +31,7 @@ public enum DiagnosticFix: String, Hashable, CaseIterable, Sendable {
         case .turnOffDLSS: return "DLSS → MetalFX is off."
         case .turnOffMetalFXUpscaling: return "MetalFX upscaling is off."
         case .syncOff: return "MSync is off; Wine's own synchronisation is used."
-        case .compatibilityMode: return "Compatibility mode (WineD3D) is on. It's slower; turn it off on the game page once the game works."
+        case .compatibilityMode: return "Compatibility mode is on: the game runs with the engine's plain settings. Turn it off on the game page once the game works."
         case .stopEnvironment: return "Every program in this environment was stopped."
         default: return ""
         }

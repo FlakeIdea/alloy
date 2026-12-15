@@ -22,6 +22,11 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
     public var declinedFrameGeneration = false
     /// The game asked for DirectX 12 on a graphics path without it (`DirectX12Request`), so it needs D3DMetal.
     public var askedForDirectX12 = false
+    /// Runs on Alloy Engine since the last good one that didn't start or that crashed (`AlloyEngineFailures`). At
+    /// `AlloyEngineFailures.offerAt` Alloy offers D3DMetal, and stops suggesting Alloy Engine for the game.
+    public var alloyEngineFailures = 0
+    /// The person chose "Not Now" on the suggestion to move the game to Alloy Engine.
+    public var declinedAlloyEngine = false
     /// A Windows app (an editor, a utility, a launcher for something else) rather than a game: opened, not played, and
     /// without game graphics modes or DLSS.
     public var isApp = false
@@ -82,6 +87,8 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
         confirmedExecutableFingerprint = try c.decodeIfPresent(String.self, forKey: .confirmedExecutableFingerprint)
         declinedFrameGeneration = try c.decodeIfPresent(Bool.self, forKey: .declinedFrameGeneration) ?? false
         askedForDirectX12 = try c.decodeIfPresent(Bool.self, forKey: .askedForDirectX12) ?? false
+        alloyEngineFailures = try c.decodeIfPresent(Int.self, forKey: .alloyEngineFailures) ?? 0
+        declinedAlloyEngine = try c.decodeIfPresent(Bool.self, forKey: .declinedAlloyEngine) ?? false
         isApp = try c.decodeIfPresent(Bool.self, forKey: .isApp) ?? false
         customDLLs = try c.decodeIfPresent([CustomDLL].self, forKey: .customDLLs) ?? []
         scrollSpeedPercent = try c.decodeIfPresent(Int.self, forKey: .scrollSpeedPercent) ?? ScrollSpeed.standard

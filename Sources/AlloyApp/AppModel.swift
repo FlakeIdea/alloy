@@ -95,6 +95,9 @@ struct PendingFeedback: Identifiable, Equatable, Codable {
     let setup: String
     /// Opens with the review box showing (for the development screenshots).
     var opensReview = false
+    /// Asked after a DirectX 12 run on Alloy's engine, whose DirectX 12 is experimental: asked after every run, and
+    /// "Something Was Wrong" also offers D3DMetal.
+    var directX12: Bool? = nil
 }
 
 struct AlertItem: Identifiable {
@@ -108,6 +111,9 @@ final class AppModel: ObservableObject {
     @Published var settings: AppSettings
     @Published private(set) var games: [Game] = []
     @Published private(set) var runtimes: [WineRuntime] = [] { didSet { engineCache.clear() } }
+    /// False until the first engine scan has finished: until then an empty `runtimes` means "not looked yet", so
+    /// nothing says an engine is needed.
+    @Published private(set) var runtimesScanned = false
     @Published private(set) var prefixes: [WinePrefix] = []
     @Published var selection: SidebarItem? = .library
     @Published var advancedTab: AdvancedTab = .environments
@@ -176,7 +182,13 @@ final class AppModel: ObservableObject {
         return images
     }
     /// What each opened game needs, from its files (scanned off the main thread).
-    @Published var traits: [UUID: GameTraits] = [:]
+    @Published var traits: [UUID: GameTraits] = [:] {
+        didSet {
+            // What a game's files hold decides which generator makes its added frames, and a store game's files are
+            // read after its settings were saved: the saved choice then moves to the right generator.
+            for (id, found) in traits where oldValue[id] != found { moveFrameGenerationToItsGenerator(gameID: id) }
+        }
+    }
     /// Each game's scan, kept until its program changes, so games aren't rescanned on every visit or start.
     let scans = GameScanCache(url: AppSettings.supportDirectory.appendingPathComponent("game-scans.json"))
     /// Anti-cheat found in each game's folder, read with its traits.
@@ -209,6 +221,9 @@ final class AppModel: ObservableObject {
     @Published var waitingQuestions: [PendingFeedback] = []
     /// The Messages from Alloy popover is open.
     @Published var showingMessages = false
+    /// The reply from Flake whose card under Messages was put off with Later (`ReplyFromFlakeCard`). A newer reply
+    /// brings the card back.
+    @Published var replyCardPutOff: Int?
     /// Conversations with Flake about diagnostic reports sent from this Mac (`support-conversations.json`).
     @Published var supportThreads: [SupportThread] = []
     /// When Alloy last asked flake.co.in for replies, so opening Messages doesn't ask again straight away.
@@ -227,6 +242,8 @@ final class AppModel: ObservableObject {
     var fetchingArtwork: Set<UUID> = []
     /// Environments Alloy is setting up (`wineboot`) before a game starts in them.
     @Published var settingUp: Set<UUID> = []
+    /// Environments whose setup was run a second time because the first left them unfinished.
+    private var setUpRetried: Set<UUID> = []
     /// What happened to diagnostics sent from the Diagnostics page, per game.
     @Published var diagnosticsSent: [UUID: DiagnosticsSendState] = [:]
     /// A graphics path chosen before its engine was ready (D3DMetal being added): applied once it is.
@@ -236,8 +253,11 @@ final class AppModel: ObservableObject {
 
     init() {
         // Data saved under the app's former names (Metalgate, WildRun) moves to Alloy's folder, once.
-        if ProcessInfo.processInfo.environment["ALLOY_DATA_DIR"] == nil { try? DataMigration.migrateIfNeeded() }
-        DataMigration.renameEngines()
+        // Not in a test build: both work on the regular Alloy folder, which a test build leaves alone.
+        if !AppSettings.isTestBuild {
+            if ProcessInfo.processInfo.environment["ALLOY_DATA_DIR"] == nil { try? DataMigration.migrateIfNeeded() }
+            DataMigration.renameEngines()
+        }
         let support = AppSettings.supportDirectory
         settingsStore = JSONFileStore(fileURL: support.appendingPathComponent("settings.json"))
         let settings = settingsStore.load(default: AppSettings())
@@ -259,12 +279,16 @@ final class AppModel: ObservableObject {
         importStoreGames()
         sendQueuedFeedback()
         if ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] == nil {
+            // The website's game engine list, each time Alloy opens: someone who updated Alloy is asked to install the
+            // newer engine when they press Play (askToInstallNewerEngine), not only after opening Setup.
+            if settings.checkForUpdates, settings.componentsURL != nil { loadManifest() }
             countUseIfDue()
             startCheckingForReplies()
             checkMissingGames()
             if (settings.acceptedTermsVersion ?? 0) < Terms.version {
-                // People who installed with the .pkg agreed on its licence page.
-                if (Terms.acceptedByInstaller() ?? 0) >= Terms.version {
+                // People who installed with the .pkg agreed on its licence page. Someone updating from older terms
+                // is still shown what changed in the app, however Alloy was updated.
+                if !acceptedOlderTerms, (Terms.acceptedByInstaller() ?? 0) >= Terms.version {
                     self.settings.acceptedTermsVersion = Terms.version
                     saveSettings()
                 } else {
@@ -303,7 +327,7 @@ final class AppModel: ObservableObject {
 
     /// Installs everything that is missing. The wizard's button says that this accepts Apple's licence for Rosetta 2.
     func installEverything() {
-        guard !runningSetup else { return }
+        guard !runningSetup, engineProgress == nil else { return }
         runningSetup = true
         let runner = setupRunner(installRosetta: true)
         Task.detached {
@@ -426,7 +450,7 @@ final class AppModel: ObservableObject {
         // A DirectX 12-only game doesn't start on DXMT (DirectX 10 and 11 only), however fast that is for others.
         if GraphicsDefaults.needsD3DMetal(traits.usage), choice.backend == .d3dMetal, current != .d3dMetal { return choice }
         // A game that asked for DirectX 12 while it ran: the same, though its program also names DirectX 11.
-        if game.askedForDirectX12, !current.runsDirectX12 {
+        if game.askedForDirectX12, !runsDirectX12(game) {
             var dx12 = traits
             dx12.usage = [.d3d12]
             let forDX12 = graphicsDefault(for: game, existingPrefixID: home?.id, traits: dx12)
@@ -439,9 +463,14 @@ final class AppModel: ObservableObject {
            !(capabilities(for: game)?.metalFXFrameGeneration.contains(current) == true && !game.graphics.forceDX11) {
             return choice
         }
-        // Without the frame-generation offer, a game already on a fast path is left alone.
+        // Without the frame-generation offer, a game already on a fast path is left alone, apart from D3DMetal games
+        // that Alloy Engine runs (`alloyEngineSuggestion`).
         if choice.frameGeneration, [.dxmt, .d3dMetal].contains(current) { return nil }
-        if [.dxmt, .d3dMetal].contains(current), capabilities(for: game)?.status(of: current).isUsable == true { return nil }
+        if [.dxmt, .d3dMetal].contains(current), capabilities(for: game)?.status(of: current).isUsable == true {
+            return current == .d3dMetal ? alloyEngineSuggestion(for: game, traits: traits) : nil
+        }
+        // Not Alloy Engine for a game that failed on it or whose player said Not Now.
+        if choice.backend == .dxmt, !mayOfferAlloyEngine(game) { return nil }
         return choice
     }
 
@@ -455,7 +484,7 @@ final class AppModel: ObservableObject {
         }
         var g = game
         if prefix(g.prefixID)?.runtimeID != runtime.id {
-            let short = choice.backend == .dxmt ? "DXMT" : "D3DMetal"
+            let short = choice.backend == .dxmt ? "Alloy Engine" : "D3DMetal"
             guard let p = createPrefix(name: "\(game.name) (\(short))", runtime: runtime) else { return }
             g.prefixID = p.id
             initializePrefix(p)
@@ -473,12 +502,19 @@ final class AppModel: ObservableObject {
     /// The Metal graphics paths (DXMT, D3DMetal) that a game's current engine doesn't include but another installed
     /// one does, with that engine. The game's editor lists them so they can be chosen without first knowing which
     /// engine holds which.
+    /// The newest engine that passes: Alloy's own packages are listed newest first, engines found elsewhere before
+    /// them and engines made on this Mac after them, in no order of age.
+    func newestRuntime(where passes: (WineRuntime) -> Bool) -> WineRuntime? {
+        let managed = runtimesDirectory.standardizedFileURL.path + "/"
+        return runtimes.first { $0.root.standardizedFileURL.path.hasPrefix(managed) && EngineUpdate.marker(of: $0) != nil && passes($0) }
+            ?? runtimes.last(where: passes)
+    }
+
     func backendsInOtherRuntimes(for game: Game) -> [(kind: GraphicsBackendKind, runtime: WineRuntime)] {
         let here = capabilities(for: game)
         return [GraphicsBackendKind.dxmt, .d3dMetal].compactMap { kind in
             guard here?.status(of: kind).isUsable != true else { return nil }
-            // The newest engine that has it: the list is in install order.
-            guard let runtime = runtimes.last(where: { backend.capabilities(of: $0).status(of: kind).isUsable }) else { return nil }
+            guard let runtime = newestRuntime(where: { self.backend.capabilities(of: $0).status(of: kind).isUsable }) else { return nil }
             return (kind, runtime)
         }
     }
@@ -506,7 +542,7 @@ final class AppModel: ObservableObject {
             return g
         }
         if prefix(g.prefixID)?.runtimeID != runtime.id {
-            let name = "\(game.name) (\(kind == .dxmt ? "DXMT" : kind.displayName))"
+            let name = "\(game.name) (\(kind == .dxmt ? "Alloy Engine" : kind.displayName))"
             if let existing = ownPrefixes.first(where: { $0.name == name && $0.runtimeID == runtime.id }) {
                 g.prefixID = existing.id
             } else {
@@ -559,6 +595,7 @@ final class AppModel: ObservableObject {
             let found = backend.discoverRuntimes()
             await MainActor.run {
                 self.runtimes = found
+                self.runtimesScanned = true
                 self.runtimesChanged()
             }
         }
@@ -588,7 +625,7 @@ final class AppModel: ObservableObject {
 
     /// Something is running in this environment (a game, Steam, an installer).
     func isRunning(in prefix: WinePrefix) -> Bool {
-        sessions.values.contains { session in
+        followed.keys.contains { game($0)?.prefixID == prefix.id } || sessions.values.contains { session in
             session.state.isRunning && session.command.environment["WINEPREFIX"].map {
                 URL(fileURLWithPath: $0).standardizedFileURL == prefix.path.standardizedFileURL
             } == true
@@ -651,11 +688,22 @@ final class AppModel: ObservableObject {
             let session = try launcher.launch(gameID: prefix.id, gameName: "prefix-\(prefix.name)", command: command)
             settingUp.insert(prefix.id)
             track(session, id: prefix.id) { [weak self] _ in
-                guard let self else { return }
-                self.settingUp.remove(prefix.id)
-                self.refreshPrefixes()
-                let waiting = self.afterSetUp.removeValue(forKey: prefix.id) ?? []
-                for next in waiting { next() }
+                // Wine writes the environment's registry when its server closes, a few seconds after the setup
+                // program itself is done. Asked at once, a good environment looks unfinished, so this waits for it.
+                // One that still isn't there is set up a second time before anyone waiting is told.
+                Task { @MainActor [weak self] in
+                    for _ in 0..<80 where !prefix.isInitialized() { try? await Task.sleep(nanoseconds: 500_000_000) }
+                    guard let self else { return }
+                    self.settingUp.remove(prefix.id)
+                    self.refreshPrefixes()
+                    if !prefix.isInitialized(), self.setUpRetried.insert(prefix.id).inserted {
+                        self.setUp(prefix, then: nil)
+                        if self.settingUp.contains(prefix.id) { return }
+                    }
+                    self.setUpRetried.remove(prefix.id)
+                    let waiting = self.afterSetUp.removeValue(forKey: prefix.id) ?? []
+                    for next in waiting { next() }
+                }
             }
         } catch {
             afterSetUp[prefix.id] = nil
@@ -693,7 +741,7 @@ final class AppModel: ObservableObject {
             }
         }
         if redist == nil {
-            guard let source = AppModel.chooseFolder(prompt: "Use This Toolkit") else { return }
+            guard let source = AppModel.chooseFolder(prompt: "Use This Toolkit") else { pendingBackendSwitch = nil; return }
             redist = D3DMetalImporter.locate(in: source)
         }
         guard let redist else {
@@ -732,6 +780,11 @@ final class AppModel: ObservableObject {
     }
 
     func trashPrefix(_ prefix: WinePrefix) {
+        guard !isRunning(in: prefix), !settingUp.contains(prefix.id) else {
+            alert = AlertItem(title: "Close what's running in \(prefix.name) first",
+                              message: "Quit the games and store apps running in this environment, then move it to the Trash.")
+            return
+        }
         withSaveBackup(of: prefix, reason: "Before moving the environment to the Trash") { [weak self] in
             self?.trashPrefixNow(prefix)
         }
@@ -776,7 +829,15 @@ final class AppModel: ObservableObject {
     /// Copies the environment's saves (when the setting is on), then runs `then`. If the copy fails, asks whether to go
     /// ahead without it.
     func withSaveBackup(of prefix: WinePrefix, reason: String, then: @escaping @MainActor () -> Void) {
-        guard settings.backsUpSaves, backingUpSaves == nil else { then(); return }
+        guard settings.backsUpSaves else { then(); return }
+        // Another backup still copying: this one waits its turn (it was skipped, and the environment went without one).
+        guard backingUpSaves == nil else {
+            Task { @MainActor [weak self] in
+                while self?.backingUpSaves != nil { try? await Task.sleep(nanoseconds: 300_000_000) }
+                self?.withSaveBackup(of: prefix, reason: reason, then: then)
+            }
+            return
+        }
         backingUpSaves = prefix.id
         let storage = settings.prefixStorageLocation
         Task { @MainActor [weak self] in
@@ -854,7 +915,7 @@ final class AppModel: ObservableObject {
     var hasGameEngine: Bool { runtimes.contains { backend.capabilities(of: $0).status(of: .dxmt).isUsable } }
 
     /// Steps Setup still needs before games run: Rosetta 2 and the game engine.
-    var setupStepsLeft: Int { (rosettaInstalled ? 0 : 1) + (hasGameEngine ? 0 : 1) }
+    var setupStepsLeft: Int { (rosettaInstalled ? 0 : 1) + (hasGameEngine || !runtimesScanned ? 0 : 1) }
 
     /// Runs Apple's Rosetta installer; SetupView asks the person to agree to Apple's licence first.
     func installRosetta() {
@@ -878,7 +939,7 @@ final class AppModel: ObservableObject {
     /// A newer game engine to download, when one is already installed (Setup offers the first one in the list).
     var engineDownloadUpdate: RuntimePackage? {
         guard engineProgress == nil, hasGameEngine, let package = manifest?.runtimes.first,
-              installedPackages[package.id] == nil else { return nil }
+              EngineUpdate.isUpdate(package, installed: Array(installedPackages.values)) else { return nil }
         return package
     }
 
@@ -890,13 +951,13 @@ final class AppModel: ObservableObject {
         }
         manifestError = nil
         Task {
-            do { manifest = try await RuntimeInstaller.fetchManifest(from: url) }
+            do { manifest = try await RuntimeInstaller.fetchManifest(from: url); askForNewEngine() }
             catch { manifestError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
         }
     }
 
     func installEngine(_ package: RuntimePackage) {
-        guard engineProgress == nil else { return }
+        guard engineProgress == nil, !runningSetup else { return }
         engineProgress = (0, "Starting the download…")
         let runtimesDirectory = self.runtimesDirectory
         let downloads = AppSettings.supportDirectory.appendingPathComponent("Downloads/runtimes")
@@ -986,7 +1047,6 @@ final class AppModel: ObservableObject {
         save(g)
     }
 
-    /// MetalFX scaling: games that support DLSS get Apple MetalFX upscaling instead (DLSS → MetalFX).
     func setScrollSpeed(_ percent: Int, for game: Game) {
         guard ScrollSpeed.range.contains(percent), percent != game.scrollSpeedPercent else { return }
         var g = game
@@ -994,9 +1054,44 @@ final class AppModel: ObservableObject {
         save(g)
     }
 
+    /// DLSS → MetalFX: games that support DLSS get Apple MetalFX upscaling instead.
     func setMetalFXScaling(_ on: Bool, for game: Game) {
         var g = game
         g.graphics.dlss = on
+        save(g)
+    }
+
+    /// Hardware ray tracing for DirectX 12 games, on graphics paths that have it (`BackendCapabilities.rayTracing`).
+    func setRayTracing(_ on: Bool, for game: Game) {
+        guard on != game.rayTracing else { return }
+        var g = game
+        g.rayTracing = on
+        save(g)
+    }
+
+    /// Alloy Frame Generation, from the game's Graphics panel: Off, Smooth or Low delay. Which generator makes the
+    /// frames follows from the game and its engine (`FrameGenerationChoice.usesGameData`), so the two are never both on.
+    func setFrameGeneration(_ choice: FrameGenerationChoice, for game: Game) {
+        var g = game
+        choice.apply(to: &g.graphics, capabilities: capabilities(for: game), traits: traits[game.id])
+        save(g)
+    }
+
+    /// Keeps a saved Frame Generation choice on the one generator the game's files call for
+    /// (`FrameGenerationChoice.reconciled`), so Alloy's own generator never runs on top of the engine's.
+    func moveFrameGenerationToItsGenerator(gameID: UUID) {
+        guard let game = games.first(where: { $0.id == gameID }),
+              let fixed = FrameGenerationChoice.reconciled(game.graphics, capabilities: capabilities(for: game),
+                                                           traits: traits[gameID]) else { return }
+        var g = game
+        g.graphics = fixed
+        save(g)
+    }
+
+    /// MetalFX upscaling of every frame by a whole factor (for games without DLSS or FSR 3); nil is off.
+    func setSpatialUpscaling(_ factor: Double?, for game: Game) {
+        var g = game
+        g.graphics.metalFXSpatialFactor = factor
         save(g)
     }
 
@@ -1036,7 +1131,7 @@ final class AppModel: ObservableObject {
             do {
                 let initialize = try launcher.launch(gameID: prefix.id, gameName: "prefix-\(prefix.name)",
                                                      command: try backend.initializePrefixCommand(prefix: prefix, runtime: runtime))
-                guard initialize.waitUntilExit(timeout: 600) == .exited(code: 0) else {
+                guard initialize.waitUntilExit(timeout: 600) == .exited(code: 0), prefix.waitUntilInitialized() else {
                     throw AlloyError.launchFailed("The environment for \(name) could not be set up.")
                 }
                 let before = GameInstaller.executables(in: prefix)
@@ -1082,7 +1177,7 @@ final class AppModel: ObservableObject {
             do {
                 let initialize = try launcher.launch(gameID: prefix.id, gameName: "prefix-\(prefix.name)",
                                                      command: try backend.initializePrefixCommand(prefix: prefix, runtime: runtime))
-                guard initialize.waitUntilExit(timeout: 600) == .exited(code: 0) else {
+                guard initialize.waitUntilExit(timeout: 600) == .exited(code: 0), prefix.waitUntilInitialized() else {
                     throw AlloyError.launchFailed("The environment for \(name) could not be set up.")
                 }
                 await MainActor.run { self.refreshPrefixes(); self.setupInstallStatus = "Unpacking \(package.lastPathComponent)…" }
@@ -1264,6 +1359,14 @@ final class AppModel: ObservableObject {
     /// Checks from macOS whether each store's sign-in servers answer, so a filtered network is named as the cause.
     func checkStoreConnectivity(_ stores: [GameStore] = GameStore.allCases) {
         guard !stores.isEmpty else { return }
+        #if DEBUG
+        // Development aid: `ALLOY_SNAPSHOT_ONLINE=1` treats every store as reachable, for pictures taken on a network
+        // (or in a shell) that can't reach them.
+        if ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_ONLINE"] != nil {
+            for store in stores { storeConnectivity[store] = .reachable }
+            return
+        }
+        #endif
         checkingStores = true
         Task {
             await withTaskGroup(of: (GameStore, StoreConnectivity.Status).self) { group in
@@ -1284,6 +1387,16 @@ final class AppModel: ObservableObject {
             }
         }
         games = library.games
+    }
+
+    /// Whether the store's sign-in servers answer, as `checkStoreConnectivity` finds it.
+    private func storeStatus(_ store: GameStore) async -> StoreConnectivity.Status {
+        #if DEBUG
+        // Development aids: every store reachable (website pictures), or blocked (to test Play on a filtered network).
+        if ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_ONLINE"] != nil { return .reachable }
+        if ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_STORES_BLOCKED"] != nil { return .blockedByNetwork }
+        #endif
+        return await StoreConnectivity.check(store)
     }
 
     /// When a store app starts, a blocked network is the usual reason it cannot sign in, so say so at once.
@@ -1463,7 +1576,56 @@ final class AppModel: ObservableObject {
 
     /// Validates everything and asks for confirmation unless this exact executable was confirmed before.
     /// `extraArguments` are added for this start only (a store address), not saved with the game.
+    /// Play, from a click. A second click while the first is still getting ready (components, first-time setup, an
+    /// engine's refresh, Steam opening) does nothing: it started a second preparation, or a second game when the wait
+    /// ended, and ended in "Launch failed".
     func requestLaunch(_ game: Game, extraArguments: [String] = []) {
+        guard !preparing.contains(game.id), !launchWaiting.contains(game.id), followed[game.id] == nil else { return }
+        if requireNewEngine(before: game, extraArguments: extraArguments) { return }
+        if extraArguments.isEmpty, askToInstallNewerEngine(before: game) { return }
+        if let store = storeToCheckBeforeStart(game) {
+            checkStoreThenLaunch(game, store: store, extraArguments: extraArguments)
+            return
+        }
+        continueLaunch(game, extraArguments: extraArguments)
+    }
+
+    /// The store a game starts through, when it has to be reachable first. On a network that blocks the store, the
+    /// store can't sign in: Alloy used to open it anyway and wait up to 90 seconds on "Getting Ready…" for a sign-in
+    /// that never came. Not when the store is already open and signed in (Steam), where the game starts at once.
+    private func storeToCheckBeforeStart(_ game: Game) -> GameStore? {
+        guard StoreLibraryScanner.startsAGame(game), let store = GameStore.store(for: game) else { return nil }
+        if store == .steam, let prefix = prefix(game.prefixID), steamIsOpen(in: prefix) { return nil }
+        return store
+    }
+
+    /// Checks the store's sign-in servers (a few seconds at most), then starts the game, or, when this network blocks
+    /// the store or the Mac is offline, starts nothing and says why at once.
+    private func checkStoreThenLaunch(_ game: Game, store: GameStore, extraArguments: [String]) {
+        preparing.insert(game.id)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let status = await self.storeStatus(store)
+            self.storeConnectivity[store] = status
+            self.preparing.remove(game.id)
+            if let reason = StoreConnectivity.explanation(status, store: store) {
+                self.alert = AlertItem(
+                    title: status == .offline ? "No internet connection" : "This network blocks \(store.displayName)",
+                    message: "\(game.name) wasn't started: it starts through \(store.displayName), which has to sign "
+                        + "in first. " + reason)
+                return
+            }
+            self.continueLaunch(self.current(game), extraArguments: extraArguments)
+        }
+    }
+
+    /// Games whose start waits for their environment (set up, or refreshed for a new engine).
+    private var launchWaiting: Set<UUID> = []
+
+    /// The game as it is saved now: a start that waited must not bring back the settings it was clicked with.
+    private func current(_ game: Game) -> Game { self.game(game.id) ?? game }
+
+    private func continueLaunch(_ game: Game, extraArguments: [String] = []) {
         guard let runtime = runtime(for: game) else {
             findings[game.id] = DiagnosticService.preflight(game: game, runtime: nil, prefix: prefix(game.prefixID))
             offerEngine(orExplain: "No Wine runtime installed")
@@ -1482,17 +1644,24 @@ final class AppModel: ObservableObject {
         // After a move to another engine Wine refreshes the environment on the next start and, started by a game,
         // stops to ask for Wine Mono. Alloy runs that refresh first, without the prompt, once per environment.
         if !wineUpdateTried.contains(prefix.id), !isRunning(in: prefix), prefix.needsWineUpdate(for: runtime) {
-            updateWine(in: prefix, runtime: runtime) { [weak self] in self?.requestLaunch(game, extraArguments: extraArguments) }
+            launchWaiting.insert(game.id)
+            updateWine(in: prefix, runtime: runtime) { [weak self] in
+                guard let self else { return }
+                self.launchWaiting.remove(game.id)
+                self.continueLaunch(self.current(game), extraArguments: extraArguments)
+            }
             return
         }
         // A new environment (after a switch of graphics path, or a first start) is set up here, then the game starts.
         if !prefix.isInitialized() {
+            launchWaiting.insert(game.id)
             setUp(prefix) { [weak self] in
+                self?.launchWaiting.remove(game.id)
                 guard let self, let p = self.prefix(prefix.id), p.isInitialized() else {
                     self?.alert = AlertItem(title: "\(prefix.name) couldn't be set up", message: "Wine stopped before the environment was ready. Open Diagnostics for the log.")
                     return
                 }
-                self.requestLaunch(game, extraArguments: extraArguments)
+                self.continueLaunch(self.current(game), extraArguments: extraArguments)
             }
             return
         }
@@ -1504,6 +1673,15 @@ final class AppModel: ObservableObject {
         if extraArguments.isEmpty, !preparing.contains(game.id), !steamFallback.contains(game.id), !steamIsOpen(in: prefix),
            directSteamGame(game, prefix: prefix) != nil, let steam = steamEntry(in: prefix) {
             openSteamThenStart(game, steam: steam, prefix: prefix)
+            return
+        }
+        // The added frames come from one generator (see `moveFrameGenerationToItsGenerator`): checked once more here,
+        // for a game whose files were read since its settings were last saved.
+        if let fixed = FrameGenerationChoice.reconciled(game.graphics, capabilities: capabilities(for: game), traits: traits[game.id]) {
+            var g = game
+            g.graphics = fixed
+            save(g)
+            continueLaunch(g, extraArguments: extraArguments)
             return
         }
         do {
@@ -1527,7 +1705,7 @@ final class AppModel: ObservableObject {
             } else if StoreLibraryScanner.startsAGame(game), GameStore.store(for: game) == .steam {
                 let why = steamIsOpen(in: prefix) ? "Alloy couldn't find how Steam starts this game in Steam's files"
                     : "Steam wasn't open"
-                command.notes.append("Steam starts \(game.name) (\(why)). The game runs with the settings Steam was opened with, and Alloy can't tell when it closes.")
+                command.notes.append("Steam starts \(game.name) (\(why)). The game runs with the settings Steam was opened with; Alloy follows it until it closes.")
                 if game.graphics.backend == .d3dMetal, steamIsOpen(in: prefix) {
                     command.notes.append("Steam was opened without D3DMetal, so \(game.name) may not get it this time: quit Steam and start the game from Alloy again.")
                 }
@@ -1578,17 +1756,32 @@ final class AppModel: ObservableObject {
 
     /// Opens Steam in the background, waits up to 90 seconds for it to sign in, then starts the game itself. If Steam
     /// doesn't open or sign in, the game is started the old way, through steam.exe.
-    private func openSteamThenStart(_ game: Game, steam: Game, prefix: WinePrefix) {
+    private func openSteamThenStart(_ game: Game, steam: Game, prefix: WinePrefix, clearedLeftovers: Bool = false) {
+        // Steam half closed after a game (steam.exe gone, its web helper and service still running, nothing else of
+        // this environment's): a new steam.exe can't open beside them. Those are stopped first, quietly.
+        if !clearedLeftovers, !isRunning(in: prefix), WineProcesses.onlySteamLeftovers(in: prefix.path),
+           let runtime = runtimes.first(where: { $0.id == prefix.runtimeID }) {
+            preparing.insert(game.id)
+            let command = backend.stopPrefixCommand(prefix: prefix, runtime: runtime)
+            Task { @MainActor [weak self] in
+                let session = LaunchSession(command: command, logFile: nil)
+                if (try? session.start()) != nil { _ = await session.waitForExit() }
+                guard let self else { return }
+                self.preparing.remove(game.id)
+                self.openSteamThenStart(game, steam: steam, prefix: prefix, clearedLeftovers: true)
+            }
+            return
+        }
         let since = Date()
         let log = StoreInstaller.executable(of: .steam, in: prefix)?.deletingLastPathComponent()
             .appendingPathComponent("logs/connection_log.txt")
         preparing.insert(game.id)
-        requestLaunch(steam, extraArguments: ["-silent", "-nofriendsui"])
+        continueLaunch(steam, extraArguments: ["-silent", "-nofriendsui"])
         Task { @MainActor [weak self] in
             for second in 1...90 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self else { return }
-                let open = self.steamIsOpen(in: prefix)
+                let open = self.steamProgramRunning(in: prefix)
                 // Steam didn't start (and isn't waiting for the user to confirm it).
                 if !open && self.pendingLaunch == nil && second >= 10 { break }
                 if open, let log, let text = try? String(contentsOf: log, encoding: .utf8),
@@ -1602,7 +1795,7 @@ final class AppModel: ObservableObject {
             self.preparing.remove(game.id)
             // Steam open: the game starts directly. Not open: through steam.exe, without trying to open Steam again.
             self.steamFallback.insert(game.id)
-            self.requestLaunch(game)
+            self.continueLaunch(self.current(game))
             self.steamFallback.remove(game.id)
         }
     }
@@ -1635,7 +1828,18 @@ final class AppModel: ObservableObject {
     /// Steam is running in this environment, started by Alloy (for the store entry or a game it started).
     /// Steam is open in this environment: started by Alloy, or found among the Mac's processes (opened some other
     /// way, or restarted by its own update). Then games start directly with their own settings.
+    /// Open means Steam's main program runs and its connection log last says it signed in: a steam.exe still at its
+    /// sign-in or update screen can't pass a game on.
     func steamIsOpen(in prefix: WinePrefix) -> Bool {
+        guard steamProgramRunning(in: prefix) else { return false }
+        guard let log = StoreInstaller.executable(of: .steam, in: prefix)?.deletingLastPathComponent()
+                .appendingPathComponent("logs/connection_log.txt"),
+              let text = try? String(contentsOf: log, encoding: .utf8) else { return true }
+        return SteamDirectLaunch.signedIn(connectionLog: text, since: .distantPast)
+    }
+
+    /// steam.exe itself runs in this environment, signed in or not.
+    func steamProgramRunning(in prefix: WinePrefix) -> Bool {
         steamSessionOpen(in: prefix) || WineProcesses.steamIsRunning(in: prefix.path)
     }
 
@@ -1751,7 +1955,8 @@ final class AppModel: ObservableObject {
             FreezeCapture.watch(session)
             PerformanceRecord.watch(session, prefix: prefix(game.prefixID)?.path)
             let backendKind = game.graphics.backend
-            if !backendKind.runsDirectX12 {
+            let runsDX12 = runsDirectX12(game)
+            if !runsDX12 {
                 let id = game.id
                 DirectX12Request.watch(session) { Task { @MainActor [weak self] in self?.gameAskedForDirectX12(id) } }
             }
@@ -1759,22 +1964,51 @@ final class AppModel: ObservableObject {
             let started = Date()
             let usedDLSS = game.graphics.dlss && store == nil
             let setup = FeedbackPolicy.setup(runtimeID: game.runtimeID, backend: backendKind.rawValue)
+            // steam.exe steam://rungameid/… (Steam wasn't open) hands the game to Steam and exits at once: Alloy then
+            // follows the game's own process, so the game shows as running and Play doesn't start a second copy.
+            let handsOff = store == .steam && StoreLibraryScanner.startsAGame(game)
+                && command.arguments.first.flatMap(WindowsProcesses.programName) == "steam.exe"
+            let expected = handsOff ? prefix(game.prefixID).flatMap { directSteamGame(game, prefix: $0) }
+                .flatMap { WindowsProcesses.programName($0.launch.executable) } : nil
+            let usesAlloyDX12 = runsDX12 && backendKind == .dxmt
             track(session, id: game.id) { [weak self] session in
-                if usedDLSS, DLSSSafety.shouldTurnOff(after: session.state, ranFor: Date().timeIntervalSince(started)) {
-                    self?.turnOffDLSSAfterCrash(game.id)
+                let ended: @MainActor (LaunchState) -> Void = { state in
+                    let ranFor = Date().timeIntervalSince(started)
+                    if usedDLSS, DLSSSafety.shouldTurnOff(after: state, ranFor: ranFor) {
+                        self?.turnOffDLSSAfterCrash(game.id)
+                    }
+                    if store == nil || StoreLibraryScanner.startsAGame(game) {
+                        self?.recordRun(of: game.id, ended: state, ranFor: ranFor)
+                    }
+                    self?.offerMoreVideoMemory(for: game.id, log: session.fullLog)
+                    let found = DiagnosticService.analyze(log: session.fullLog, exitState: state, requestedGraphics: backendKind)
+                    self?.findings[game.id] = found
+                    if store == nil || StoreLibraryScanner.startsAGame(game) {
+                        let failed = AlloyEngineFailures.failed(after: state, ranFor: ranFor, findings: found)
+                        if backendKind == .dxmt {
+                            self?.recordAlloyEngineRun(of: game.id, failed: failed)
+                        } else if !failed {
+                            self?.suggestAlloyEngineAfterRun(game.id)
+                        }
+                    }
+                    // Asked for DirectX 12 and closed before the watcher's wait was over.
+                    if !runsDX12, DirectX12Request.unmet(in: session.fullLog.split(whereSeparator: \.isNewline)) {
+                        self?.gameAskedForDirectX12(game.id)
+                    }
+                    // Games downloaded while the store app was open join the library.
+                    if store != nil { self?.importStoreGames() }
+                    if usesAlloyDX12, store == nil || StoreLibraryScanner.startsAGame(game) {
+                        self?.askAboutDirectX12Run(game, ended: state, ranFor: ranFor)
+                    } else {
+                        self?.offerFeedback(game, setup: setup, isStoreApp: store != nil, ended: state)
+                    }
                 }
-                if store == nil || StoreLibraryScanner.startsAGame(game) {
-                    self?.recordRun(of: game.id, ended: session.state, ranFor: Date().timeIntervalSince(started))
+                if handsOff, session.state == .exited(code: 0), Date().timeIntervalSince(started) < 60,
+                   let self, let prefix = self.prefix(game.prefixID) {
+                    self.followSteamHandOff(game.id, prefix: prefix.path, expected: expected, ended: ended)
+                } else {
+                    ended(session.state)
                 }
-                self?.findings[game.id] = DiagnosticService.analyze(log: session.fullLog, exitState: session.state,
-                                                                    requestedGraphics: backendKind)
-                // Asked for DirectX 12 and closed before the watcher's wait was over.
-                if !backendKind.runsDirectX12, DirectX12Request.unmet(in: session.fullLog.split(whereSeparator: \.isNewline)) {
-                    self?.gameAskedForDirectX12(game.id)
-                }
-                // Games downloaded while the store app was open join the library.
-                if store != nil { self?.importStoreGames() }
-                self?.offerFeedback(game, setup: setup, isStoreApp: store != nil, ended: session.state)
             }
             warnIfStoreBlocked(game)
             if store == .steam, let prefix = prefix(game.prefixID) { watchSteamRedist(in: prefix, like: command) }
@@ -1800,6 +2034,20 @@ final class AppModel: ObservableObject {
         pendingFeedback = PendingFeedback(gameID: game.id, gameName: game.name, setup: setup)
     }
 
+    /// After every run of a DirectX 12 game on Alloy's engine (DirectX 12 there is experimental): how did it run?
+    /// Asked each time, not once per game, unless the player turned game questions off in Settings.
+    func askAboutDirectX12Run(_ game: Game, ended state: LaunchState, ranFor seconds: TimeInterval) {
+        if case .failed = state { return }
+        guard settings.askHowGamesRan, !game.isApp, pendingFeedback?.gameID != game.id else { return }
+        if let earlier = pendingFeedback { keepForLater(earlier) }
+        waitingQuestions.removeAll { $0.gameID == game.id }
+        saveMessages()
+        feedbackThanked = false
+        pendingFeedback = PendingFeedback(gameID: game.id, gameName: game.name,
+                                          setup: FeedbackPolicy.setup(runtimeID: game.runtimeID, backend: game.graphics.backend.rawValue),
+                                          directX12: true)
+    }
+
     /// Not Now: nothing is sent; the question waits under Messages from Alloy.
     func dismissFeedback() {
         if let pending = pendingFeedback { keepForLater(pending) }
@@ -1819,7 +2067,30 @@ final class AppModel: ObservableObject {
             feedbackThanked = false
         }
         FeedbackPolicy.record(gameID: pending.gameID, setup: pending.setup, in: &feedback)
-        feedback.outbox.append(GameReport(game: pending.gameName, worked: worked, review: review))
+        let dx12 = pending.directX12 == true
+        // Flake needs to know the report is about the experimental DirectX 12 (the player is told it's sent).
+        let text = dx12 && !worked ? "[DirectX 12 on Alloy's engine] " + (review ?? "") : review
+        feedback.outbox.append(GameReport(game: pending.gameName, worked: worked, review: text))
+        if feedback.outbox.count > FeedbackPolicy.outboxLimit {
+            feedback.outbox.removeFirst(feedback.outbox.count - FeedbackPolicy.outboxLimit)
+        }
+        saveFeedback()
+        sendQueuedFeedback()
+        let sentReport = !worked && settings.sendDiagnosticsWhenGamesRunBadly
+        if sentReport, let game = game(pending.gameID) {
+            // The setting is the person's yes, given during setup or in Settings; the answer goes with it.
+            let note = ["Sent automatically: the player answered that \(game.name) didn't run well." + (dx12 ? " It ran DirectX 12 on Alloy's engine." : ""),
+                        review ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            sendDiagnostics(for: game, note: note)
+        }
+        if !worked, let game = game(pending.gameID) {
+            offerD3DMetalAfterBadRun(game, directX12: dx12, review: review, reportSent: sentReport)
+        }
+    }
+
+    /// A short note to Flake about a game, sent like an answer (game name and the note, nothing else).
+    func tellFlake(about game: Game, _ note: String) {
+        feedback.outbox.append(GameReport(game: game.name, worked: false, review: "[Follow-up] " + note))
         if feedback.outbox.count > FeedbackPolicy.outboxLimit {
             feedback.outbox.removeFirst(feedback.outbox.count - FeedbackPolicy.outboxLimit)
         }
@@ -1919,12 +2190,18 @@ final class AppModel: ObservableObject {
         game.graphics.dlss = false
         save(game)
         alert = AlertItem(title: "DLSS → MetalFX turned off for \(game.name)",
-                          message: "The game closed unexpectedly soon after starting, so next time it runs without MetalFX standing in for DLSS. If it crashes again, the cause is something else: you can turn MetalFX back on under Advanced settings on the game's page.")
+                          message: "The game closed unexpectedly soon after starting, so next time it runs without MetalFX standing in for DLSS. If it crashes again, the cause is something else: you can turn DLSS back on under Graphics on the game's page.")
     }
 
     /// Ends the game. When its launcher has already exited (Unreal Engine launchers do), the game is still
     /// running in its environment, so every process there is ended.
     func stop(_ game: Game) {
+        if let pid = followed[game.id] {
+            // Still waiting for Steam to start it (0): stopped as soon as it appears.
+            stopsRequested.insert(game.id)
+            if pid > 0 { kill(pid, SIGTERM) }
+            return
+        }
         if !launcher.stop(gameID: game.id), launcher.session(for: game.id)?.state.isRunning == true,
            let prefix = prefix(game.prefixID) {
             stopAll(in: prefix)
@@ -1947,11 +2224,61 @@ final class AppModel: ObservableObject {
     }
 
     func restart(_ game: Game) {
+        if followed[game.id] != nil {
+            stop(game)
+            Task { @MainActor [weak self] in
+                while self?.followed[game.id] != nil { try? await Task.sleep(nanoseconds: 500_000_000) }
+                guard let self else { return }
+                self.requestLaunch(self.game(game.id) ?? game)
+            }
+            return
+        }
         guard let session = sessions[game.id] else { requestLaunch(game); return }
         stop(game)
         Task {
             _ = await session.waitForExit()
             requestLaunch(self.game(game.id) ?? game)
+        }
+    }
+
+    /// Games Steam started after steam.exe handed them on, with the pid of the game's process (0 until it appears).
+    private var followed: [UUID: pid_t] = [:]
+    /// Followed games the user asked to stop.
+    private var stopsRequested: Set<UUID> = []
+
+    /// Follows the game Steam starts after `steam.exe steam://rungameid/…` exited: shown as starting for up to 90 s,
+    /// then running while its process (or the next game program after it, such as a launcher's game) runs.
+    private func followSteamHandOff(_ id: UUID, prefix: URL, expected: String?,
+                                    ended: @escaping @MainActor (LaunchState) -> Void) {
+        followed[id] = 0
+        states[id] = .running(pid: 0)
+        sessions[id]?.note("Steam is starting the game; Alloy follows it until it closes")
+        Task { @MainActor [weak self] in
+            let start = Date()
+            while true {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, let current = self.followed[id] else { return }
+                let pid = await Task.detached(priority: .utility) {
+                    WineProcesses.handedOffGame(in: prefix, expected: expected)
+                }.value
+                if let pid {
+                    if pid != current {
+                        self.followed[id] = pid
+                        self.states[id] = .running(pid: pid)
+                    }
+                    if self.stopsRequested.contains(id) { kill(pid, SIGTERM) }
+                    continue
+                }
+                // Not there yet: Steam may still be opening (up to 90 s), unless the user stopped it meanwhile.
+                if current == 0, !self.stopsRequested.contains(id), Date().timeIntervalSince(start) < 90 { continue }
+                let state: LaunchState = self.stopsRequested.contains(id) ? .terminatedBySignal(SIGTERM) : .exited(code: 0)
+                self.followed[id] = nil
+                self.stopsRequested.remove(id)
+                self.states[id] = state
+                self.sessions[id]?.note(current == 0 ? "Steam didn't start the game within 90 s" : "The game closed")
+                ended(state)
+                return
+            }
         }
     }
 
@@ -1975,8 +2302,8 @@ final class AppModel: ObservableObject {
         let quiet = !NSApplication.shared.isActive && sessions.values.contains { $0.state.isRunning }
         for (id, session) in sessions {
             let state = session.state
-            anyRunning = anyRunning || state.isRunning
-            if states[id] != state { states[id] = state }
+            anyRunning = anyRunning || state.isRunning || followed[id] != nil
+            if followed[id] == nil, states[id] != state { states[id] = state }
             // While a game is in front, Alloy redraws its output every 3 s instead of every 0.3 s, leaving the CPU to the game.
             if quiet && storePollTick % 10 != 0 { continue }
             if logs[id]?.last?.id != session.lines.last?.id { logStore.set(session.lines, for: id) }
@@ -2051,9 +2378,11 @@ final class AppModel: ObservableObject {
     func saveSettings() {
         do {
             try settingsStore.save(settings)
-            // The components address may have changed; Setup reads it again.
+            // The components address may have changed: read again at once. (Cleared and left, Setup's engine card said
+            // "Checking…" for good and the engine-update banner went away until the next day's check.)
             manifest = nil
             manifestError = nil
+            loadManifest()
             library = GameLibrary(fileURL: settings.libraryLocation)
             games = library.games
             prefixManager = PrefixManager(storageRoot: settings.prefixStorageLocation)

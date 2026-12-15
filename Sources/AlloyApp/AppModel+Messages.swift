@@ -50,6 +50,8 @@ extension AppModel {
         nudges.removeAll { $0.id == nudge.id }
         messages.removeAll { $0.id == nudge.id }
         saveMessages()
+        // Play Anyway: the game that was about to start, starts.
+        if nudge.kind == .installEngine, !nudge.isRequiredEngine, let game = game(nudge.gameID) { requestLaunch(game); return }
         if nudge.kind == .oldEngines {
             // Asked again only when an even newer engine arrives.
             settings.keptEngines = Array(Set(settings.keptEngines + nudge.engineIDs)).sorted()
@@ -68,7 +70,8 @@ extension AppModel {
         case .oldEngines: count == 1 ? "Keep It" : "Keep Them"
         case .removeEnvironment: "Keep It"
         case .missingGame: "Keep in Library"
-        case .directX12: "Not Now"
+        case .directX12, .tryD3DMetal, .videoMemory, .alloyEngineFailed, .useAlloyEngine: "Not Now"
+        case .installEngine: "Play Anyway"
         case .crashing, .done: "Dismiss"
         }
     }
@@ -90,7 +93,16 @@ extension AppModel {
                 return game(message.gameID) == nil
             case .directX12:
                 // Gone with the game, or answered by a switch made another way.
-                return game(message.gameID).map { $0.graphics.backend.runsDirectX12 } ?? true
+                return game(message.gameID).map { runsDirectX12($0) } ?? true
+            case .videoMemory:
+                return game(message.gameID) == nil
+            case .tryD3DMetal, .alloyEngineFailed:
+                return game(message.gameID).map { $0.graphics.backend == .d3dMetal } ?? true
+            case .useAlloyEngine:
+                // Gone with the game, moved to Alloy Engine another way, or no longer one to offer it to.
+                return game(message.gameID).map { $0.graphics.backend == .dxmt || !mayOfferAlloyEngine($0) } ?? true
+            case .installEngine:
+                return true
             case .done:
                 return true
             }

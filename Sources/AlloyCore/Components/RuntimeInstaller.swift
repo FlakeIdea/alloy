@@ -179,6 +179,12 @@ public enum RuntimeInstaller {
             throw AlloyError.downloadFailed("\(folder.lastPathComponent) is already installed.")
         }
         try fileManager.moveItem(at: folder, to: target)
+        // An engine installed from a package file is one of Alloy's packages too: without this it was never the
+        // newest engine (new environments were made on an older one, and no environment was offered the move to it).
+        // `install` writes the full one over it.
+        let name = target.lastPathComponent
+        let marker = Marker(id: name.hasPrefix("alloy-") ? String(name.dropFirst(6)) : name, version: "", sha256: "", installedAt: Date())
+        try? encoder.encode(marker).write(to: target.appendingPathComponent(markerName))
         return target
     }
 

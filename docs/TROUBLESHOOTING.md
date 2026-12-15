@@ -9,7 +9,7 @@
 | Menu background blank, videos do not play, "Videos cannot play in this runtime" | Runtime without GStreamer | Use an Alloy runtime, or run `scripts/patch-wine-runtime.sh` on it; environments get the decoder on their next launch |
 | Stutter or "frame drops" at a high, steady FPS | Game renders faster than the display | **Frame rate cap → Display maximum** on the game page (the default) |
 | Game held to 60 FPS in fullscreen on a 120 Hz display | Exclusive fullscreen switched the display to 60 Hz | Alloy runtimes keep the display at 120 Hz (`scripts/patch-wine-runtime.sh` for older ones) |
-| Game Mode stays off | Program not seen as a game by macOS | Alloy runtimes start each program from a games-category bundle; Game Mode needs fullscreen |
+| Game Mode stays off | Program not seen as a game by macOS | Alloy runtimes start each program from a games-category bundle; Game Mode needs the game frontmost and fullscreen. Engines before the 2026-12 fix (`patches/wine/0016`) sometimes missed a game that started while the Mac was busy: close the game and start it again |
 | "Missing DLL: d3dx9_43.dll / xinput1_3.dll" | Legacy DirectX runtime missing | Run the game's bundled DirectX June 2010 installer in the environment |
 | "DX11 feature level 10.0 is required" / DX12 errors | Graphics path lacks the features | Enable **Force DirectX 11 (-dx11)**; for full DX12 you need D3DMetal |
 | "Vulkan is unavailable" | No MoltenVK in the runtime | Use WineD3D (OpenGL) or a runtime that includes MoltenVK |

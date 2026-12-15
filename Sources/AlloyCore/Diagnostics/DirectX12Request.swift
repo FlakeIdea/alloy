@@ -24,6 +24,12 @@ public enum DirectX12Request {
 
     static func madeDevice(_ text: String) -> Bool { text.contains(madeD3D11Device) }
 
+    /// DXMT's own Direct3D 12 (Alloy Game Engine DirectX 1–12, the test engine, with patches/dxmt-main/0004) says which way device creation
+    /// went: "info:  D3D12CreateDevice: Created a Direct3D 12 device", or "err:   D3D12CreateDevice: Failed to create a
+    /// device: 0x…".
+    public static let dxmtMadeD3D12Device = "D3D12CreateDevice: Created a Direct3D 12 device"
+    public static let dxmtD3D12DeviceFailed = "D3D12CreateDevice: Failed to create a device"
+
     /// Over a whole log: DirectX 12 was asked for and no Direct3D 11 device was made after the last request.
     public static func unmet<S: Sequence>(in lines: S) -> Bool where S.Element: StringProtocol {
         var asked = false
@@ -84,4 +90,39 @@ public enum DirectX12Request {
 extension GraphicsBackendKind {
     /// Paths with Direct3D 12: Apple's D3DMetal, and Wine's vkd3d (through MoltenVK).
     public var runsDirectX12: Bool { self == .d3dMetal || self == .vkd3d }
+
+    /// The same on a given engine: DXMT also runs Direct3D 12 on an engine with DXMT's own d3d12 (`hasDXMTD3D12`).
+    public func runsDirectX12(on runtime: WineRuntime?) -> Bool {
+        runsDirectX12 || (self == .dxmt && runtime?.hasDXMTD3D12 == true)
+    }
+
+    /// The name shown for this graphics path on a given engine. DXMT on an engine with DXMT's own Direct3D 12 is
+    /// Alloy Game Engine DirectX 1–12, and is named so wherever a game's graphics path is chosen or shown.
+    /// Name and DirectX versions in one line, for lists of graphics paths. The engine with DXMT's own Direct3D 12
+    /// carries its versions in its name (1–12 across all its paths), so the line says what this path itself runs.
+    public func pathLabel(on runtime: WineRuntime?) -> String {
+        self == .dxmt && runtime?.hasDXMTD3D12 == true
+            ? "\(displayName(on: runtime)) (\(directXVersions(on: runtime)))"
+            : "\(displayName(on: runtime)), \(directXVersions(on: runtime))"
+    }
+
+    public func displayName(on runtime: WineRuntime?) -> String {
+        if isPlainDXMT(on: runtime) { return "Compatibility mode" }
+        return self == .dxmt && runtime?.hasDXMTD3D12 == true ? "Alloy Game Engine DirectX 1–12" : displayName
+    }
+
+    /// Compatibility mode (`wined3dOpenGL`) on an engine whose builtin d3d11/dxgi (and d3d12) are DXMT's: DirectX 10
+    /// and up are still drawn by DXMT, only Alloy's options are off. WineD3D draws only DirectX 1–9 there.
+    public func isPlainDXMT(on runtime: WineRuntime?) -> Bool {
+        self == .wined3dOpenGL && runtime?.hasDXMT == true
+    }
+
+    /// The DirectX versions this graphics path runs on a given engine.
+    public func directXVersions(on runtime: WineRuntime?) -> String {
+        if isPlainDXMT(on: runtime) {
+            return "Alloy's engine for DirectX 10–11\(runtime?.hasDXMTD3D12 == true ? " and experimental 12" : ""), WineD3D for DirectX 1–9"
+        }
+        // DirectX 12 on Alloy's engine is still experimental; 10 and 11 are the tested part.
+        return self == .dxmt && runtime?.hasDXMTD3D12 == true ? "DirectX 10–11, DirectX 12 experimental" : directXVersions
+    }
 }

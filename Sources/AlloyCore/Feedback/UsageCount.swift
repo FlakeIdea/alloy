@@ -6,7 +6,7 @@ import Foundation
 /// week, this month, ever. The server only adds them to totals for the day it arrived (`server/feedback`), so
 /// "first this week" summed over a week is how many Macs used Alloy that week. Nothing identifies the Mac or the
 /// person: no id, no name, no hardware, and the server doesn't store addresses. The dates Alloy remembers stay on the
-/// Mac. Settings › Count my Mac turns it off (`AppSettings.countActiveUse`).
+/// Mac. Settings › Include my Mac turns it off (`AppSettings.countActiveUse`).
 public enum UsageCount {
     /// What Alloy remembers about its own counting, on this Mac only.
     public struct Memory: Codable, Equatable, Sendable {

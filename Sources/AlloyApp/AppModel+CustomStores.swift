@@ -28,7 +28,7 @@ extension AppModel {
             do {
                 let boot = try launcher.launch(gameID: prefix.id, gameName: "prefix-\(prefix.name)",
                                                command: try backend.initializePrefixCommand(prefix: prefix, runtime: runtime))
-                guard boot.waitUntilExit(timeout: 600) == .exited(code: 0) else {
+                guard boot.waitUntilExit(timeout: 600) == .exited(code: 0), prefix.waitUntilInitialized() else {
                     throw AlloyError.launchFailed("The environment for \(name) could not be set up.")
                 }
                 let installer: URL

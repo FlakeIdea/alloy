@@ -152,6 +152,42 @@ import Testing
         #expect(!WineProcesses.steamIsRunning(in: URL(fileURLWithPath: "/Users/a/Prefixes/other"), among: [line!]))
     }
 
+    /// Steam half closed after a game: steam.exe gone, its web helper and service still running.
+    @Test func findsSteamLeftOverWithoutItsMainProgram() {
+        func process(_ program: String, _ prefix: String = "/p/steam") -> ProcessCommandLine {
+            ProcessCommandLine(pid: 1, executable: program, arguments: ["C:\\Steam\\\(program)"], environment: ["WINEPREFIX": prefix])
+        }
+        let wine = [process("explorer.exe"), process("services.exe"), process("winedevice.exe")]
+        let leftovers = wine + [process("steamwebhelper.exe"), process("steamservice.exe")]
+        let steam = URL(fileURLWithPath: "/p/steam")
+        #expect(WineProcesses.onlySteamLeftovers(in: steam, among: leftovers))
+        // Steam itself still open, a game still running, or nothing of Steam's: not leftovers.
+        #expect(!WineProcesses.onlySteamLeftovers(in: steam, among: leftovers + [process("steam.exe")]))
+        #expect(!WineProcesses.onlySteamLeftovers(in: steam, among: leftovers + [process("game.exe")]))
+        #expect(!WineProcesses.onlySteamLeftovers(in: steam, among: wine))
+        // Only this environment's processes count.
+        #expect(!WineProcesses.onlySteamLeftovers(in: URL(fileURLWithPath: "/p/other"), among: leftovers))
+    }
+
+    /// steam.exe steam://rungameid/… handed the game to Steam and exited: Alloy follows the game's own process.
+    @Test func findsTheGameSteamStartedAfterTheHandOff() {
+        func process(_ pid: pid_t, _ program: String, _ prefix: String = "/p/steam") -> ProcessCommandLine {
+            ProcessCommandLine(pid: pid, executable: program, arguments: ["C:\\Games\\\(program)"], environment: ["WINEPREFIX": prefix])
+        }
+        let steam = URL(fileURLWithPath: "/p/steam")
+        let background = [process(1, "explorer.exe"), process(2, "steam.exe"), process(3, "steamwebhelper.exe"),
+                          process(4, "services.exe"), process(5, "wineserver")]
+        // Not started yet.
+        #expect(WineProcesses.handedOffGame(in: steam, expected: "GeometryDash.exe", among: background) == nil)
+        // The named program, even beside another Windows program.
+        let running = background + [process(8, "crashpad.exe"), process(9, "geometrydash.exe")]
+        #expect(WineProcesses.handedOffGame(in: steam, expected: "GeometryDash.exe", among: running) == 9)
+        // Steam's files didn't name it: the one program that isn't Steam's or Wine's.
+        #expect(WineProcesses.handedOffGame(in: steam, expected: nil, among: background + [process(7, "game.exe")]) == 7)
+        // Another environment's game doesn't count.
+        #expect(WineProcesses.handedOffGame(in: steam, expected: nil, among: background + [process(6, "game.exe", "/p/other")]) == nil)
+    }
+
     /// The flood seen on 2026-11-29: thousands of explorer.exe in one environment.
     @Test func stopsAnEnvironmentThatKeepsStartingItsDesktop() {
         func process(_ pid: pid_t, _ program: String, _ prefix: String) -> ProcessCommandLine {

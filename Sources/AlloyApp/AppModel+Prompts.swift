@@ -4,7 +4,7 @@ import AlloyCore
 
 /// A quiet question along the bottom of the window. Nothing happens unless the person clicks its button.
 struct Nudge: Identifiable, Equatable, Codable {
-    enum Kind: String, Codable { case oldEngines, removeEnvironment, missingGame, crashing, directX12, done }
+    enum Kind: String, Codable { case oldEngines, removeEnvironment, missingGame, crashing, directX12, tryD3DMetal, videoMemory, alloyEngineFailed, useAlloyEngine, installEngine, done }
     /// Stable per question, so a dismissed one isn't asked again this session.
     let id: String
     let kind: Kind
@@ -14,6 +14,12 @@ struct Nudge: Identifiable, Equatable, Codable {
     var gameID: UUID? = nil
     var prefixID: UUID? = nil
     var engineIDs: [String] = []
+    /// Accepting also sends the game's diagnostic report with this note (the message says so).
+    var reportNote: String? = nil
+    /// Accepting tells Flake this, after the report already went with the player's answer (the message says so).
+    var followUpNote: String? = nil
+    /// The new game engine, which Alloy 3.0 needs: no Play Anyway, only Install Engine or Not Now.
+    var isRequiredEngine: Bool { id.hasPrefix("requireEngine:") }
 }
 
 /// Diagnostics sent to Flake from the Diagnostics page.
@@ -23,6 +29,124 @@ enum DiagnosticsSendState: Equatable {
 
 extension AppModel {
     // MARK: Nudges
+
+    // MARK: The new game engine, required
+
+    /// Alloy's new engine (Alloy Game Engine DirectX 1–12), if installed.
+    var newEngine: WineRuntime? { EngineRequirement.newEngine(among: runtimes, managedDirectory: runtimesDirectory) }
+
+    /// The engine that came before Alloy 3.0, which nothing starts on any more (`EngineRequirement`).
+    func isOldEngine(_ runtime: WineRuntime?) -> Bool {
+        runtime.map { EngineRequirement.isOld($0, managedDirectory: runtimesDirectory) } ?? false
+    }
+
+    func isOldEngine(id: String?) -> Bool { isOldEngine(runtimes.first { $0.id == id }) }
+
+    /// Someone who updated from Alloy 2.1.4 or older has only the old engine: Alloy 3.0 asks for the new one at once.
+    var needsNewEngine: Bool { runtimesScanned && newEngine == nil && runtimes.contains { isOldEngine($0) } }
+
+    /// Asks to install the new engine (no Play Anyway): when Alloy opens with only the old one, and at Play.
+    /// Without the website's engine list (offline), says how to get it instead.
+    func askForNewEngine(gameID: UUID? = nil, always: Bool = false) {
+        guard needsNewEngine else { return }
+        guard engineProgress == nil else {
+            if always { alert = AlertItem(title: "The new game engine is still installing", message: "Press Play again when it's done. Setup shows its progress.") }
+            return
+        }
+        guard let package = manifest?.runtimes.first else {
+            if manifest == nil { loadManifest() }
+            if always {
+                alert = AlertItem(title: "Alloy 3.0 needs its new game engine",
+                                  message: "Your games are on the game engine from older versions of Alloy, which Alloy 3.0 doesn't use. "
+                                      + "Connect to the internet, then install the new engine in Setup. Your games, saves and settings stay as they are.")
+            }
+            return
+        }
+        let id = "requireEngine:\(package.id)"
+        if always {
+            answeredNudges.remove(id)
+            nudges.removeAll { $0.id == id }
+            messages.removeAll { $0.id == id }
+        }
+        show(Nudge(id: id, kind: .installEngine, title: "Install the new game engine to play",
+                   message: "Alloy 3.0 runs games only on \(package.name), with DirectX 12 and frame generation. "
+                       + "\(RuntimeInstaller.megabytes(package.downloadBytes)) download; your games move to it with their saves and settings.",
+                   action: "Install Engine", gameID: gameID))
+    }
+
+    /// Play on the old engine. With the new engine installed, the environment moves to it (saves backed up first)
+    /// and the game starts; without it, Alloy asks to install it. True when the game doesn't start now.
+    func requireNewEngine(before game: Game, extraArguments: [String]) -> Bool {
+        guard isOldEngine(runtime(for: game)), let prefix = prefix(game.prefixID) else { return false }
+        guard newEngine != nil else {
+            askForNewEngine(gameID: game.id, always: true)
+            return true
+        }
+        guard !isRunning(in: prefix) else {
+            alert = AlertItem(title: "Close what's running in \(prefix.name) first",
+                              message: "Alloy 3.0 moves this environment to its new game engine before \(game.name) starts. "
+                                  + "Quit the games and store apps running in it, then press Play again.")
+            return true
+        }
+        moveOffOldEngine(prefix) { [weak self] in
+            guard let self, !self.isOldEngine(self.runtime(for: self.game(game.id) ?? game)) else { return }
+            self.requestLaunch(self.game(game.id) ?? game, extraArguments: extraArguments)
+        }
+        return true
+    }
+
+    /// Moves an environment, and its games set to an old engine, onto the new engine, after backing up its saves.
+    /// Only which engine runs it changes; Wine refreshes the environment when something next starts in it.
+    func moveOffOldEngine(_ prefix: WinePrefix, then: (@MainActor () -> Void)? = nil) {
+        guard let target = newEngine else { return }
+        let onOld = isOldEngine(id: prefix.runtimeID)
+            || games.contains { $0.prefixID == prefix.id && isOldEngine(id: $0.runtimeID) }
+        guard onOld else { then?(); return }
+        withSaveBackup(of: prefix, reason: "Before moving to the new game engine") { [weak self] in
+            guard let self, var p = self.prefix(prefix.id) else { return }
+            if self.isOldEngine(id: p.runtimeID) {
+                p.runtimeID = target.id
+                do { try self.prefixManager.update(p) } catch { self.report(error, title: "Could not update \(p.name)"); return }
+                self.refreshPrefixes()
+            }
+            for game in self.games where game.prefixID == p.id && self.isOldEngine(id: game.runtimeID) {
+                var g = game
+                g.runtimeID = nil
+                self.save(g)
+            }
+            then?()
+        }
+    }
+
+    /// Once the new engine is installed, every environment on the old one moves to it (running ones when next played).
+    func moveEveryEnvironmentOffOldEngine() {
+        guard let target = newEngine else { return }
+        if isOldEngine(id: settings.defaultRuntimeID) { settings.defaultRuntimeID = target.id }
+        for prefix in ownPrefixes where !isRunning(in: prefix) {
+            if isOldEngine(id: prefix.runtimeID) || games.contains(where: { $0.prefixID == prefix.id && isOldEngine(id: $0.runtimeID) }) {
+                moveOffOldEngine(prefix)
+            }
+        }
+        nudges.removeAll { $0.isRequiredEngine }
+    }
+
+    // MARK: A newer game engine, before playing
+
+    static func installEngineNudgeID(_ package: RuntimePackage) -> String { "installEngine:\(package.id)" }
+
+    /// Play, when the website has a newer game engine than the one installed (someone who updated from Alloy 2.1.4
+    /// or older still has the engine that came before Alloy's own DirectX 12 engine): asks to install it first.
+    /// Install Engine downloads it; Play Anyway starts the game as it is. Asked once per engine each time Alloy runs.
+    func askToInstallNewerEngine(before game: Game) -> Bool {
+        guard let package = engineDownloadUpdate, !game.isApp else { return false }
+        let id = Self.installEngineNudgeID(package)
+        guard !answeredNudges.contains(id) else { return false }
+        show(Nudge(id: id, kind: .installEngine, title: "Install the new game engine first",
+                   message: "This Alloy is made for \(package.name), with DirectX 12 and frame generation. "
+                       + "\(RuntimeInstaller.megabytes(package.downloadBytes)) download; your games, saves and settings stay as they are.",
+                   action: "Install Engine", gameID: game.id))
+        return nudges.contains { $0.id == id }
+    }
 
     func show(_ nudge: Nudge) {
         guard !answeredNudges.contains(nudge.id), !nudges.contains(where: { $0.id == nudge.id }),
@@ -60,8 +184,19 @@ extension AppModel {
             let count = failedStarts[game.id] ?? CrashStreak.threshold
             sendDiagnostics(for: game, note: "Sent from Alloy's suggestion after \(game.name) didn't open \(count) times in a row.",
                             emailIfOffline: true)
-        case .directX12:
+        case .directX12, .tryD3DMetal:
+            // The report is about the setup that ran badly, so it is made before the switch.
+            if let note = nudge.reportNote, let game = game(nudge.gameID) { sendDiagnostics(for: game, note: note) }
+            if let note = nudge.followUpNote, let game = game(nudge.gameID) { tellFlake(about: game, note) }
             acceptDirectX12(nudge.gameID)
+        case .videoMemory:
+            raiseVideoMemory(nudge.gameID)
+        case .alloyEngineFailed:
+            acceptD3DMetalAfterAlloyEngineFailures(nudge.gameID)
+        case .useAlloyEngine:
+            acceptAlloyEngine(nudge.gameID)
+        case .installEngine:
+            if let package = engineDownloadUpdate { installEngine(package) }
         case .done:
             break
         }
@@ -80,6 +215,63 @@ extension AppModel {
                    message: CrashStreak.message, action: "Send Diagnostics Report", gameID: gameID))
     }
 
+    // MARK: A game that ran out of video memory
+
+    static func videoMemoryNudgeID(_ gameID: UUID) -> String { "videoMemory:\(gameID.uuidString)" }
+
+    /// Whether the Video memory setting does anything for this game: DXMT on an engine that reads it.
+    func hasVideoMemorySetting(_ game: Game) -> Bool {
+        game.graphics.backend == .dxmt && runtime(for: game)?.hasDXMTD3D12 == true
+    }
+
+    /// After a session: when the game's log says it stopped for lack of video memory and there is a larger size to
+    /// give it, asks whether to raise it. Nothing changes unless the person agrees.
+    func offerMoreVideoMemory(for gameID: UUID, log: String) {
+        guard let game = game(gameID), hasVideoMemorySetting(game), VideoMemory.ranOutOfVideoMemory(log: log),
+              let next = VideoMemory.nextStepMB(after: game.graphics.videoMemoryMB,
+                                                largeGame: VideoMemory.isLargeGame(game)) else { return }
+        let now = VideoMemory.effectiveMB(game.graphics.videoMemoryMB, largeGame: VideoMemory.isLargeGame(game))
+        let id = Self.videoMemoryNudgeID(gameID)
+        // Asked again each time it happens, with the next size up.
+        answeredNudges.remove(id)
+        messages.removeAll { $0.id == id }
+        nudges.removeAll { $0.id == id }
+        show(Nudge(id: id, kind: .videoMemory, title: "\(game.name) ran out of video memory",
+                   message: "It stopped because it wanted more video memory than the \(VideoMemory.displayName(now)) "
+                       + "it was given. Alloy can raise that to \(VideoMemory.displayName(next)) for this game. "
+                       + (VideoMemory.needsWarning(next) ? VideoMemory.warning(next) + " " : "")
+                       + "You can change it any time on the game's page, under More settings.",
+                   action: "Raise to \(VideoMemory.displayName(next))", gameID: gameID))
+    }
+
+    func raiseVideoMemory(_ gameID: UUID?) {
+        guard let game = game(gameID), let next = VideoMemory.nextStepMB(after: game.graphics.videoMemoryMB, largeGame: VideoMemory.isLargeGame(game)) else { return }
+        setVideoMemory(next, for: game)
+        showDone("Video memory raised", "\(game.name) gets \(VideoMemory.displayName(next)) the next time it starts.")
+    }
+
+    func setVideoMemory(_ megabytes: Int?, for game: Game) {
+        guard megabytes != game.graphics.videoMemoryMB else { return }
+        var g = game
+        g.graphics.videoMemoryMB = megabytes
+        save(g)
+    }
+
+    func setFrameGenerator(_ generator: FrameGenerator, for game: Game) {
+        let chosen: FrameGenerator? = generator == FrameGenerator.automatic ? nil : generator
+        guard chosen != game.graphics.frameGenerator else { return }
+        var g = game
+        g.graphics.frameGenerator = chosen
+        save(g)
+    }
+
+    func setKeepMemory(_ megabytes: Int?, for game: Game) {
+        guard megabytes != game.graphics.keepMemoryMB else { return }
+        var g = game
+        g.graphics.keepMemoryMB = megabytes
+        save(g)
+    }
+
     /// A short line that goes away by itself.
     func showDone(_ title: String, _ message: String) {
         let nudge = Nudge(id: "done:\(UUID().uuidString)", kind: .done, title: title, message: message, action: "")
@@ -96,12 +288,15 @@ extension AppModel {
     /// engine builds a newer one replaces.
     func runtimesChanged() {
         fixStoreGameGraphicsPaths()
+        // What an engine can do is known now: games whose files were read before that are checked again.
+        for id in traits.keys { moveFrameGenerationToItsGenerator(gameID: id) }
         addKeptD3DMetalToNewEngines()
         if let pending = pendingBackendSwitch {
             // The game's own engine first (where D3DMetal was just added), then the newest one that has the path.
             let usable = runtimes.filter { backend.capabilities(of: $0).status(of: pending.kind).isUsable }
             if let game = game(pending.gameID),
-               let runtime = usable.first(where: { $0.id == runtime(for: game)?.id }) ?? usable.last {
+               let runtime = usable.first(where: { $0.id == runtime(for: game)?.id })
+                   ?? newestRuntime(where: { r in usable.contains { $0.id == r.id } }) {
                 pendingBackendSwitch = nil
                 // A frame-generation game also gets its DirectX 12 path and DLSS → MetalFX turned on.
                 if pending.kind == .d3dMetal, let traits = traits[game.id],
@@ -115,6 +310,8 @@ extension AppModel {
             }
         }
         pruneMessages()
+        moveEveryEnvironmentOffOldEngine()
+        askForNewEngine()
         offerToRemoveOldEngines()
     }
 
@@ -139,10 +336,15 @@ extension AppModel {
         let name = Self.shortEngineName(newest)
         let moves = using == 0 ? "" : using == 1 ? " The environment on an older build moves to \(name) with its games and saves."
             : " The \(using) environments on older builds move to \(name) with their games and saves."
-        show(Nudge(id: "engines:" + ids.joined(separator: ","), kind: .oldEngines,
-                   title: old.count == 1 ? "Delete the older game engine?" : "Delete \(old.count) older game engines?",
-                   message: "\(name) of the game engine is installed, so the older \(old.count == 1 ? "build isn't" : "builds aren't") needed\(size).\(moves)",
-                   action: "Delete Old", engineIDs: ids))
+        let id = "engines:" + ids.joined(separator: ",")
+        // Offered once for this set of old builds, under Messages from Alloy: not as a question over every page.
+        guard !answeredNudges.contains(id), !messages.contains(where: { $0.id == id }) else { return }
+        nudges.removeAll { $0.kind == .oldEngines }
+        keepForLater(Nudge(id: id, kind: .oldEngines,
+                           title: old.count == 1 ? "Delete the older game engine?" : "Delete \(old.count) older game engines?",
+                           message: "\(name) of the game engine is installed, so the older \(old.count == 1 ? "build isn't" : "builds aren't") needed\(size).\(moves)",
+                           action: "Delete Old", engineIDs: ids))
+        saveMessages()
     }
 
     /// Moves environments and games off the old builds onto the newest, then moves the old builds to the Trash.
@@ -309,7 +511,7 @@ extension AppModel {
 
     // MARK: Counting Macs
 
-    /// Adds this Mac to today's count, once a day, without anything that identifies it. Settings › Count my Mac.
+    /// Adds this Mac to today's count, once a day, without anything that identifies it. Settings › Include my Mac.
     func countUseIfDue() {
         guard settings.countActiveUse, let endpoint = UsageCount.endpoint(from: FeedbackClient.builtInEndpoint) else { return }
         let store = JSONFileStore<UsageCount.Memory>(fileURL: AppSettings.supportDirectory.appendingPathComponent("usage-count.json"))

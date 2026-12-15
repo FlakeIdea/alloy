@@ -24,7 +24,8 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/alloy-package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 
 echo "Copying $src (without headers, static libraries and backups)…"
-rsync -a --exclude 'wine/include' --exclude 'alloy-backup' --exclude 'alloy-package.json' \
+# (d3dmetal: the copy with Apple's D3DMetal that Alloy puts beside an engine on a Mac that has it. Never packed.)
+rsync -a --exclude 'wine/include' --exclude 'alloy-backup' --exclude 'alloy-package.json' --exclude '/d3dmetal' \
   --exclude '*.a' --exclude '*.la' "$src/" "$stage/$folder/"
 
 # The runtime manifest records folders on the build machine; keep only what Alloy reads.
@@ -85,6 +86,10 @@ if [ "$leaks" -gt 0 ]; then
   echo "WARNING: $leaks file(s) contain paths with your user name ($user), from the folders the runtime was built in."
   echo "         For a public release, rebuild it in a neutral folder, for example:"
   echo "         ALLOY_WINE_WORK=/tmp/alloy-build scripts/patch-wine-runtime.sh <crossover-sources.tar.gz> <runtime-dir>"
+  [ "${ALLOY_ALLOW_NAME_IN_PACKAGE:-}" = 1 ] || { echo "         Not packed (ALLOY_ALLOW_NAME_IN_PACKAGE=1 packs it anyway, for this Mac only)." >&2; exit 1; }
+fi
+if [ -n "$(find "$stage/$folder" -iname "*D3DMetal*" -print -quit)" ]; then
+  echo "The folder holds Apple's D3DMetal, which may not be passed on: not packed." >&2; exit 1
 fi
 
 archive="$out/$folder.tar.xz"
@@ -105,7 +110,7 @@ except FileNotFoundError:
     manifest = {"formatVersion": 1, "runtimes": []}
 entry = {"id": pid, "name": name, "version": version, "url": file, "sha256": sha,
          "downloadBytes": int(size), "installedBytes": int(installed),
-         "summary": "Wine with DXMT (DirectX 10/11 to Metal), video playback and MetalFX upscaling."}
+         "summary": "Wine with DXMT (DirectX 10, 11 and 12 to Metal), MetalFX upscaling, frame generation and video playback."}
 manifest["runtimes"] = [entry] + [r for r in manifest["runtimes"] if r["id"] != pid]
 json.dump(manifest, open(path, "w"), indent=2)
 PY

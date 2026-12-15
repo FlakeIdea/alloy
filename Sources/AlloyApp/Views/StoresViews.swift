@@ -64,7 +64,7 @@ struct StoreShelfTile<Logo: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     .foregroundStyle(.white.opacity(installed ? 1 : 0.55))
-                Text(subtitle).font(.system(size: 11)).foregroundStyle(.white.opacity(installed ? 0.65 : 0.45))
+                Text(subtitle).font(.system(size: 12)).foregroundStyle(.white.opacity(installed ? 0.65 : 0.45))
             }
             Spacer(minLength: 0)
         }
@@ -125,7 +125,7 @@ struct CustomStoreSheet: View {
                 if fromLink {
                     TextField("Link", text: $link, prompt: Text("https://…"))
                     Text("Paste the direct download link from the store's own website. Alloy downloads it over HTTPS and checks it is a Windows installer before anything runs.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.secondary)
                 } else {
                     HStack {
                         Text(file?.lastPathComponent ?? "No installer chosen").foregroundStyle(file == nil ? .secondary : .primary)

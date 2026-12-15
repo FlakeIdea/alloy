@@ -12,7 +12,7 @@ struct SetupView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                PageHeader(title: "Setup", subtitle: model.hasGameEngine ? "Your Mac is ready for Windows games." : "One download, then add your games.") {
+                PageHeader(title: "Setup", subtitle: model.hasGameEngine ? "Your Mac is ready for Windows games" : model.runtimesScanned ? "One download, then add your games" : "") {
                     if model.setupStepsLeft > 0 {
                         Button("Install Everything…") { model.sheet = .wizard(.install) }.controlSize(.large).primaryAction()
                     } else {
@@ -67,15 +67,15 @@ struct SetupView: View {
         SetupCard(symbol: "puzzlepiece.extension.fill", title: "Windows components",
                   status: model.settings.autoInstallComponents ? "Automatic" : "Manual",
                   ready: model.settings.autoInstallComponents) {
-            Text("Games often need parts of Windows that Wine doesn't include. Alloy looks at each game's files and installs what it needs into that game's environment before its first start.")
+            Text("Parts of Windows that some games need. Alloy installs them for each game by itself, before its first start.")
                 .foregroundStyle(.secondary)
             ForEach(WindowsComponent.allCases) { component in
                 Label { VStack(alignment: .leading, spacing: 2) {
                     Text(component.displayName).bold()
-                    Text(component.summary).font(.caption).foregroundStyle(.secondary)
+                    Text(component.summary).font(.callout).foregroundStyle(.secondary)
                 } } icon: { Icon("checkmark.circle").foregroundStyle(Theme.accentAlt) }
             }
-            Toggle("Install what games need automatically", isOn: Binding(
+            Toggle("Install Windows components games need automatically", isOn: Binding(
                 get: { model.settings.autoInstallComponents },
                 set: { model.settings.autoInstallComponents = $0; model.saveSettings() }))
         }
@@ -83,13 +83,20 @@ struct SetupView: View {
 
     var d3dMetalCard: some View {
         let has = model.hasD3DMetal
-        return SetupCard(symbol: "cpu", title: "DirectX 12 games (optional)", status: has ? "Installed" : "Not installed", ready: has) {
-            Text("DirectX 12 games need Apple's D3DMetal, part of Apple's Game Porting Toolkit. Apple doesn't allow it to be redistributed, so you add it yourself: download the toolkit from developer.apple.com, open its “Evaluation environment” disk image, accept Apple's licence, then click Add D3DMetal: Alloy finds it by itself. If you already have Game Porting Toolkit installed, Alloy finds that too. On Macs without it, DirectX 12 games use Wine's vkd3d instead (experimental).")
+        return SetupCard(symbol: "cpu", title: has ? "D3DMetal (optional)" : "Add D3DMetal (optional)", status: has ? "Installed" : "Not installed", ready: has) {
+            // Short once it is there; the steps only while they are still to do.
+            Text("D3DMetal is Apple's own translator that turns a Windows game's DirectX 11 and 12 graphics into Metal, the graphics system of your Mac. "
+                 + (model.runtimes.contains { $0.hasDXMTD3D12 }
+                    ? "Alloy Game Engine DirectX 1–12 already runs DirectX 12 games by itself; D3DMetal is a second way to run them, worth having for a game that doesn't run well on Alloy's engine."
+                    : "DirectX 12 games need it on this engine: without it they use Wine's vkd3d, which is experimental."))
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(has ? "D3DMetal is added. Pick it for a game on its page: More settings › Graphics backend."
+                     : "Apple doesn't allow it to be shared, so you add it yourself: download Game Porting Toolkit from developer.apple.com (free), open its “Evaluation environment” disk image, accept Apple's licence, then click Add D3DMetal. If Game Porting Toolkit is already installed, Alloy finds it by itself.")
                 .foregroundStyle(.secondary)
             HStack {
                 if model.importingD3DMetal { ProgressView().controlSize(.small); Text("Adding D3DMetal…").foregroundStyle(.secondary) }
                 Spacer()
-                Button("Add D3DMetal…") { model.importD3DMetal() }.disabled(model.importingD3DMetal).secondaryAction()
+                Button(has ? "Replace D3DMetal…" : "Add D3DMetal…") { model.importD3DMetal() }.disabled(model.importingD3DMetal).secondaryAction()
             }
         }
     }
@@ -115,15 +122,15 @@ struct SetupView: View {
                     CustomStoreBadge(size: 34)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(game.name).font(.headline)
-                        Text("Added by you").font(.caption).foregroundStyle(.secondary)
+                        Text("Added by you").font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text("In your library").font(.caption.bold()).foregroundStyle(Theme.success)
+                    Text("In your library").font(.callout.bold()).foregroundStyle(Theme.success)
                 }
                 .padding(.vertical, 9)
             }
             if let status = model.customStoreStatus {
-                HStack(spacing: 6) { ProgressView().controlSize(.mini); Text(status).font(.caption).foregroundStyle(.secondary) }
+                HStack(spacing: 6) { ProgressView().controlSize(.mini); Text(status).font(.callout).foregroundStyle(.secondary) }
             }
             HStack {
                 if model.checkingStores { ProgressView().controlSize(.small); Text("Checking this network…").foregroundStyle(.secondary) }
@@ -144,19 +151,19 @@ struct SetupView: View {
             StoreLogo(store: store, installed: installed, size: 34)
             VStack(alignment: .leading, spacing: 3) {
                 Text(store.displayName).font(.headline)
-                Text(store.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(store.note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let network, network != .reachable {
                     Label { Text(network == .offline ? "No internet connection" : "Blocked by this network: sign-in will fail") } icon: { Icon("exclamationmark.triangle.fill") }
-                        .font(.caption.bold()).foregroundStyle(Theme.warning)
+                        .font(.callout.bold()).foregroundStyle(Theme.warning)
                         .help(StoreConnectivity.explanation(network, store: store) ?? "")
                 }
                 if let status {
-                    HStack(spacing: 6) { ProgressView().controlSize(.mini); Text(status).font(.caption).foregroundStyle(.secondary) }
+                    HStack(spacing: 6) { ProgressView().controlSize(.mini); Text(status).font(.callout).foregroundStyle(.secondary) }
                 }
             }
             Spacer()
             if installed {
-                Text("In your library").font(.caption.bold()).foregroundStyle(Theme.success).padding(.top, 2)
+                Text("In your library").font(.callout.bold()).foregroundStyle(Theme.success).padding(.top, 2)
             } else {
                 Button("Install…") { confirmStore = store }
                     .disabled(!model.hasGameEngine || status != nil).secondaryAction()
@@ -172,19 +179,22 @@ struct EngineCard: View {
 
     var body: some View {
         let ready = model.hasGameEngine
-        SetupCard(symbol: "bolt.fill", title: "Game engine", status: ready ? "Installed" : "Required", ready: ready) {
-            Text("Wine with DXMT, which turns DirectX 10 and 11 into Apple Metal, plus video playback and MetalFX upscaling. Everything in it is open source.")
+        SetupCard(symbol: "bolt.fill", title: "Game engine",
+                  status: ready ? "Installed" : model.runtimesScanned ? "Required" : "Checking…", ready: ready) {
+            Text("Runs Windows games on your Mac by turning their DirectX graphics into Apple's Metal. Open source.")
                 .foregroundStyle(.secondary)
             if let progress = model.engineProgress {
                 ProgressView(value: progress.fraction) { Text(progress.status).font(.callout) }
-            } else if let package = model.manifest?.runtimes.first {
+            } else if model.runtimesScanned, let package = model.manifest?.runtimes.first,
+                      // With a newer engine installed than the website lists, the card is about the installed one.
+                      !ready || model.installedPackages[package.id] != nil || model.engineDownloadUpdate != nil {
                 let installed = model.installedPackages[package.id] != nil
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(package.name).bold()
                         Text(installed ? "Installed. Version \(package.version)."
                              : "\(RuntimeInstaller.megabytes(package.downloadBytes)) download, \(RuntimeInstaller.megabytes(package.installedBytes)) on disk.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if !installed {
@@ -205,8 +215,12 @@ struct EngineCard: View {
             } else if !ready {
                 HStack { ProgressView().controlSize(.small); Text("Checking for the latest game engine…").foregroundStyle(.secondary) }
             }
-            if ready, let runtime = model.runtimes.first(where: { model.backend.capabilities(of: $0).status(of: .dxmt).isUsable }) {
-                Label { Text(runtime.displayName) } icon: { Icon("checkmark.seal.fill") }.font(.callout).foregroundStyle(Theme.success)
+            if ready, let runtime = model.newestRuntime(where: { model.backend.capabilities(of: $0).status(of: .dxmt).isUsable }) {
+                // "Alloy Game Engine DirectX 1–12, version 3.0 (Wine 11.0)".
+                let parts = runtime.displayName.components(separatedBy: " · ")
+                let wine = parts.dropFirst().filter { $0.hasPrefix("Wine ") }
+                let rest = parts.dropFirst().filter { !$0.hasPrefix("Wine ") }
+                Label { Text(([parts[0]] + rest).joined(separator: ", ") + (wine.isEmpty ? "" : " (\(wine.joined(separator: ", ")))")) } icon: { Icon("checkmark.seal.fill") }.font(.callout).foregroundStyle(Theme.success)
             }
         }
     }
@@ -229,7 +243,7 @@ struct SetupCard<Content: View>: View {
                 HStack {
                     Text(title).font(.title3.bold())
                     Spacer()
-                    Text(status).font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 3)
+                    Text(status).font(.callout.bold()).padding(.horizontal, 8).padding(.vertical, 3)
                         .background(Capsule().fill((ready ? Theme.success : Theme.warning).opacity(0.16)))
                         .foregroundStyle(ready ? Theme.success : Theme.warning)
                 }
@@ -256,7 +270,15 @@ struct AdvancedView: View {
                 case .settings: SettingsView()
                 }
             }
-            .centeredColumn()
+            // A narrower column than the other pages: these are lists of rows with a button at the end, which read
+            // badly stretched across a wide window. Rows scroll away under the tabs with a soft edge, not a cut.
+            .centeredColumn(880)
+            .mask(VStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .white], startPoint: .top, endPoint: .bottom).frame(height: 18)
+                Color.white
+                LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom).frame(height: 18)
+            })
+            .padding(.top, 6)
             .frame(maxHeight: .infinity)
         }
     }

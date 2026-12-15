@@ -18,12 +18,26 @@ public enum MetricsHUD {
     /// Scaling Input Res (what the game renders) and Scaling Target Res (what it is scaled to).
     public static let resolutionHelp = "Resolution: the second line is the size of the picture on screen, the line below it its Retina scale. While MetalFX scaling runs, a MetalFX section adds Scaling Input Res (what the game renders) and Scaling Target Res (what it's scaled to). Rendering at a lower input resolution is faster; a lower in-game resolution lowers it."
 
-    /// Environment for a game's processes: the HUD loaded, and hidden until the shortcut shows it unless `shown`.
+    /// Shown at the top left of the HUD, with the GPU's name moved to the line below (see `engineNameVariable`).
+    public static let engineName = "Alloy Game Engine"
+    /// Read by Alloy's library in the game's processes (helpers/frame-gen, `AlloyFG_HUDLabel`), which puts the name in
+    /// the HUD: Apple's HUD has no setting for it.
+    public static let engineNameVariable = "ALLOY_HUD_LABEL"
+
+    /// Environment for a game's processes: Apple's default HUD, and hidden until the shortcut shows it unless `shown`.
     /// `layerscale` adds the Retina scale under the HUD's resolution line (the MetalFX section shows when MetalFX runs).
     /// `MTL_HUD_LOG_ENABLED` writes frame times to the game's output while the HUD is shown, for `PerformanceRecord`.
     public static func environment(shown: Bool) -> [String: String] {
         var env = ["MTL_HUD_ENABLED": "1", "MTL_HUD_EXTRA_ELEMENTS": "layerscale", "MTL_HUD_LOG_ENABLED": "1"]
         if !shown { env["MTL_HUD_HIDDEN"] = "1" }
         return env
+    }
+
+    /// Loads Alloy's library (the one frame generation uses) to name the engine in the HUD. Windows programs only:
+    /// with a library inserted, Wine can't reserve the DOS area that 16-bit programs need (see MetalGuard).
+    static func insertEngineName(_ library: URL, into env: inout [String: String], machine: PEMachine) {
+        guard [.x86, .x64, .arm64, .arm64ec].contains(machine) else { return }
+        MetalGuard.insert(library, into: &env)
+        env[engineNameVariable] = engineName
     }
 }

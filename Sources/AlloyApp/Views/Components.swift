@@ -111,7 +111,7 @@ struct StatusPill: View {
         }()
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(state.summary).font(.system(size: 10.5, weight: .medium)).tracking(1).textCase(.uppercase)
+            Text(state.summary).font(.system(size: 12, weight: .medium)).tracking(1).textCase(.uppercase)
         }
         .padding(.horizontal, 10).frame(height: 22)
         .background(Capsule().fill(.black.opacity(0.62)))
@@ -130,7 +130,7 @@ struct CapabilityTag: View {
         }
     }
     func tag(_ text: String, _ color: Color) -> some View {
-        Text(text).font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
+        Text(text).font(.callout.bold()).padding(.horizontal, 6).padding(.vertical, 2)
             .background(Capsule().fill(color.opacity(0.2))).foregroundStyle(color)
     }
 }
@@ -163,10 +163,10 @@ struct LogConsole: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if lines.count > shown.count {
                         Text("Showing the last \(shown.count) of \(lines.count) lines. Copy All copies every line.")
-                            .font(.caption).foregroundStyle(.secondary).padding(.bottom, 6)
+                            .font(.callout).foregroundStyle(.secondary).padding(.bottom, 6)
                     }
                     Text(attributed(shown))
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(size: 12, design: .monospaced))
                         .lineSpacing(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
@@ -183,7 +183,7 @@ struct LogConsole: View {
                 if !lines.isEmpty {
                     Button { copyAll() } label: {
                         Label(copied ? "Copied" : "Copy All", systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .font(.caption.bold())
+                            .font(.callout.bold())
                     }
                     .buttonStyle(.borderless)
                     .padding(.horizontal, 8).padding(.vertical, 4)
@@ -236,7 +236,7 @@ struct FindingRow: View {
                     Text(finding.suggestion).font(.callout).foregroundStyle(Theme.accent)
                 }
                 if let evidence = finding.evidence {
-                    Text(evidence).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(2)
+                    Text(evidence).font(.system(size: 12)).foregroundStyle(.tertiary).lineLimit(2)
                 }
             }
         }
@@ -315,6 +315,8 @@ struct GlassMenuButton<Value: Hashable, Content: View>: View {
     @State private var hovering = false
 
     var body: some View {
+        // The picker that is seen only draws: a menu picker opens from its own text and arrows, not from the capsule
+        // around it. An unseen menu with the same choices is stretched over the whole capsule and takes the clicks.
         Picker(title, selection: $selection) { content }
             .labelsHidden()
             .pickerStyle(.menu)
@@ -323,9 +325,22 @@ struct GlassMenuButton<Value: Hashable, Content: View>: View {
             .foregroundStyle(.primary)
             .font(.system(size: 13, weight: .medium))
             .fixedSize()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
             .padding(.leading, 12).padding(.trailing, 8)
             .frame(height: 30)
             .modifier(SolidGlassCapsule(hovering: hovering))
+            .overlay {
+                Menu {
+                    Picker(title, selection: $selection) { content }.pickerStyle(.inline).labelsHidden()
+                } label: {
+                    Color.clear.contentShape(Rectangle())
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel(title)
+            }
+            .contentShape(Capsule())
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
     }

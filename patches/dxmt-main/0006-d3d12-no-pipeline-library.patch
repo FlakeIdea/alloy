@@ -1,0 +1,44 @@
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -871,7 +871,11 @@
+ 
+   HRESULT STDMETHODCALLTYPE
+   CreatePipelineLibrary(const void *blob, SIZE_T blob_size, REFIID iid, void **lib) {
+-    return E_NOTIMPL;
++    // There are no pipeline libraries (D3D12_FEATURE_SHADER_CACHE doesn't report D3D12_SHADER_CACHE_SUPPORT_LIBRARY).
++    // DXGI_ERROR_UNSUPPORTED is how a driver says so, and callers then go on without one.
++    if (lib)
++      *lib = nullptr;
++    return DXGI_ERROR_UNSUPPORTED;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+diff --git a/src/d3d12/d3d12_pipeline_graphics.cpp b/src/d3d12/d3d12_pipeline_graphics.cpp
+--- a/src/d3d12/d3d12_pipeline_graphics.cpp
++++ b/src/d3d12/d3d12_pipeline_graphics.cpp
+@@ -655,7 +655,9 @@
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   GetCachedBlob(ID3DBlob **blob) {
+-    IMPLEMENT_ME
++    // No cached blobs (D3D12_FEATURE_SHADER_CACHE doesn't report D3D12_SHADER_CACHE_SUPPORT_SINGLE_PSO).
++    if (blob)
++      *blob = nullptr;
+     return E_NOTIMPL;
+   }
+ 
+diff --git a/src/d3d12/d3d12_pipeline_compute.cpp b/src/d3d12/d3d12_pipeline_compute.cpp
+--- a/src/d3d12/d3d12_pipeline_compute.cpp
++++ b/src/d3d12/d3d12_pipeline_compute.cpp
+@@ -122,7 +122,9 @@
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   GetCachedBlob(ID3DBlob **blob) {
+-    IMPLEMENT_ME
++    // No cached blobs (D3D12_FEATURE_SHADER_CACHE doesn't report D3D12_SHADER_CACHE_SUPPORT_SINGLE_PSO).
++    if (blob)
++      *blob = nullptr;
+     return E_NOTIMPL;
+   }
+ };

@@ -11,6 +11,10 @@ extension AppModel {
         return GraphicsDefaults.needsD3DMetal(known.usage)
     }
 
+    /// The game's graphics path runs DirectX 12 on its engine: D3DMetal and vkd3d do, and DXMT does on an engine with
+    /// DXMT's own Direct3D 12 (Alloy Game Engine DirectX 1–12, the test engine).
+    func runsDirectX12(_ game: Game) -> Bool { game.graphics.backend.runsDirectX12(on: runtime(for: game)) }
+
     static func directX12NudgeID(_ game: Game) -> String { "directx12:\(game.id.uuidString)" }
 
     /// Asked already: on screen, waiting under Messages, or answered this session.
@@ -21,7 +25,7 @@ extension AppModel {
 
     /// The game asked for DirectX 12 while it ran: remembered, and the switch offered.
     func gameAskedForDirectX12(_ id: UUID) {
-        guard var game = game(id), !game.graphics.backend.runsDirectX12 else { return }
+        guard var game = game(id), !runsDirectX12(game) else { return }
         if !game.askedForDirectX12 {
             game.askedForDirectX12 = true
             save(game)
@@ -32,7 +36,7 @@ extension AppModel {
     /// Before Play: a game known to need DirectX 12, on a path without it, is asked about once instead of started.
     /// Returns true when the question was shown (the game isn't started).
     func askBeforeStartingWithoutDirectX12(_ game: Game) -> Bool {
-        guard !game.graphics.backend.runsDirectX12, needsDirectX12(game), !askedAboutDirectX12(game) else { return false }
+        guard !runsDirectX12(game), needsDirectX12(game), !askedAboutDirectX12(game) else { return false }
         return offerDirectX12(for: game, running: false)
     }
 
@@ -50,6 +54,39 @@ extension AppModel {
         show(Nudge(id: Self.directX12NudgeID(game), kind: .directX12, title: "\(game.name) needs DirectX 12",
                    message: message, action: adding ? "Add D3DMetal…" : "Switch to D3DMetal", gameID: game.id))
         return nudges.contains { $0.id == Self.directX12NudgeID(game) }
+    }
+
+    /// The player answered that a game didn't run well: D3DMetal, Apple's graphics path, is offered, for DirectX 12 on
+    /// Alloy's engine and for any 64-bit DirectX 11 or 12 game on another path. Switching from this prompt also sends
+    /// the game's diagnostic report, unless it went with the answer already; the prompt says which.
+    func offerD3DMetalAfterBadRun(_ game: Game, directX12: Bool, review: String?, reportSent: Bool) {
+        guard game.graphics.backend != .d3dMetal, !game.isApp,
+              directX12 || Self.d3dMetalCanRun(traits[game.id] ?? scans.saved(for: game)),
+              let option = backendOptions(for: game).first(where: { $0.kind == .d3dMetal })?.option else { return }
+        let adding = option == .addD3DMetal
+        let id = "tryD3DMetal:\(game.id.uuidString)"
+        answeredNudges.remove(id)
+        messages.removeAll { $0.id == id }
+        let why = directX12 ? "DirectX 12 on Alloy's engine is still experimental. Apple's D3DMetal may run this game better"
+                            : "Apple's D3DMetal may run \(game.name) better than \(game.graphics.backend.shortName)"
+        let report = reportSent
+            ? " Your diagnostic report has been sent to Flake; switching adds a note to it that you changed \(game.name) to D3DMetal."
+            : " Switching also sends \(game.name)'s diagnostic report to Flake, so the problem can be fixed. To switch without sending it, change Graphics backend on the game's page."
+        let from = game.graphics.backend.shortName
+        let switched = "The player changed \(game.name)'s graphics from \(from) to D3DMetal, from Alloy's suggestion."
+        let note = ["The player answered that \(game.name) didn't run well" + (directX12 ? " on DirectX 12 on Alloy's engine." : " on \(from)."),
+                    switched, review ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        show(Nudge(id: id, kind: .tryD3DMetal, title: "Try \(game.name) on D3DMetal?",
+                   message: why + (adding ? "; it comes with Apple's free Game Porting Toolkit, which Alloy adds for you." : ".")
+                       + " You can switch back on the game's page." + report,
+                   action: adding ? "Add D3DMetal…" : "Switch to D3DMetal", gameID: game.id,
+                   reportNote: reportSent ? nil : note, followUpNote: reportSent ? switched : nil))
+    }
+
+    /// D3DMetal runs 64-bit DirectX 11 and 12 games. Unknown traits: not offered, rather than claim it works.
+    nonisolated static func d3dMetalCanRun(_ traits: GameTraits?) -> Bool {
+        guard let traits else { return false }
+        return !traits.usage.isDisjoint(with: [.d3d11, .d3d12]) && [.x64, .arm64ec].contains(traits.machine)
     }
 
     func acceptDirectX12(_ gameID: UUID?) {

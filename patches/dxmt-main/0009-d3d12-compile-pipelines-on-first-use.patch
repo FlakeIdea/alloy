@@ -1,0 +1,393 @@
+diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
+index 5b9b47a..2b292d5 100644
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -251,7 +251,7 @@ public:
+   ResetState(ID3D12PipelineState *pInitialPipelineState) {
+     pso_graphics_ = nullptr;
+     pso_compute_ = nullptr;
+-    if (auto pso = static_cast<MTLD3D12PipelineState *>(pInitialPipelineState)) {
++    if (auto pso = static_cast<MTLD3D12PipelineState *>(pInitialPipelineState); pso && pso->Prepare()) {
+       if (!pso->IsComputePipelineState)
+         pso_graphics_ = static_cast<MTLD3D12GraphicsPipelineState *>(pInitialPipelineState);
+       else
+@@ -481,7 +481,7 @@ public:
+       render->render_target_height = render_target_height;
+       render->render_target_array_length = render_target_array_length;
+       if (effective_rtvs == 0) {
+-        render->default_raster_sample_count = std::max(1u, pso_graphics_->forced_sample_count);
++        render->default_raster_sample_count = std::max(1u, pso_graphics_ ? pso_graphics_->forced_sample_count : 0u);
+       }
+ 
+       dirty_state_.set(DirtyState::VertexBuffer, DirtyState::GraphicsRootArguments, DirtyState::GraphicsRootSignature);
+@@ -1289,6 +1289,13 @@ public:
+     }
+ 
+     auto pso = static_cast<MTLD3D12PipelineState *>(pPSO);
++    if (!pso->Prepare()) {
++      // It failed to compile: draws and dispatches are skipped until another pipeline is set.
++      pso_graphics_ = nullptr;
++      pso_compute_ = nullptr;
++      dirty_state_.set(DirtyState::GraphicsPipelineState, DirtyState::ComputePipelineState);
++      return;
++    }
+     if (pso->IsComputePipelineState) {
+       auto compute_pso = static_cast<MTLD3D12ComputePipelineState *>(pPSO);
+       if (pso_compute_.ptr() == compute_pso)
+@@ -1863,6 +1870,8 @@ public:
+     uint32_t cp_count;
+     if (!to_metal_primitive_type(topology_, primitive_type, cp_count))
+       return;
++    if (!pso_graphics_)
++      return;
+     bool encode_binding = sig->UpdateRootArguments || sig->UpdateIndexBuffer || sig->UpdateVertexBuffers ||
+                           pso_graphics_->is_geometry || pso_graphics_->is_tess;
+     DrawCallStatus status = PreDraw(encode_binding);
+diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
+index 009be1e..d970d18 100644
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -135,6 +135,12 @@ public:
+ 
+   static HRESULT
+   InitializeShader(D3D12_SHADER_BYTECODE Bytecode, sm50_shader_t *ppShader, struct MTL_SHADER_REFLECTION *pRefl);
++
++  /**
++   * Compiles the pipeline the first time it's called (pipelines are compiled on first use unless
++   * d3d12.deferPipelineCompilation is off). Thread-safe. Returns whether the pipeline can be used.
++   */
++  virtual bool Prepare() = 0;
+ };
+ 
+ class MTLD3D12GraphicsPipelineState : public MTLD3D12PipelineState {
+diff --git a/src/d3d12/d3d12_pipeline.hpp b/src/d3d12/d3d12_pipeline.hpp
+index 4099a1b..57f6d78 100644
+--- a/src/d3d12/d3d12_pipeline.hpp
++++ b/src/d3d12/d3d12_pipeline.hpp
+@@ -18,9 +18,32 @@
+ 
+ #pragma once
+ #include "airconv_public.h"
++#include "d3d12.h"
++#include <cstdint>
++#include <memory>
++#include <vector>
+ 
+ namespace dxmt {
+ 
++/**
++ * Pipelines are compiled on first use (d3d12.deferPipelineCompilation, on by default): Unreal Engine 4 games create
++ * tens of thousands of them at start, most of which a session never uses, and a compiled pipeline costs about 100 KB
++ * on the Metal side. Until its first use a pipeline keeps a copy of its description; shader bytecode is shared
++ * between the pipelines that use the same shader.
++ */
++bool DeferPipelineCompilation();
++
++using SharedBytecode = std::shared_ptr<const std::vector<uint8_t>>;
++
++SharedBytecode ShareShaderBytecode(const D3D12_SHADER_BYTECODE &Bytecode);
++
++inline D3D12_SHADER_BYTECODE
++SharedShaderBytecode(const SharedBytecode &Shared) {
++  if (!Shared)
++    return {nullptr, 0};
++  return {Shared->data(), Shared->size()};
++}
++
+ class SM50Shader {
+   sm50_shader_t sm50_shader_{};
+ 
+diff --git a/src/d3d12/d3d12_pipeline_compute.cpp b/src/d3d12/d3d12_pipeline_compute.cpp
+index e9a0759..9a61423 100644
+--- a/src/d3d12/d3d12_pipeline_compute.cpp
++++ b/src/d3d12/d3d12_pipeline_compute.cpp
+@@ -22,18 +22,78 @@
+ #include "d3d12_pageable.hpp"
+ #include "d3d12_pipeline.hpp"
+ #include "log/log.hpp"
++#include "thread.hpp"
++#include <atomic>
++#include <memory>
++#include <mutex>
+ 
+ namespace dxmt {
+ 
++namespace {
++
++// A compute pipeline's description, copied (with what it points to) until the pipeline is compiled.
++struct DeferredComputeDesc {
++  D3D12_COMPUTE_PIPELINE_STATE_DESC desc;
++  Com<MTLD3D12RootSignature, false> root_signature;
++  SharedBytecode cs;
++
++  explicit DeferredComputeDesc(const D3D12_COMPUTE_PIPELINE_STATE_DESC &src) : desc(src) {
++    root_signature = static_cast<MTLD3D12RootSignature *>(src.pRootSignature);
++    cs = ShareShaderBytecode(src.CS);
++    desc.CS = SharedShaderBytecode(cs);
++    desc.CachedPSO = {};
++  }
++
++  DeferredComputeDesc(const DeferredComputeDesc &) = delete;
++  DeferredComputeDesc &operator=(const DeferredComputeDesc &) = delete;
++};
++
++} // namespace
++
+ class MTLD3D12ComputePipelineStateImpl : public MTLD3D12Pageable<MTLD3D12ComputePipelineState> {
+ 
+   MTL_SHADER_REFLECTION ref_cs;
+ 
++  std::unique_ptr<DeferredComputeDesc> deferred_;
++  dxmt::mutex prepare_mutex_;
++  std::atomic<bool> prepared_{false};
++  bool ready_ = false;
++
+ public:
+   MTLD3D12ComputePipelineStateImpl(MTLD3D12Device *pDevice) : MTLD3D12Pageable<MTLD3D12ComputePipelineState>(pDevice) {
+     IsComputePipelineState = 1;
+   }
+ 
++  /**
++   * Compiles the pipeline now, or keeps a copy of its description to compile it on first use.
++   */
++  HRESULT
++  Create(const D3D12_COMPUTE_PIPELINE_STATE_DESC *pDesc) {
++    if (DeferPipelineCompilation()) {
++      deferred_ = std::make_unique<DeferredComputeDesc>(*pDesc);
++      return S_OK;
++    }
++    HRESULT hr = Initialize(pDesc);
++    ready_ = SUCCEEDED(hr);
++    prepared_.store(true, std::memory_order_release);
++    return hr;
++  }
++
++  bool
++  Prepare() final {
++    if (prepared_.load(std::memory_order_acquire))
++      return ready_;
++    std::lock_guard<dxmt::mutex> lock(prepare_mutex_);
++    if (prepared_.load(std::memory_order_relaxed))
++      return ready_;
++    ready_ = SUCCEEDED(Initialize(&deferred_->desc));
++    if (!ready_)
++      ERR("D3D12ComputePipelineState: failed to compile on first use, dispatches that use it are skipped");
++    deferred_.reset();
++    prepared_.store(true, std::memory_order_release);
++    return ready_;
++  }
++
+   HRESULT
+   Initialize(const D3D12_COMPUTE_PIPELINE_STATE_DESC *pDesc) {
+ 
+@@ -133,8 +193,13 @@ HRESULT
+ CreateComputePipelineState(
+     MTLD3D12Device *pDevice, const D3D12_COMPUTE_PIPELINE_STATE_DESC *pDesc, REFIID riid, void **ppPipelineState
+ ) {
++  InitReturnPtr(ppPipelineState);
++  if (!pDesc->CS.pShaderBytecode || !pDesc->CS.BytecodeLength) {
++    ERR("CreateComputePipelineState: no compute shader");
++    return E_INVALIDARG;
++  }
+   auto pso = Com(new MTLD3D12ComputePipelineStateImpl(pDevice));
+-  HRESULT hr = pso->Initialize(pDesc);
++  HRESULT hr = pso->Create(pDesc);
+   if (FAILED(hr))
+     return hr;
+   return pso->QueryInterface(riid, ppPipelineState);
+diff --git a/src/d3d12/d3d12_pipeline_graphics.cpp b/src/d3d12/d3d12_pipeline_graphics.cpp
+index 5294472..920ee3b 100644
+--- a/src/d3d12/d3d12_pipeline_graphics.cpp
++++ b/src/d3d12/d3d12_pipeline_graphics.cpp
+@@ -26,9 +26,104 @@
+ #include "sha1/sha1_util.hpp"
+ #include "DXBCParser/BlobContainer.h"
+ #include "DXBCParser/DXBCUtils.h"
++#include <array>
++#include <atomic>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <unordered_map>
+ 
+ namespace dxmt {
+ 
++bool
++DeferPipelineCompilation() {
++  static const bool defer = Config::getInstance().getOption<bool>("d3d12.deferPipelineCompilation", true);
++  return defer;
++}
++
++SharedBytecode
++ShareShaderBytecode(const D3D12_SHADER_BYTECODE &Bytecode) {
++  if (!Bytecode.pShaderBytecode || !Bytecode.BytecodeLength)
++    return nullptr;
++  auto bytes = static_cast<const uint8_t *>(Bytecode.pShaderBytecode);
++  size_t size = Bytecode.BytecodeLength;
++
++  // The key: the container's digest (bytes 4-19 of a DXBC container, written by the compiler), or a hash of the
++  // bytecode when it has none; and the size. A hit is compared byte for byte before it's shared.
++  std::array<uint8_t, 16> digest{};
++  if (size >= 32 && !memcmp(bytes, "DXBC", 4))
++    memcpy(digest.data(), bytes + 4, digest.size());
++  if (digest == std::array<uint8_t, 16>{}) {
++    uint64_t hash = 0xcbf29ce484222325ull;
++    for (size_t i = 0; i < size; i++)
++      hash = (hash ^ bytes[i]) * 0x100000001b3ull;
++    memcpy(digest.data(), &hash, sizeof(hash));
++  }
++  std::string key(reinterpret_cast<const char *>(digest.data()), digest.size());
++  key.append(reinterpret_cast<const char *>(&size), sizeof(size));
++
++  static dxmt::mutex mutex;
++  static std::unordered_map<std::string, std::weak_ptr<const std::vector<uint8_t>>> shared;
++  static size_t sweep_at = 4096;
++
++  std::lock_guard<dxmt::mutex> lock(mutex);
++  auto &entry = shared[key];
++  if (auto existing = entry.lock()) {
++    if (existing->size() == size && !memcmp(existing->data(), bytes, size))
++      return existing;
++    return std::make_shared<const std::vector<uint8_t>>(bytes, bytes + size);
++  }
++  auto copy = std::make_shared<const std::vector<uint8_t>>(bytes, bytes + size);
++  entry = copy;
++  if (shared.size() >= sweep_at) {
++    for (auto it = shared.begin(); it != shared.end();)
++      it = it->second.expired() ? shared.erase(it) : std::next(it);
++    sweep_at = std::max<size_t>(4096, shared.size() * 2);
++  }
++  return copy;
++}
++
++namespace {
++
++// A graphics pipeline's description, copied (with what it points to) until the pipeline is compiled.
++struct DeferredGraphicsDesc {
++  D3D12_GRAPHICS_PIPELINE_STATE_DESC desc;
++  Com<MTLD3D12RootSignature, false> root_signature;
++  SharedBytecode vs, ps, ds, hs, gs;
++  std::vector<D3D12_INPUT_ELEMENT_DESC> input_elements;
++  std::vector<std::string> semantic_names;
++
++  explicit DeferredGraphicsDesc(const D3D12_GRAPHICS_PIPELINE_STATE_DESC &src) : desc(src) {
++    root_signature = static_cast<MTLD3D12RootSignature *>(src.pRootSignature);
++    vs = ShareShaderBytecode(src.VS);
++    ps = ShareShaderBytecode(src.PS);
++    ds = ShareShaderBytecode(src.DS);
++    hs = ShareShaderBytecode(src.HS);
++    gs = ShareShaderBytecode(src.GS);
++    desc.VS = SharedShaderBytecode(vs);
++    desc.PS = SharedShaderBytecode(ps);
++    desc.DS = SharedShaderBytecode(ds);
++    desc.HS = SharedShaderBytecode(hs);
++    desc.GS = SharedShaderBytecode(gs);
++    desc.StreamOutput = {}; // pipelines with stream output are refused before they get here
++    desc.CachedPSO = {};
++    UINT count = src.InputLayout.pInputElementDescs ? src.InputLayout.NumElements : 0;
++    input_elements.assign(src.InputLayout.pInputElementDescs, src.InputLayout.pInputElementDescs + count);
++    semantic_names.resize(count); // sized once, so the names' addresses below stay put
++    for (UINT i = 0; i < count; i++) {
++      if (input_elements[i].SemanticName)
++        semantic_names[i] = input_elements[i].SemanticName;
++      input_elements[i].SemanticName = semantic_names[i].c_str();
++    }
++    desc.InputLayout = {count ? input_elements.data() : nullptr, count};
++  }
++
++  DeferredGraphicsDesc(const DeferredGraphicsDesc &) = delete;
++  DeferredGraphicsDesc &operator=(const DeferredGraphicsDesc &) = delete;
++};
++
++} // namespace
++
+ constexpr WMTCompareFunction kCompareFunctionMap[] = {
+     WMTCompareFunctionNever, // padding 0
+     WMTCompareFunctionNever, // 1 - 1
+@@ -265,12 +360,48 @@ protected:
+ 
+   WMT::Reference<WMT::RenderPipelineState> pso;
+ 
++private:
++  std::unique_ptr<DeferredGraphicsDesc> deferred_;
++  dxmt::mutex prepare_mutex_;
++  std::atomic<bool> prepared_{false};
++  bool ready_ = false;
++
+ public:
+   MTLD3D12GraphicsPipelineStateImpl(MTLD3D12Device *pDevice) :
+       MTLD3D12Pageable<MTLD3D12GraphicsPipelineState>(pDevice) {
+     IsComputePipelineState = FALSE;
+   }
+ 
++  /**
++   * Compiles the pipeline now, or keeps a copy of its description to compile it on first use.
++   */
++  HRESULT
++  Create(const D3D12_GRAPHICS_PIPELINE_STATE_DESC *pDesc) {
++    if (DeferPipelineCompilation()) {
++      deferred_ = std::make_unique<DeferredGraphicsDesc>(*pDesc);
++      return S_OK;
++    }
++    HRESULT hr = Initialize(pDesc);
++    ready_ = SUCCEEDED(hr);
++    prepared_.store(true, std::memory_order_release);
++    return hr;
++  }
++
++  bool
++  Prepare() final {
++    if (prepared_.load(std::memory_order_acquire))
++      return ready_;
++    std::lock_guard<dxmt::mutex> lock(prepare_mutex_);
++    if (prepared_.load(std::memory_order_relaxed))
++      return ready_;
++    ready_ = SUCCEEDED(Initialize(&deferred_->desc));
++    if (!ready_)
++      ERR("D3D12GraphicsPipelineState: failed to compile on first use, draws that use it are skipped");
++    deferred_.reset();
++    prepared_.store(true, std::memory_order_release);
++    return ready_;
++  }
++
+   bool
+   BlendFactorIsDualSource(D3D12_BLEND Blend) {
+     return (Blend >= D3D12_BLEND_SRC1_COLOR) && (Blend <= D3D12_BLEND_INV_SRC1_ALPHA);
+@@ -1175,14 +1306,34 @@ CreateGraphicsPipelineState(
+     MTLD3D12Device *pDevice, const D3D12_GRAPHICS_PIPELINE_STATE_DESC *pDesc, REFIID riid, void **ppPipelineState
+ ) {
+   InitReturnPtr(ppPipelineState);
++  // What Initialize refuses whatever the shaders hold is refused here, so that creating such a pipeline fails as it
++  // did before pipelines were compiled on first use.
++  bool vs = pDesc->VS.pShaderBytecode, gs = pDesc->GS.pShaderBytecode;
++  bool hs = pDesc->HS.pShaderBytecode, ds = pDesc->DS.pShaderBytecode;
++  if (pDesc->StreamOutput.NumEntries) {
++    ERR("CreatePipelineState: SO not supported");
++    return E_NOTIMPL;
++  }
++  if (gs && (hs || ds)) {
++    ERR("CreatePipelineState: Geo-Tess not supported");
++    return E_NOTIMPL;
++  }
++  if (!gs && !hs && ds) {
++    ERR("CreatePipelineState: Tess not supported");
++    return E_NOTIMPL;
++  }
++  if (!vs || (hs && !ds)) {
++    ERR("CreatePipelineState: no vertex shader, or a hull shader without a domain shader");
++    return E_INVALIDARG;
++  }
+   Com<MTLD3D12GraphicsPipelineStateImpl> pso;
+-  if (pDesc->GS.pShaderBytecode)
++  if (gs)
+     pso = Com<MTLD3D12GraphicsPipelineStateImpl>(new MTLD3D12GeometryGraphicsPipelineStateImpl(pDevice));
+-  else if (pDesc->HS.pShaderBytecode)
++  else if (hs)
+     pso = Com<MTLD3D12GraphicsPipelineStateImpl>(new MTLD3D12TessellationGraphicsPipelineStateImpl(pDevice));
+   else
+     pso = Com(new MTLD3D12GraphicsPipelineStateImpl(pDevice));
+-  HRESULT hr = pso->Initialize(pDesc);
++  HRESULT hr = pso->Create(pDesc);
+   if (FAILED(hr))
+     return hr;
+   return pso->QueryInterface(riid, ppPipelineState);

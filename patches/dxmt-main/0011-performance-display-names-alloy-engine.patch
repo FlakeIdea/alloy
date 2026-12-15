@@ -1,0 +1,23 @@
+Alloy: the performance display names the engine "Alloy Engine".
+
+The custom line DXMT adds to Apple's Metal performance display read "DXMT D3D11 FL_11_0 v0.81-rc.0". The engine is
+installed and shown everywhere else as Alloy's, so the line now reads "Alloy Engine D3D11 FL_11_0". DXMT is credited in
+the licence notes shipped with the engine and in the app.
+
+Licence: LGPL-2.1-or-later, like DXMT.
+
+diff --git a/src/dxmt/dxmt_info.cpp b/src/dxmt/dxmt_info.cpp
+index dc86aa4..e5a874e 100644
+--- a/src/dxmt/dxmt_info.cpp
++++ b/src/dxmt/dxmt_info.cpp
+@@ -35,7 +35,9 @@ GetVersionDescriptionText(uint32_t ApiVersion, uint32_t FeatureLevel) {
+     feature_level_text = "12_1";
+     break;
+   }
+-  return str::format("DXMT D3D", ApiVersion, " FL_", feature_level_text, " ", DXMT_VERSION);
++  // Alloy: the line Apple's performance display shows for the engine. Alloy's engine is built on DXMT (see the
++  // licence notes shipped with it); people see the engine by the name they installed.
++  return str::format("Alloy Engine D3D", ApiVersion, " FL_", feature_level_text);
+ }
+ 
+ } // namespace dxmt

@@ -59,10 +59,24 @@ struct SetupWizardPanel: View {
     var terms: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.acceptedOlderTerms ? "Our terms have changed" : Terms.title).font(.display(28))
+                Text(model.acceptedOlderTerms ? "Our terms and privacy policy have changed" : Terms.title).font(.display(28))
                 Text("Version \(Terms.version), last updated \(Terms.updated)").font(.callout).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 28).padding(.top, 20).padding(.bottom, 8)
+            if model.acceptedOlderTerms {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("What changed").font(.headline)
+                    ForEach(Terms.changes, id: \.self) { Text($0).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                    Toggle("Send diagnostics to Flake when a game doesn't run well", isOn: Binding(
+                        get: { model.settings.sendDiagnosticsWhenGamesRunBadly },
+                        set: { model.settings.sendDiagnosticsWhenGamesRunBadly = $0; model.saveSettings() }))
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 14).fill(.white.opacity(0.06)))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.1)))
+                .padding(.horizontal, 28).padding(.bottom, 6)
+            }
             ScrollView { TermsText().padding(.horizontal, 28).padding(.vertical, 12) }
         }
     }
@@ -79,6 +93,13 @@ struct SetupWizardPanel: View {
                 SetupStepRow(step: step, state: states[step] ?? .waiting, detail: detail(for: step))
             }
             Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Send diagnostics to Flake when a game doesn't run well", isOn: Binding(
+                    get: { model.settings.sendDiagnosticsWhenGamesRunBadly },
+                    set: { model.settings.sendDiagnosticsWhenGamesRunBadly = $0; model.saveSettings() }))
+                Text("When you answer that a game didn't run well, its diagnostic report goes with your answer, with your home folder path and passwords removed. You can change this in Settings.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if needsRosetta && !macFailed {
                 HStack(spacing: 6) {
                     Text("Rosetta 2 is Apple software. Installing it means you accept Apple's licence for it.")
@@ -177,7 +198,7 @@ struct SetupWizardPanel: View {
         case .rosetta:
             "Apple's free translator. The game engine is built for Intel processors and runs through it."
         case .engine:
-            "Wine with DXMT for DirectX 10 and 11 games, video playback and MetalFX upscaling."
+            "Wine with Alloy's engine for DirectX 10 and 11 games, experimental DirectX 12, video playback and MetalFX upscaling."
                 + (model.manifest?.runtimes.first.map { " \(RuntimeInstaller.megabytes($0.downloadBytes)) download." } ?? "")
         case .components:
             "Visual C++ from Microsoft and .NET support from WineHQ, about \(ComponentDownloads.approximateMegabytes) MB. "
@@ -250,10 +271,10 @@ private struct SetupStepRow: View {
         switch state {
         case .waiting: EmptyView()
         case .working(let text, let fraction):
-            if let fraction { ProgressView(value: fraction) { Text(text).font(.caption) } } else { Text(text).font(.caption).foregroundStyle(.secondary) }
-        case .done(let text): Text(text).font(.caption).foregroundStyle(Theme.success)
-        case .failed(let text): Text(text).font(.caption).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
-        case .skipped(let text): Text(text).font(.caption).foregroundStyle(.secondary)
+            if let fraction { ProgressView(value: fraction) { Text(text).font(.callout) } } else { Text(text).font(.callout).foregroundStyle(.secondary) }
+        case .done(let text): Text(text).font(.callout).foregroundStyle(Theme.success)
+        case .failed(let text): Text(text).font(.callout).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
+        case .skipped(let text): Text(text).font(.callout).foregroundStyle(.secondary)
         }
     }
 }

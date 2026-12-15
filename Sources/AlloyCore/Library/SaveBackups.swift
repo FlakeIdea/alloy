@@ -18,7 +18,7 @@ public enum SaveBackups {
     /// A single file larger than this is not a save (a video, a disk image) and is skipped.
     public static let largestFile: Int64 = 1 << 30
 
-    public static let settingHelp = "Before Alloy moves an environment to a newer game engine or moves it to the Trash, it copies the games' saves and settings from it (AppData, Documents, Saved Games, Steam's local saves), keeping the last \(keep) copies per environment. On a Mac's own disk the copies take almost no space until games change their saves. Restore them from the environment's menu on the Environments page."
+    public static let settingHelp = "Before Alloy moves an environment to a newer game engine or moves it to the Trash, it copies the games' saves and settings from it (AppData, Documents, Saved Games, Steam's local saves), keeping the last \(keep) copies per environment. On your Mac's disk the copies take almost no space until games change their saves. Restore them from the environment's menu on the Environments page."
 
     public struct Manifest: Codable, Equatable, Sendable {
         public var prefixID: UUID

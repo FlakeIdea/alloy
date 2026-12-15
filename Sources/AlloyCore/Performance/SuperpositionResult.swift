@@ -13,7 +13,10 @@ public struct SuperpositionResult: Equatable, Sendable {
         let lines = log.components(separatedBy: .newlines)
         guard let marker = lines.lastIndex(where: { $0.contains("Benchmark results:") }) else { return nil }
         for line in lines[(marker + 1)...].prefix(4) {
-            if let result = decode(line.trimmingCharacters(in: .whitespaces)) { return result }
+            // (A saved Alloy log has the time in front of every line: "[  12.34s] ".)
+            var text = line.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("["), let end = text.range(of: "] ") { text = String(text[end.upperBound...]).trimmingCharacters(in: .whitespaces) }
+            if let result = decode(text) { return result }
         }
         return nil
     }

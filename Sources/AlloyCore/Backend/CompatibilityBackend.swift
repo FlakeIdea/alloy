@@ -61,8 +61,13 @@ public struct LaunchOptions: Sendable {
     public var metalGuardLibrary: URL?
     /// Steam's in-game overlay; off unless the person turns it on (`AppSettings.steamOverlay`).
     public var steamOverlay: Bool
+    /// Alloy's frame generation loader, for games that have it on (`AlloyFrameGeneration`) and to name the engine in the
+    /// Metal HUD wherever the HUD is loaded (`MetricsHUD.engineName`); nil where there is none.
+    public var frameGenerationLibrary: URL?
     public init(logLevel: LogLevel = .standard, displayRefreshRate: Int = DisplayInfo.refreshRate(), loadMetricsHUD: Bool = false,
-                shaderCacheDirectory: URL? = nil, metalGuardLibrary: URL? = MetalGuard.bundledLibrary, steamOverlay: Bool = false) {
+                shaderCacheDirectory: URL? = nil, metalGuardLibrary: URL? = MetalGuard.bundledLibrary, steamOverlay: Bool = false,
+                frameGenerationLibrary: URL? = AlloyFrameGeneration.bundledLibrary) {
+        self.frameGenerationLibrary = frameGenerationLibrary
         self.steamOverlay = steamOverlay
         self.logLevel = logLevel
         self.displayRefreshRate = displayRefreshRate

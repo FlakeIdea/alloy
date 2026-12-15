@@ -9,6 +9,15 @@ extension AppModel {
     /// Messages from Flake not seen yet.
     var unreadReplies: Int { supportThreads.reduce(0) { $0 + $1.unread } }
 
+    /// The newest message from Flake not seen yet, with its conversation: what the card under Messages shows.
+    var newestUnreadReply: (thread: SupportThread, message: SupportMessage)? {
+        supportThreads
+            .compactMap { thread in
+                thread.messages.filter { $0.fromFlake && $0.id > thread.seenThrough }.max { $0.id < $1.id }.map { (thread, $0) }
+            }
+            .max { $0.message.id < $1.message.id }
+    }
+
     /// Conversations worth showing: with at least one message, newest first.
     var visibleThreads: [SupportThread] {
         supportThreads.filter { !$0.messages.isEmpty }.sorted { $0.lastActivity > $1.lastActivity }

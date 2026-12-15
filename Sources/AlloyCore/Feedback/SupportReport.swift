@@ -24,8 +24,10 @@ public struct SupportReport: Codable, Equatable, Sendable {
         var text = body
         // Keeps the start (settings, findings) and the end of the log when a report is very long.
         if text.utf8.count > Self.maxBytes - 10_000 {
-            let head = String(text.prefix(60_000))
-            let tail = String(text.suffix(Self.maxBytes - 80_000))
+            // Cut by bytes, as the limit is: by characters a log with other alphabets came out up to three times over.
+            let bytes = Array(text.utf8)
+            let head = String(decoding: bytes.prefix(60_000), as: UTF8.self)
+            let tail = String(decoding: bytes.suffix(Self.maxBytes - 80_000), as: UTF8.self)
             text = head + "\n\n[… middle of the log left out …]\n\n" + tail
         }
         self.body = text
@@ -73,7 +75,7 @@ public struct SupportReport: Codable, Equatable, Sendable {
         }
         if let runtime {
             out += "\n## Engine features\n"
-            let flags: [(String, Bool)] = [("DXMT", runtime.hasDXMT), ("D3DMetal", runtime.hasD3DMetal), ("MoltenVK", runtime.hasMoltenVK),
+            let flags: [(String, Bool)] = [("Alloy Engine", runtime.hasDXMT), ("D3DMetal", runtime.hasD3DMetal), ("MoltenVK", runtime.hasMoltenVK),
                                            ("DLSS → MetalFX", runtime.hasNVNGX), ("MetalFX frame generation", runtime.hasFrameInterpolation),
                                            ("msync", runtime.hasMSync), ("esync", runtime.hasESync), ("GStreamer video", runtime.hasGStreamer),
                                            ("GnuTLS", runtime.hasGnuTLS), ("Game Mode bundles", runtime.hasGameModeBundles)]

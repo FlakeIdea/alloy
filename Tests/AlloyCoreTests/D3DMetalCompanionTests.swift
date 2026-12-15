@@ -83,6 +83,33 @@ import Testing
         #expect(D3DMetalCompanion.find(forEngineRoot: root, binaryName: "wine") == nil)
     }
 
+    /// The engine's stand-ins forward to DXMT's d3d12, which the D3DMetal copy doesn't have: they are left out of it,
+    /// also from a copy an older Alloy made. A game's or NVIDIA's own file of the same name would not be touched.
+    @Test func theEnginesStandInsAreNotInTheD3DMetalCopy() throws {
+        let dir = TempDir()
+        let root = dir.url.appendingPathComponent("Runtimes/engine-1/wine")
+        dir.write("Runtimes/engine-1/wine/lib/wine/x86_64-unix/ntdll.so", Data("engine".utf8))
+        let companion = D3DMetalCompanion.location(forEngineRoot: root)
+        dir.write("Runtimes/engine-1/d3dmetal/wine/bin/wine", Data("#!/bin/sh\n".utf8), executable: true)
+        dir.write("Runtimes/engine-1/d3dmetal/wine/lib/external/D3DMetal.framework/D3DMetal", Data())
+        let windows = "Runtimes/engine-1/d3dmetal/wine/lib/wine/x86_64-windows"
+        dir.write("\(windows)/\(StreamlineStandIn.fileName)", Data("MZ \(StreamlineStandIn.marker)".utf8))
+        dir.write("\(windows)/\(FidelityFXStandIn.fileName)", Data("MZ \(FidelityFXStandIn.marker)".utf8))
+        dir.write("\(windows)/nvngx.dll", Data("MZ d3dmetal".utf8))
+        let now = try #require(D3DMetalCompanion.ntdllStamp(engineRoot: root, fileManager: fm))
+        try JSONFileStore<D3DMetalCompanion.Stamp>(fileURL: companion.deletingLastPathComponent().appendingPathComponent(D3DMetalCompanion.stampName))
+            .save(.init(engineNtdllSize: now.size, engineNtdllModified: now.modified, d3dMetalVersion: "3.0", createdAt: Date()))
+        #expect(D3DMetalCompanion.find(forEngineRoot: root, binaryName: "wine") != nil)
+        let win = dir.url.appendingPathComponent(windows)
+        #expect(!fm.fileExists(atPath: win.appendingPathComponent(StreamlineStandIn.fileName).path))
+        #expect(!fm.fileExists(atPath: win.appendingPathComponent(FidelityFXStandIn.fileName).path))
+        #expect(fm.fileExists(atPath: win.appendingPathComponent("nvngx.dll").path))
+        // A file of that name that isn't Alloy's stand-in stays.
+        dir.write("\(windows)/\(StreamlineStandIn.fileName)", Data("MZ NVIDIA Streamline".utf8))
+        D3DMetalCompanion.removeEngineStandIns(wineRoot: companion, fileManager: fm)
+        #expect(fm.fileExists(atPath: win.appendingPathComponent(StreamlineStandIn.fileName).path))
+    }
+
     @Test func aDirectX12OnlyProgramStaysDirectX12() {
         let dir = TempDir()
         var twelve = PEFixture.make(); twelve.append(Data("d3d12.dll dxgi.dll".utf8))

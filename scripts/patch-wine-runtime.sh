@@ -10,7 +10,9 @@
 #    Unreal Engine 5's Electra player gets frames;
 #  - winemac.so, which keeps ProMotion displays at 120 Hz when a game asks for 60 Hz exclusive fullscreen, and keeps a
 #    cursor the game hid from coming back over it, and scales a game's picture smoothly when it is stretched to the
-#    screen by an uneven ratio (fullscreen at a resolution other than the display's);
+#    screen by an uneven ratio (fullscreen at a resolution other than the display's),
+#    and keeps the mouse's motion at a screen edge when a game reads its events slowly (looking around stopped there
+#    at low frame rates);
 #  - ntdll.so, which starts each Windows program from a small app bundle in the games category, so macOS turns on
 #    Game Mode for it, and reports the Mac's real processor speed;
 #  - wineserver, which saves the registry from a child process, and with ntdll.so takes a thread's msync wait back

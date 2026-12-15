@@ -157,9 +157,9 @@ extension View {
 /// The grey line under an option that says what it does. Wraps instead of widening its form.
 struct CaptionStyle: ViewModifier {
     func body(content: Content) -> some View {
-        content.font(.caption).foregroundStyle(.secondary)
+        content.font(.system(size: 14)).foregroundStyle(.secondary)
             .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: 620, alignment: .leading)
+            .frame(maxWidth: 680, alignment: .leading)
     }
 }
 
@@ -243,7 +243,10 @@ struct FloatingTabBar: View {
     @Namespace private var tabs
     private let items: [SidebarItem] = [.library, .setup, .advanced]
 
+    @State private var tabsWidth: CGFloat = 0
+
     var body: some View {
+        GeometryReader { bar in
         ZStack {
             GlassGroup(spacing: 8) {
                 HStack(spacing: 4) {
@@ -252,20 +255,26 @@ struct FloatingTabBar: View {
                 .animation(.smooth(duration: 0.3), value: model.selection)
                 .padding(4)
                 .liquidGlass(Capsule(), tint: .black.opacity(0.18))
+                .background(GeometryReader { tabs in Color.clear.preference(key: TabsWidthKey.self, value: tabs.size.width) })
             }
-            HStack(spacing: 10) {
-                Spacer()
-                GlassGroup(spacing: 10) {
-                    HStack(spacing: 10) {
-                        GlassUpdatePill()
-                        MessagesButton()
-                        GlassEnginePill()
-                        GlassAddButton()
-                    }
+            // The buttons on the right keep to the space beside the centred tabs: a long update label used to slide
+            // under Advanced. The update pill shortens its label when the whole one doesn't fit.
+            GlassGroup(spacing: 10) {
+                HStack(spacing: 10) {
+                    // Only the update pill gives way; the others keep their size (Ready wrapped to two lines).
+                    GlassUpdatePill()
+                    MessagesButton().fixedSize()
+                    GlassEnginePill().fixedSize()
+                    GlassAddButton().fixedSize()
                 }
             }
+            .frame(maxWidth: max(0, bar.size.width / 2 - tabsWidth / 2 - 12 - 18), alignment: .trailing)
+            .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.trailing, 18)
         }
+        .frame(width: bar.size.width, height: bar.size.height)
+        }
+        .onPreferenceChange(TabsWidthKey.self) { tabsWidth = $0 }
         .frame(height: WindowChrome.barHeight + 10)
         .padding(.top, 4)
     }
@@ -280,7 +289,7 @@ struct FloatingTabBar: View {
             HStack(spacing: 6) {
                 Text(item.title).font(.system(size: 13, weight: selected ? .semibold : .medium))
                 if item == .setup, model.setupStepsLeft > 0 {
-                    Text("\(model.setupStepsLeft)").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.onFill)
+                    Text("\(model.setupStepsLeft)").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.onFill)
                         .frame(minWidth: 16, minHeight: 16).background(Circle().fill(Theme.warning))
                 }
             }
@@ -296,10 +305,17 @@ struct FloatingTabBar: View {
     }
 }
 
+private struct TabsWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 private struct GlassEnginePill: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         let ready = model.setupStepsLeft == 0
+        // Nothing until the first engine scan has finished, rather than "Engine needed" for a moment at every start.
+        if model.runtimesScanned || model.runningSetup {
         Button { if ready { model.selection = .setup } else { model.offerSetupInPlace() } } label: {
             HStack(spacing: 7) {
                 if model.runningSetup { ProgressView().controlSize(.mini) }
@@ -310,6 +326,7 @@ private struct GlassEnginePill: View {
         }
         .buttonStyle(GlassCapsule(height: 32))
         .help(ready ? "The game engine is installed" : "Click to install what games need")
+        }
     }
 }
 
@@ -318,9 +335,21 @@ private struct GlassUpdatePill: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         if let release = updater.available {
-            Button("Update to \(release.version)") { openWindow(id: "updates") }
-                .buttonStyle(GlassCapsule(prominent: true, height: 32))
+            let ready = updater.state == .ready(release)
+            let full = ready ? "Restart to Update" : "Update to \(release.version)"
+            ViewThatFits(in: .horizontal) {
+                pill(full)
+                if ready { pill("Update Ready") }
+                pill("Update")
+            }
+            .help(full)
         }
+    }
+
+    private func pill(_ title: String) -> some View {
+        Button(title) { openWindow(id: "updates") }
+            .buttonStyle(GlassCapsule(prominent: true, height: 32))
+            .fixedSize()
     }
 }
 
@@ -397,7 +426,7 @@ private struct HeroSlide: View {
             FadingBanner(images: images, name: game.name)
             VStack(alignment: .leading, spacing: 12) {
                 Text(running ? "PLAYING NOW" : game.lastPlayed == nil ? "READY TO PLAY" : "CONTINUE PLAYING")
-                    .font(.system(size: 11, weight: .semibold)).tracking(1.6).foregroundStyle(.white.opacity(0.75))
+                    .font(.system(size: 12, weight: .semibold)).tracking(1.6).foregroundStyle(.white.opacity(0.75))
                 if let logo = CoverImages.image(images.logo) {
                     Image(nsImage: logo).resizable().aspectRatio(contentMode: .fit)
                         .containerRelativeFrame(.horizontal) { width, _ in min(width * 0.32, 460) }
@@ -439,7 +468,8 @@ private struct HeroSlide: View {
         if let played = game.lastPlayed { parts.append("Played \(played.formatted(.relative(presentation: .named)))") }
         parts.append(game.graphics.backend.isCompatibilityMode ? "Compatibility mode"
                      : PlayMode.current(of: game.graphics).map { "\($0.displayName) graphics" } ?? "Custom graphics")
-        parts.append(game.graphics.backend.displayName)
+        // The graphics engine's name is on the game's page (the last line of Graphics), not here: on the library's
+        // banner it was a line of abbreviations most people can't use.
         if let store = GameStore.store(for: game) { parts.append(store.displayName) }
         return parts.joined(separator: "  ·  ")
     }
@@ -505,7 +535,7 @@ struct LandscapeCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(game.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                     Text(running ? "Playing" : game.lastPlayed.map { $0.formatted(.relative(presentation: .named)) } ?? "Not played yet")
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.7))
                 }
                 Spacer(minLength: 0)
                 if hovering && !running {
@@ -524,7 +554,7 @@ struct LandscapeCard: View {
         .overlay(alignment: .topLeading) {
             if running {
                 HStack(spacing: 5) { Circle().fill(Theme.success).frame(width: 6, height: 6); Text("PLAYING") }
-                    .font(.system(size: 9.5, weight: .bold)).tracking(1)
+                    .font(.system(size: 12, weight: .bold)).tracking(1)
                     .padding(.horizontal, 9).frame(height: 22).liquidGlass(Capsule()).padding(10)
             }
         }
@@ -552,7 +582,7 @@ struct NowPlayingBar: View {
                     Text(game.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     HStack(spacing: 5) {
                         Circle().fill(Theme.success).frame(width: 6, height: 6)
-                        Text("Playing · \(game.graphics.backend.displayName)").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+                        Text("Playing · \(game.graphics.backend.displayName(on: model.runtime(for: game)))").font(.system(size: 12)).foregroundStyle(.white.opacity(0.7))
                     }
                 }
                 .frame(minWidth: 140, alignment: .leading)
@@ -595,8 +625,14 @@ struct NudgeBar: View {
                 if nudge.kind != .done {
                     GlassGroup(spacing: 8) {
                         HStack(spacing: 8) {
-                            Button("Not Now") { withAnimation(.snappy) { model.dismiss(nudge) } }
-                                .buttonStyle(GlassCapsule(height: 32))
+                            if nudge.kind == .installEngine, !nudge.isRequiredEngine {
+                                // Starts the game on the engine it has.
+                                Button("Play Anyway") { withAnimation(.snappy) { model.decline(nudge) } }
+                                    .buttonStyle(GlassCapsule(height: 32))
+                            } else {
+                                Button("Not Now") { withAnimation(.snappy) { model.dismiss(nudge) } }
+                                    .buttonStyle(GlassCapsule(height: 32))
+                            }
                             if nudge.kind == .crashing, let game = model.game(nudge.gameID) {
                                 Button("Email Instead") {
                                     withAnimation(.snappy) { model.decline(nudge) }
@@ -623,7 +659,9 @@ struct NudgeBar: View {
         switch kind {
         case .oldEngines: return .box
         case .removeEnvironment, .missingGame: return .trash
-        case .crashing, .directX12: return .alert
+        case .crashing, .directX12, .tryD3DMetal, .videoMemory, .alloyEngineFailed: return .alert
+        case .useAlloyEngine: return .bolt
+        case .installEngine: return .box
         case .done: return .check
         }
     }

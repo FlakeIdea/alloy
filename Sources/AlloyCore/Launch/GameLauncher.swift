@@ -27,7 +27,7 @@ public enum LaunchState: Equatable, Sendable {
     public var summary: String {
         switch self {
         case .idle: return "Not running"
-        case .running(let pid): return "Running (pid \(pid))"
+        case .running(let pid): return pid > 0 ? "Running (pid \(pid))" : "Starting"
         case .exited(let code): return code == 0 ? "Exited normally (code 0)" : "Exited with code \(code)"
         case .terminatedBySignal(let s): return "Stopped (signal \(s))"
         case .failed(let message): return "Failed to start: \(message)"
@@ -39,13 +39,22 @@ public enum LaunchState: Equatable, Sendable {
 public final class LaunchSession: @unchecked Sendable {
     public let command: LaunchCommand
     public let logFile: URL?
-    public var onLine: (@Sendable (LogLine) -> Void)?
+    /// (Set after the program has started, by the watchers, while the reader threads call them: kept under the lock.)
+    public var onLine: (@Sendable (LogLine) -> Void)? {
+        get { lock.withLock { _onLine } }
+        set { lock.withLock { _onLine = newValue } }
+    }
     public var onStateChange: (@Sendable (LaunchState) -> Void)?
     /// Takes a line of the program's output for itself, before it is logged: true keeps it out of the log
     /// (`PerformanceRecord` reads the Metal HUD's frame lines this way).
-    public var divert: (@Sendable (String) -> Bool)?
+    public var divert: (@Sendable (String) -> Bool)? {
+        get { lock.withLock { _divert } }
+        set { lock.withLock { _divert = newValue } }
+    }
 
     private let lock = NSLock()
+    private var _onLine: (@Sendable (LogLine) -> Void)?
+    private var _divert: (@Sendable (String) -> Bool)?
     private var _lines: [LogLine] = []
     private var _state: LaunchState = .idle
     private var nextID = 0

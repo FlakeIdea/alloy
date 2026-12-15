@@ -14,6 +14,10 @@ period is killed and that save is done in the server.
 
 Measured with the same test: the stops are 7 ms for the first save and 2.7 ms after it (the fork itself).
 
+A child that is still writing after a whole period is stopped and the save is then done in the server itself (not in
+another child, which a slow disk would stop again every period); what it was writing is removed; and at shutdown the
+server waits ten seconds for a child, not for ever.
+
 --- a/server/mach.c
 +++ b/server/mach.c
 @@ -53,7 +53,8 @@
@@ -40,10 +44,11 @@ Measured with the same test: the stops are 7 ms for the first save and 2.7 ms af
  {
 --- a/server/registry.c
 +++ b/server/registry.c
-@@ -36,6 +36,10 @@
+@@ -36,6 +36,11 @@
  #include <sys/stat.h>
  #include <sys/types.h>
  #include <unistd.h>
++#include <dirent.h>
 +#ifdef __APPLE__
 +#include <signal.h>
 +#include <sys/wait.h>
@@ -51,10 +56,12 @@ Measured with the same test: the stops are 7 ms for the first save and 2.7 ms af
  
  #include "ntstatus.h"
  #define WIN32_NO_STATUS
-@@ -2131,6 +2135,85 @@
+@@ -2129,8 +2134,121 @@
+ done:
+     if (ret) make_clean( key );
      return ret;
- }
- 
++}
++
 +#ifdef __APPLE__
 +
 +/* Saving a branch rewrites its whole file, and the server answers no request while it does: every 30 seconds each
@@ -89,19 +96,53 @@ Measured with the same test: the stops are 7 ms for the first save and 2.7 ms af
 +    else if (ret == -1 && errno != EINTR) save_child_done( 1 );
 +}
 +
-+/* wait for the save child, so that a save that follows cannot be overwritten by its older copy */
-+static void wait_registry_save( int kill_it )
++/* wait for the save child, so that a save that follows cannot be overwritten by its older copy; called with the
++ * registry files' directory as the current one. Returns 1 if the child had to be stopped (stuck, or not done in time) */
++static int wait_registry_save( int kill_it )
 +{
-+    int status;
-+    pid_t ret;
++    int status, i;
++    pid_t ret = 0, child;
++    char prefix[32];
++    DIR *dir;
++    struct dirent *de;
 +
 +    reap_registry_save();  /* it may have ended already */
-+    if (!save_child) return;
-+    if (kill_it) kill( save_child, SIGKILL );
-+    while ((ret = waitpid( save_child, &status, 0 )) == -1 && errno == EINTR) /* nothing */;
-+    save_child_done( kill_it || ret != save_child || !WIFEXITED(status) || WEXITSTATUS(status) );
-+}
-+
++    if (!save_child) return 0;
++    child = save_child;
++    if (!kill_it)
++    {
++        /* at shutdown: ten seconds, not for ever (with a child hung on I/O the server never exited) */
++        for (i = 0; i < 200; i++)
++        {
++            ret = waitpid( child, &status, WNOHANG );
++            if (ret == child || (ret == -1 && errno != EINTR)) break;
++            usleep( 50000 );
++        }
++        if (i < 200)
++        {
++            save_child_done( ret != child || !WIFEXITED(status) || WEXITSTATUS(status) );
++            return 0;
++        }
++    }
++    kill( child, SIGKILL );
++    while ((ret = waitpid( child, &status, 0 )) == -1 && errno == EINTR) /* nothing */;
++    /* the files it was writing (named in save_branch) would stay behind, a whole registry each */
++    snprintf( prefix, sizeof(prefix), "reg%lx", (long)child );
++    if ((dir = opendir( "." )))
++    {
++        while ((de = readdir( dir )))
++        {
++            size_t len = strlen( de->d_name );
++            if (len == strlen( prefix ) + 8 && !strncmp( de->d_name, prefix, strlen( prefix ) ) &&
++                !strcmp( de->d_name + len - 4, ".tmp" ))
++                unlink( de->d_name );
++        }
++        closedir( dir );
++    }
++    save_child_done( 1 );
++    return 1;
+ }
+ 
 +/* start saving the dirty branches in a child process; returns 0 if it could not be started */
 +static int save_in_background(void)
 +{
@@ -137,14 +178,15 @@ Measured with the same test: the stops are 7 ms for the first save and 2.7 ms af
  /* periodic saving of the registry */
  static void periodic_save( void *arg )
  {
-@@ -2138,6 +2221,16 @@
+@@ -2138,6 +2256,17 @@
  
      if (fchdir( config_dir_fd ) == -1) return;
      save_timeout_user = NULL;
 +#ifdef __APPLE__
 +    /* a child still writing after a whole period is stuck: stop it and save here */
-+    wait_registry_save( 1 );
-+    if (save_in_background())
++    /* (after stopping one the save is done here, not in another child: a child that is always too slow was stopped
++     * and started again every period, and nothing reached the disk until a clean exit) */
++    if (!wait_registry_save( 1 ) && save_in_background())
 +    {
 +        if (fchdir( server_dir_fd ) == -1) fatal_error( "chdir to server dir: %s\n", strerror( errno ));
 +        set_periodic_save_timer();
@@ -154,13 +196,13 @@ Measured with the same test: the stops are 7 ms for the first save and 2.7 ms af
      for (i = 0; i < save_branch_count; i++)
          save_branch( save_branch_info[i].key, save_branch_info[i].filename );
      if (fchdir( server_dir_fd ) == -1) fatal_error( "chdir to server dir: %s\n", strerror( errno ));
-@@ -2156,6 +2249,9 @@
- {
+@@ -2157,6 +2286,9 @@
      int i;
  
+     if (fchdir( config_dir_fd ) == -1) return;
 +#ifdef __APPLE__
 +    wait_registry_save( 0 );
 +#endif
-     if (fchdir( config_dir_fd ) == -1) return;
      for (i = 0; i < save_branch_count; i++)
      {
+         if (!save_branch( save_branch_info[i].key, save_branch_info[i].filename ))

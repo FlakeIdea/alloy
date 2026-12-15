@@ -193,7 +193,7 @@ public enum GraphicsDefaults {
         if let runtime = choice.runtime, backend.capabilities(of: runtime).metalFXUpscaling.contains(choice.backend),
            !traits.dlss.contains(.streamline) {
             choice.dlss = true
-            if traits.dlss.contains(.upscaling) { choice.reason += " MetalFX scaling on: the game ships DLSS." }
+            if traits.dlss.contains(.upscaling) { choice.reason += " DLSS → MetalFX on: the game ships DLSS." }
         }
         return choice
     }
@@ -210,14 +210,19 @@ public enum GraphicsDefaults {
         let dx11 = !usage.isDisjoint(with: [.d3d10, .d3d11])
         if dx11, let r = usable(.dxmt).max(by: { major($0) < major($1) }) {
             return Choice(runtime: r, backend: .dxmt,
-                          reason: "Uses Direct3D 10/11: DXMT measured fastest for DX11 on this Mac.")
+                          reason: "Uses Direct3D 10/11: Alloy's engine measured fastest for DirectX 11 on this Mac.")
+        }
+        // Alloy Game Engine DirectX 1–12, the test engine, has DXMT's own Direct3D 12: what that engine is for.
+        if is64, usage.contains(.d3d12), let r = usable(.dxmt).first(where: { $0.hasDXMTD3D12 }) {
+            return Choice(runtime: r, backend: .dxmt,
+                          reason: "Uses Direct3D 12: Alloy's engine, where DirectX 12 is experimental.")
         }
         // D3DMetal is 64-bit only; prefer the newest Wine underneath (D3DMetal 4 needs CrossOver-based Wine 11).
         if is64, dx11 || usage.contains(.d3d12), let r = usable(.d3dMetal).max(by: { major($0) < major($1) }) {
             return Choice(runtime: r, backend: .d3dMetal,
                           reason: usage.contains(.d3d12) && !dx11
                               ? "Uses Direct3D 12: D3DMetal is the only DX12 path here."
-                              : "Uses Direct3D 10/11: no DXMT runtime installed, so D3DMetal.")
+                              : "Uses Direct3D 10/11: Alloy's engine isn't installed, so D3DMetal.")
         }
         // No D3DMetal (an Intel Mac, or it wasn't added): Wine's vkd3d runs DirectX 12 on Metal through MoltenVK.
         // Less complete than D3DMetal, but OpenGL can't run DirectX 12 at all.
@@ -227,6 +232,6 @@ public enum GraphicsDefaults {
         }
         return Choice(runtime: fallback, backend: .wined3dOpenGL,
                       reason: usage.isEmpty ? "No Direct3D 10–12 usage detected: WineD3D (OpenGL)."
-                                            : "No DXMT or D3DMetal runtime suits this program: WineD3D (OpenGL).")
+                                            : "Neither Alloy's engine nor D3DMetal suits this program: WineD3D (OpenGL).")
     }
 }

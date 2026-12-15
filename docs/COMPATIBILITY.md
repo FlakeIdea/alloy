@@ -473,7 +473,7 @@ should do nothing.
 
 Reported after engine -4: scrolling felt too slow. One step per wheel click is what Windows does, but macOS had been
 sending 6 to 9 steps per click, so lists and zooming in games now move far less than before. Each game's page has a
-**Scroll speed** setting (Scrolling, above Advanced settings): 0.5× to 4×, default 1× (like Windows). Alloy passes it
+**Scroll speed** setting (Scrolling, under More settings): 0.5× to 4×, default 1× (like Windows). Alloy passes it
 as `ALLOY_SCROLL_SPEED_PERCENT` and engine package `dxmt-0.80-cx26.3-5` reads it (`patches/wine/0009`): a wheel click
 gives that many steps, the fraction carried to the next click (at 1.5× clicks give 2, 1, 2, …), and a trackpad or
 Magic Mouse swipe goes that much further. It changes nothing in windows that don't hold the mouse. Older engines don't
@@ -1013,3 +1013,21 @@ runtimes in the table drew correctly through alloyctl with the switches above, w
 Not covered: a game started with the Play button inside Steam's own window, because Alloy doesn't build that command
 line. Games in Alloy's library, including Steam games, start through Alloy and get the switches. Not tested: Dujanah
 itself, other graphics paths than DXMT, and 32-bit NW.js builds.
+
+## Game Mode stayed off for some game starts (2026-12-09)
+
+Seen with Hogwarts Legacy started from Alloy through Steam: the game was frontmost and fullscreen, and `gamepolicyd`
+never logged "Found game" for it, so Game Mode stayed off for the whole session. Steam's own programs in the same
+session were recognised.
+
+**Cause.** Each program's games-category bundle (`patches/wine/0003`) held a hard link to the one Wine loader file.
+macOS finds a process's bundle from the path of its executable, and for a file with several names it may come back
+with any of them. A game starts while Steam's helpers and Wine's own programs start through their links to the same
+file, so the game was sometimes taken for one of them. Reproduced with a small Direct3D 12 test program started
+under full processor load: 3 starts in 10 recognised with the hard links (9 in 10 on an idle Mac), 27 in 27 with
+copies.
+
+**Fix.** `patches/wine/0016`: the bundle gets its own copy of the loader (a clone on APFS, no space used); a hard link
+left by an earlier engine is replaced the next time the program starts. Needs a new engine package: the fix is in
+ntdll.so. Not yet in a released engine. Game Mode still needs the game frontmost and fullscreen; macOS pauses it
+whenever another app is in front.

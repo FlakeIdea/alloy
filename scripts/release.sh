@@ -14,9 +14,18 @@
 set -eu
 cd "$(dirname "$0")/.."
 : "${ALLOY_VERSION:?Set ALLOY_VERSION, for example 1.0.0}"
-[ -n "${ALLOY_COMPONENTS_URL:-}" ] || echo "Note: ALLOY_COMPONENTS_URL is not set; users must install the game engine from a package file."
+# A release is never built with a test build's settings left over in the shell: they gave an app named Alloy with the
+# test bundle id and data folder, no engine download and no updates, or one without the Intel half.
+for leftover in ALLOY_TEST_BUILD ALLOY_TEST_NAME ALLOY_ARCHS; do
+  if [ -n "$(printenv "$leftover" || true)" ]; then echo "$leftover is set: unset it to build a release." >&2; exit 2; fi
+done
+[ "${ALLOY_COMPONENTS_URL-unset}" != "" ] || echo "Note: ALLOY_COMPONENTS_URL is empty; users must install the game engine from a package file."
 scripts/build-app.sh release
 APP=build/Alloy.app
+plist="$APP/Contents/Info.plist"
+[ "$(plutil -extract AlloyTestBuild raw "$plist" 2>/dev/null || echo false)" != "true" ] || { echo "This is a test build." >&2; exit 1; }
+[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$ALLOY_VERSION" ] || { echo "The app's version is not $ALLOY_VERSION." >&2; exit 1; }
+case "$(lipo -archs "$APP/Contents/MacOS/Alloy")" in *arm64*x86_64*|*x86_64*arm64*) ;; *) echo "The app is not universal." >&2; exit 1;; esac
 
 if [ -n "${ALLOY_SIGN_IDENTITY:-}" ]; then
   echo "Signing with $ALLOY_SIGN_IDENTITY (hardened runtime)…"

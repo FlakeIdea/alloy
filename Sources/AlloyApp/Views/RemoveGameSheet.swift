@@ -81,16 +81,16 @@ struct RemoveGameSheet: View {
                     if let environmentSize {
                         Text(Self.format(environmentSize)).font(.system(size: 20, weight: .bold)).monospacedDigit()
                         Text(gameSize.map { "includes the game, \(Self.format($0))" } ?? "on this Mac")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(.secondary)
                     } else {
                         ProgressView().controlSize(.small)
-                        Text("Measuring…").font(.caption).foregroundStyle(.secondary)
+                        Text("Measuring…").font(.callout).foregroundStyle(.secondary)
                     }
                 }
             }
             Divider()
             VStack(alignment: .leading, spacing: 10) {
-                Text("If you delete it").font(.system(size: 11, weight: .semibold)).tracking(0.8).textCase(.uppercase)
+                Text("If you delete it").font(.system(size: 12, weight: .semibold)).tracking(0.8).textCase(.uppercase)
                     .foregroundStyle(.secondary)
                 if gameInsideEnvironment {
                     point(.alert, "The game itself is inside it, so it's deleted too. To play again you'd download or install it again.")

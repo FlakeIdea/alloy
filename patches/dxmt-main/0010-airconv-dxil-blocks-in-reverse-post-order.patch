@@ -1,0 +1,125 @@
+diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
+index 7e07088..ed86fd5 100644
+--- a/src/airconv/nt/dxil_converter_base.cpp
++++ b/src/airconv/nt/dxil_converter_base.cpp
+@@ -5,8 +5,10 @@
+ #include "dxil_constants.hpp"
+ 
+ #include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/PostOrderIterator.h"
+ #include "llvm/ADT/SmallPtrSet.h"
+ #include "llvm/ADT/SmallVector.h"
++#include "llvm/IR/CFG.h"
+ #include "llvm/IR/Constants.h"
+ #include "llvm/IR/DerivedTypes.h"
+ #include "llvm/IR/IRBuilder.h"
+@@ -58,6 +60,39 @@ Converter::Converter(EntryPoint const &entry, dxmt::dxbc::context &ctx) :
+ llvm::Expected<llvm::BasicBlock *>
+ Converter::Run(llvm::BasicBlock *ReturnBB) {
+ 
++  // Translates a function's blocks in reverse post-order, so every value is translated before its uses (a block's
++  // dominators come before it), which the function's layout order doesn't promise. Blocks that can't be reached
++  // aren't translated: their copies just end in `unreachable`.
++  auto TranslateBlocks = [&](const llvm::Function *Function, llvm::BasicBlock *Exit) -> llvm::Error {
++    llvm::SmallPtrSet<const llvm::BasicBlock *, 32> Reached;
++    for (const llvm::BasicBlock *BB : llvm::ReversePostOrderTraversal<const llvm::Function *>(Function)) {
++      Reached.insert(BB);
++      ir.SetInsertPoint(block_map_[BB]);
++      // FIXME: remove const_cast
++      for (auto &Inst : *const_cast<llvm::BasicBlock *>(BB)) {
++        if (isa<PHINode>(&Inst))
++          continue;
++        if (Inst.isTerminator()) {
++          if (auto err = TranslateTerminator(&Inst, Exit))
++            return err;
++          break;
++        }
++        auto Result = TranslateInstruction(&Inst);
++        if (!Result)
++          return Result.takeError();
++        if (*Result && !(*Result)->getType()->isVoidTy())
++          value_map_[&Inst] = *Result;
++      }
++    }
++    for (auto &BB : *Function) {
++      if (Reached.count(&BB))
++        continue;
++      ir.SetInsertPoint(block_map_[&BB]);
++      ir.CreateUnreachable();
++    }
++    return llvm::Error::success();
++  };
++
+   auto PCFStart = pcf_ ? llvm::BasicBlock::Create(air.getContext(), "pcf_start", ctx.function) : nullptr;
+   auto PCFEnd = pcf_ ? llvm::BasicBlock::Create(air.getContext(), "pcf_end", ctx.function) : nullptr;
+ 
+@@ -74,24 +109,8 @@ Converter::Run(llvm::BasicBlock *ReturnBB) {
+       }
+     }
+ 
+-    // FIXME: remove const_cast
+-    for (auto &BB : *const_cast<llvm::Function *>(entry.function)) {
+-      ir.SetInsertPoint(block_map_[&BB]);
+-      for (auto &Inst : BB) {
+-        if (isa<PHINode>(&Inst))
+-          continue;
+-        if (Inst.isTerminator()) {
+-          if (auto err = TranslateTerminator(&Inst, pcf_ ? PCFStart : ReturnBB))
+-            return err;
+-          break;
+-        }
+-        auto Result = TranslateInstruction(&Inst);
+-        if (!Result)
+-          return Result.takeError();
+-        if (*Result && !(*Result)->getType()->isVoidTy())
+-          value_map_[&Inst] = *Result;
+-      }
+-    }
++    if (auto err = TranslateBlocks(entry.function, pcf_ ? PCFStart : ReturnBB))
++      return err;
+   }
+ 
+   if (pcf_) {
+@@ -107,24 +126,8 @@ Converter::Run(llvm::BasicBlock *ReturnBB) {
+       }
+     }
+ 
+-    // FIXME: remove const_cast
+-    for (auto &BB : *const_cast<llvm::Function *>(pcf_)) {
+-      ir.SetInsertPoint(block_map_[&BB]);
+-      for (auto &Inst : BB) {
+-        if (isa<PHINode>(&Inst))
+-          continue;
+-        if (Inst.isTerminator()) {
+-          if (auto err = TranslateTerminator(&Inst, PCFEnd))
+-            return err;
+-          break;
+-        }
+-        auto Result = TranslateInstruction(&Inst);
+-        if (!Result)
+-          return Result.takeError();
+-        if (*Result && !(*Result)->getType()->isVoidTy())
+-          value_map_[&Inst] = *Result;
+-      }
+-    }
++    if (auto err = TranslateBlocks(pcf_, PCFEnd))
++      return err;
+     ir.SetInsertPoint(PCFStart);
+     ir.CreateCondBr(
+         ir.CreateICmp(llvm::CmpInst::ICMP_EQ, ctx.resource.thread_id_in_patch, ir.getInt32(0)),
+@@ -368,7 +371,14 @@ Converter::Get(llvm::Value *Value) {
+       return Mapped.takeError();
+     return *Mapped;
+   }
+-  return unsupported("dxil: reference to untranslated Value");
++  // Say which value, so the log shows what wasn't translated.
++  std::string Text;
++  llvm::raw_string_ostream OS(Text);
++  Value->print(OS);
++  OS.flush();
++  if (Text.size() > 200)
++    Text.resize(200);
++  return unsupported("dxil: reference to untranslated Value:" + Text);
+ }
+ 
+ llvm::Error

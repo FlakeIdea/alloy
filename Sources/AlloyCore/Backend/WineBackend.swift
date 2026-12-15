@@ -71,7 +71,23 @@ public struct WineBackend: CompatibilityBackend {
         }
         if let managed = managedRuntimesDirectory,
            let folders = try? fileManager.contentsOfDirectory(at: managed, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-            for folder in folders.sorted(by: { $0.path < $1.path }) {
+            // Alloy's own engine packages newest first: the first engine found is the one a new environment is made
+            // on, and by name an older build (…-10) came before a newer one (…-dx12-3.0), so with both installed new
+            // games were set up on the old engine.
+            func installed(_ folder: URL) -> Date? {
+                guard let data = fileManager.contents(atPath: folder.appendingPathComponent(RuntimeInstaller.markerName).path) else { return nil }
+                return (try? RuntimeInstaller.decoder.decode(RuntimeInstaller.Marker.self, from: data))?.installedAt
+            }
+            let dates = Dictionary(uniqueKeysWithValues: folders.map { ($0.path, installed($0)) })
+            let ordered = folders.sorted { a, b in
+                switch (dates[a.path] ?? nil, dates[b.path] ?? nil) {
+                case let (x?, y?) where x != y: return x > y
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: return a.path < b.path
+                }
+            }
+            for folder in ordered {
                 let manifest = JSONFileStore<ManagedRuntimeManifest?>(
                     fileURL: folder.appendingPathComponent(D3DMetalImporter.manifestName)).load(default: nil)
                 let layer = manifest?.translationLayer.flatMap(TranslationLayer.init(rawValue:)) ?? .d3dMetal
@@ -129,6 +145,17 @@ public struct WineBackend: CompatibilityBackend {
                            hasScrollSpeedOption: winemac.range(of: Data(ScrollSpeed.variable.utf8)) != nil,
                            hasLargeAddressOption: ntdll.range(of: Data(LargeAddressSpace.variable.utf8)) != nil)
         runtime.d3dMetalCompanion = companion
+        // DXMT's d3d12 imports DXMT's winemetal.dll; Wine's (vkd3d) never names it.
+        runtime.hasDXMTD3D12 = hasDXMT && ((try? Data(contentsOf: win.appendingPathComponent("d3d12.dll"), options: .alwaysMapped))?
+            .range(of: Data("winemetal.dll".utf8)) != nil)
+        // Alloy's own file forwards its five functions to d3d12.dll; a copy of AMD's library wouldn't.
+        runtime.hasFidelityFXStandIn = runtime.hasDXMTD3D12 &&
+            ((try? Data(contentsOf: win.appendingPathComponent(FidelityFXStandIn.fileName), options: .alwaysMapped))?
+                .range(of: Data(FidelityFXStandIn.marker.utf8)) != nil)
+        // The same for NVIDIA's Streamline library, which games with DLSS Frame Generation ship.
+        runtime.hasStreamlineStandIn = runtime.hasDXMTD3D12 &&
+            ((try? Data(contentsOf: win.appendingPathComponent(StreamlineStandIn.fileName), options: .alwaysMapped))?
+                .range(of: Data(StreamlineStandIn.marker.utf8)) != nil)
         return runtime
     }
 
@@ -147,14 +174,24 @@ public struct WineBackend: CompatibilityBackend {
         return name
     }
 
-    /// An engine in Alloy's own folder, with its build number when it came as a package ("… · build 10"), so
-    /// several builds of the same engine can be told apart.
+    /// An engine in Alloy's own folder, named the way people see it: the current engine with its version
+    /// ("Alloy Game Engine DirectX 1–12 · version 3.0"), an engine from before 3.0 as the older one, with its build
+    /// number so two of them can be told apart ("Alloy Game Engine (older) · build 10").
     static func engineName(_ name: String, folder: URL) -> String {
         let marker = folder.appendingPathComponent(RuntimeInstaller.markerName)
-        guard let data = FileManager.default.contents(atPath: marker.path),
-              let id = (try? RuntimeInstaller.decoder.decode(RuntimeInstaller.Marker.self, from: data))?.id,
-              let build = id.split(separator: "-").last, build.allSatisfy(\.isNumber) else { return name }
-        return "\(name) · build \(build)"
+        let package = FileManager.default.contents(atPath: marker.path)
+            .flatMap { try? RuntimeInstaller.decoder.decode(RuntimeInstaller.Marker.self, from: $0) }
+        let build = package.flatMap { $0.id.split(separator: "-").last.map(String.init) }.flatMap { $0.allSatisfy(\.isNumber) ? $0 : nil }
+        if let older = olderEngineName(name) { return build.map { "\(older) · build \($0)" } ?? older }
+        if let version = package?.version, !version.isEmpty { return "\(name) · version \(version)" }
+        return build.map { "\(name) · build \($0)" } ?? name
+    }
+
+    /// Engines named after their DXMT release ("Alloy Game Engine (DXMT 0.80)", "Metalgate Game Engine (DXMT 0.80)")
+    /// came before Alloy Game Engine DirectX 1–12.
+    static func olderEngineName(_ name: String) -> String? {
+        name.range(of: #"^(Alloy|Metalgate) Game Engine \(DXMT [0-9.]+\)$"#, options: .regularExpression) != nil
+            ? "Alloy Game Engine (older)" : nil
     }
 
     static func kind(forAppName name: String) -> RuntimeKind {
@@ -211,8 +248,9 @@ public struct WineBackend: CompatibilityBackend {
         var graphics: [GraphicsBackendKind: CapabilityStatus] = [.wined3dOpenGL: .available]
         graphics[.wined3dVulkan] = runtime.hasMoltenVK
             ? .experimental("Vulkan renderer over MoltenVK. Not always faster than OpenGL.") : .unavailable(noMVK)
-        graphics[.vkd3d] = runtime.hasMoltenVK
-            ? .experimental("Wine's built-in D3D12 over MoltenVK. Low game compatibility.") : .unavailable(noMVK)
+        // An engine whose Direct3D 12 is DXMT's has no vkd3d to offer: the same d3d12.dll would run either way.
+        graphics[.vkd3d] = runtime.hasDXMTD3D12 ? .unavailable("This engine runs DirectX 12 through Alloy Engine.")
+            : runtime.hasMoltenVK ? .experimental("Wine's built-in D3D12 over MoltenVK. Low game compatibility.") : .unavailable(noMVK)
         graphics[.dxvk] = runtime.hasMoltenVK
             ? .experimental("Needs DXVK-macOS DLLs installed into the prefix. Upstream DXVK 2.x/3.x does not run on MoltenVK.")
             : .unavailable(noMVK)
@@ -222,10 +260,12 @@ public struct WineBackend: CompatibilityBackend {
             ? .available
             : .unavailable("This engine doesn't include D3DMetal (D3DMetal.framework). D3DMetal is Apple's and can't come with Alloy: add it in Setup with Add D3DMetal, from Apple's Game Porting Toolkit.")
         graphics[.dxmt] = !SystemCheck.isAppleSilicon
-            ? .unavailable("DXMT needs a Mac with Apple silicon. On Intel Macs, games use OpenGL or Vulkan.")
+            ? .unavailable("Alloy's engine needs a Mac with Apple silicon. On Intel Macs, games use OpenGL or Vulkan.")
+            : runtime.hasDXMTD3D12
+            ? .experimental("DirectX 10 and 11 to Metal, with DirectX 12 as an experimental feature.")
             : runtime.hasDXMT
-            ? .experimental("Open-source D3D10/11 → Metal. Replaces Wine's d3d11/dxgi in this runtime copy.")
-            : .unavailable("Needs the Alloy game engine with DXMT. Install it from Setup.")
+            ? .experimental("DirectX 10 and 11 to Metal.")
+            : .unavailable("Needs Alloy's game engine. Install it from Setup.")
 
         var sync: [SyncMode] = [.default]
         if runtime.hasMSync { sync.append(.off) }
@@ -248,6 +288,7 @@ public struct WineBackend: CompatibilityBackend {
                                    scrollSpeed: runtime.hasScrollSpeedOption,
                                    largeAddressSpace: runtime.hasLargeAddressOption)
         if runtime.hasD3DMetal && RayTracing.thisMacHasHardwareRayTracing { caps.rayTracing = [.d3dMetal] }
+        if SystemCheck.isAppleSilicon, runtime.hasFidelityFXStandIn { caps.fsrOnMetalFX = [.dxmt] }
         return caps
     }
 
@@ -268,6 +309,11 @@ public struct WineBackend: CompatibilityBackend {
 
     static let advertiseAVXVariable = "ROSETTA_ADVERTISE_AVX"
 
+    /// Nothing starts on the game engine that came before Alloy 3.0 (`EngineRequirement`); stopping still works.
+    func refuseOldEngine(_ runtime: WineRuntime) throws {
+        if EngineRequirement.isOld(runtime, managedDirectory: managedRuntimesDirectory) { throw AlloyError.oldEngine }
+    }
+
     public func initializePrefixCommand(prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
         try wineboot("--init", prefix: prefix, runtime: runtime)
     }
@@ -279,6 +325,7 @@ public struct WineBackend: CompatibilityBackend {
 
     private func wineboot(_ mode: String, prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
         if let problem = EnginePath.problem(with: runtime.root) { throw AlloyError.runtimeUnavailable(problem) }
+        try refuseOldEngine(runtime)
         // These runtimes ship without Wine Mono and Gecko. Without the overrides wineboot stops at a download
         // prompt and never finishes (offline it cannot). Install them later only if a program needs .NET or MSHTML.
         var env = baseEnvironment(prefix: prefix, runtime: runtime, logLevel: .standard)
@@ -296,6 +343,7 @@ public struct WineBackend: CompatibilityBackend {
     /// wineserver. Waits for every process it starts, as installers hand work to child processes.
     public func wineToolCommand(_ arguments: [String], prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
         if let problem = EnginePath.problem(with: runtime.root) { throw AlloyError.runtimeUnavailable(problem) }
+        try refuseOldEngine(runtime)
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
         if let created = prefix.runtimeID, created != runtime.id {
             throw AlloyError.prefixRuntimeMismatch(prefix: prefix.name, created: created, requested: runtime.displayName)
@@ -316,6 +364,7 @@ public struct WineBackend: CompatibilityBackend {
 
     public func launchCommand(for game: Game, prefix: WinePrefix, runtime: WineRuntime,
                               options: LaunchOptions) throws -> LaunchCommand {
+        try refuseOldEngine(runtime)
         // Programs on D3DMetal start from the engine's D3DMetal copy, when it has one.
         let files = game.graphics.backend == .d3dMetal ? runtime.filesForD3DMetal : runtime
         guard FileManager.default.isExecutableFile(atPath: files.wineBinary.path) else {
@@ -346,6 +395,8 @@ public struct WineBackend: CompatibilityBackend {
                 reason: "DXVK DLLs are not installed in \(prefix.name). Choose your DXVK folder in Settings and Alloy adds them when the game starts.")
         }
 
+        // Other disks (an external drive) are not shown to the game: see `DriveLinks`.
+        DriveLinks.removeOtherVolumes(in: prefix.path, keeping: game.folder)
         var env = baseEnvironment(prefix: prefix, runtime: runtime, logLevel: options.logLevel)
         var overrides: [String] = []
         // DXMT reads its options from one variable, separated by semicolons.
@@ -366,6 +417,32 @@ public struct WineBackend: CompatibilityBackend {
             else if let cache = options.shaderCacheDirectory, cache.path.hasPrefix("/"), cache.path.utf16.count < 250 {
                 env["DXMT_SHADER_CACHE_PATH"] = cache.path
             }
+            // The game's own file stays where it is; Wine loads the engine's in its place.
+            if runtime.hasFidelityFXStandIn { overrides.append(FidelityFXStandIn.override) }
+            if runtime.hasStreamlineStandIn { overrides.append(StreamlineStandIn.override) }
+            // The engine then makes a frame between every two from what the game hands its FSR 3.1 upscaler, while
+            // the game's own frame generation is off (with that on, the engine makes them at the game's request).
+            if g.metalFXFrameGeneration && caps.fsrOnMetalFX.contains(.dxmt) {
+                dxmtConfig.append("\(FidelityFXStandIn.frameGenerationKey)=True")
+            }
+            // Low delay: the game's frame follows the made one on the next refresh instead of half a frame later.
+            // Also for frames the engine makes at the game's own request (its Frame Generation setting).
+            if g.generatedFramesLowDelay && caps.fsrOnMetalFX.contains(.dxmt) {
+                dxmtConfig.append("\(FidelityFXStandIn.lowDelayKey)=True")
+            }
+            if runtime.hasDXMTD3D12 {
+                // What the game is told the Mac has for video memory: the person's pick, or Alloy's for this Mac.
+                let videoMemory = g.videoMemoryMB
+                    ?? VideoMemory.automaticMB(largeGame: VideoMemory.isLargeGame(game))
+                dxmtConfig.append("\(VideoMemory.configKey)=\(videoMemory)")
+                dxmtConfig.append("\(MemoryKeeper.configKey)=\(MemoryKeeper.effectiveMB(g.keepMemoryMB))")
+                // Frames made in the engine come from its own pass over the game's motion data, which costs less
+                // than MetalFX's interpolator (about 56 against 44 rendered FPS in Hogwarts Legacy on an M4).
+                // Unless the person chose Apple's (`FrameGenerator`).
+                if caps.fsrOnMetalFX.contains(.dxmt) && FrameGenerator.engineDrawsItsOwn(g.frameGenerator) {
+                    dxmtConfig.append("\(FidelityFXStandIn.ownFramesKey)=True")
+                }
+            }
         case .dxvk:
             overrides.append("d3d11,d3d10core,dxgi=n,b")
             env["DXVK_LOG_LEVEL"] = "info"
@@ -375,7 +452,10 @@ public struct WineBackend: CompatibilityBackend {
             switch g.backend {
             // DXMT waits a full refresh per frame at the display maximum, so on 60 Hz a late frame queues the rest:
             // vsync alone limits it there.
-            case .dxmt where g.frameRateCap != .displayMaximum: dxmtConfig.append("d3d11.preferredMaxFrameRate=\(fps)")
+            case .dxmt where g.frameRateCap != .displayMaximum:
+                dxmtConfig.append("d3d11.preferredMaxFrameRate=\(fps)")
+                // DXMT's Direct3D 12 reads its own key.
+                if runtime.hasDXMTD3D12 { dxmtConfig.append("d3d12.preferredMaxFrameRate=\(fps)") }
             case .dxvk: env["DXVK_FRAME_RATE"] = String(fps)
             // D3DMetal's limiter paces 120 FPS unevenly, so at the display maximum vsync alone limits it.
             case .d3dMetal where g.frameRateCap != .displayMaximum: env["D3DM_MAX_FPS"] = String(fps)
@@ -430,6 +510,16 @@ public struct WineBackend: CompatibilityBackend {
         // After the game's own variables, which can't set DYLD_* (EnvironmentValidator) but can turn the guard off.
         if MetalGuard.applies(to: g.backend), let library = options.metalGuardLibrary, env[MetalGuard.switchVariable] != "0" {
             MetalGuard.insert(library, into: &env)
+        }
+        // Alloy's frame generation, for games that have it on (the game's own ALLOY_FRAMEGEN=0 turns it off).
+        if AlloyFrameGeneration.isActive(g, capabilities: capabilities(of: runtime)),
+           let library = options.frameGenerationLibrary, env[AlloyFrameGeneration.switchVariable] != "0" {
+            AlloyFrameGeneration.insert(library, into: &env, lowDelay: g.generatedFramesLowDelay)
+            notes.append(AlloyFrameGeneration.note(gameName: game.name, displayRefreshRate: options.displayRefreshRate))
+        }
+        // "Alloy Game Engine" in the HUD, whenever it's loaded (the same library; it only names the engine then).
+        if env["MTL_HUD_ENABLED"] == "1", let library = options.frameGenerationLibrary, env[MetricsHUD.engineNameVariable] == nil {
+            MetricsHUD.insertEngineName(library, into: &env, machine: info.machine)
         }
 
         var args = [game.executableURL.path] + game.arguments
@@ -510,7 +600,7 @@ public enum LargeAddressSpace {
 public enum RayTracing {
     public static let variable = "D3DM_SUPPORT_DXR"
     public static let help = "Lets DirectX 12 games use this Mac's ray tracing hardware through D3DMetal, so the game offers its ray tracing options. Checked with a test program that traced rays both ways games do and got every result right; no game has been tested yet. Ray tracing costs a lot of frame rate: turn it on in the game's own settings, start with the lowest level, and use MetalFX upscaling. Turn this off if a DirectX 12 game crashes or draws wrongly."
-    public static let needsD3DMetal = "Ray tracing: this Mac's graphics chip can trace rays, but games ask for it through DirectX 12, which this game's graphics path (DXMT, DirectX 10 and 11) doesn't have. It needs a DirectX 12 game on Apple's D3DMetal, which you add yourself from the Game Porting Toolkit."
+    public static let needsD3DMetal = "Ray tracing: this Mac's graphics chip can trace rays, but games ask for it through DirectX 12, and ray tracing on Alloy's engine is still to come. It needs a DirectX 12 game on Apple's D3DMetal, which you add yourself from the Game Porting Toolkit."
 
     public static let tagHelp = "Ray tracing hardware is on for this game: it is a DirectX 12 game on D3DMetal, which passes ray tracing to this Mac's graphics chip. Turn ray tracing on in the game's own settings. A game without ray tracing options looks the same."
 
@@ -572,4 +662,32 @@ public enum FrameQueue: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     public static let help = "How many frames the game can prepare before they reach the screen. Standard gives the full frame rate. Low input delay gets your clicks and keys on screen about a frame sooner, for competitive games, but can cost up to 2% of frame rate in games that work both the processor and the graphics chip hard. Game's own adds about a frame of delay."
+}
+
+/// Alloy's stand-in for the library games with AMD FSR 3.1 ship (`amd_fidelityfx_dx12.dll`). It holds none of AMD's
+/// code: the five functions a game calls are forwarded to DXMT's Direct3D 12, where MetalFX upscales and generates
+/// frames from the color, depth and motion vectors the game hands over.
+public enum FidelityFXStandIn {
+    public static let fileName = "amd_fidelityfx_dx12.dll"
+    /// A forwarded export, as it is spelled inside the stand-in.
+    public static let marker = "d3d12.ffxCreateContext"
+    /// Builtin only: the file in the game's folder is AMD's, and must not be the one that loads.
+    public static let override = "amd_fidelityfx_dx12=b"
+    /// DXMT's Direct3D 12 option that turns on frames made from the game's upscaler data (`FrameGenerationChoice.usesGameData`).
+    public static let frameGenerationKey = "d3d12.metalfxFrameGeneration"
+    public static let lowDelayKey = "d3d12.frameGenerationLowDelay"
+    /// Frames between the game's are made by the engine's own pass over the game's motion data, not MetalFX's interpolator.
+    public static let ownFramesKey = "d3d12.frameGenerationOwn"
+}
+
+/// Alloy's stand-in for the library games with NVIDIA DLSS Frame Generation ship (`sl.interposer.dll`, NVIDIA's
+/// Streamline). It holds none of NVIDIA's code: the functions a game calls are forwarded to DXMT's Direct3D 12, where
+/// MetalFX makes the frames in between from the depth, motion vectors and pictures the game hands over. With it the
+/// game's own menu offers its DLSS Frame Generation setting.
+public enum StreamlineStandIn {
+    public static let fileName = "sl.interposer.dll"
+    /// A forwarded export, as it is spelled inside the stand-in.
+    public static let marker = "d3d12.slInit"
+    /// Builtin only: the file in the game's folder is NVIDIA's, and must not be the one that loads.
+    public static let override = "sl.interposer=b"
 }

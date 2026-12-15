@@ -26,14 +26,14 @@ struct AlloyApp: App {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .help) {
                 Button("Alloy Setup Guide") { NSWorkspace.shared.open(Flake.guide) }
-                Button("Graphics Guide") { model.sheet = .guide }
+                Button("Graphics Guide") { model.sheet = .guide }.disabled(!model.termsAccepted)
                 Divider()
                 Button("Contact Support…") { NSWorkspace.shared.open(Flake.email(subject: "Alloy support")) }
                 Button("Report a Bug…") { NSWorkspace.shared.open(Flake.bugReport) }
                 Button("Visit flake.co.in") { NSWorkspace.shared.open(Flake.website) }
                 Divider()
-                Button("Terms of Use and Privacy") { model.sheet = .terms }
-                Button("Open-Source Licences") { model.sheet = .licences }
+                Button("Terms of Use and Privacy") { model.sheet = .terms }.disabled(!model.termsAccepted)
+                Button("Open-Source Licences") { model.sheet = .licences }.disabled(!model.termsAccepted)
                 Button("Alloy Source Code") { NSWorkspace.shared.open(Flake.sourceCode) }
             }
             CommandMenu("Game") {
@@ -108,6 +108,9 @@ struct RootView: View {
                 if opened.contains(item) || (model.selection ?? .library) == item {
                     let shown = (model.selection ?? .library) == item
                     page(item)
+                        // No strip kept for macOS's wide scroll bar (with a mouse attached it cut the page's art short
+                        // of the window's edge): `SlimScrollBars` puts Alloy's own slim bar back, over the page.
+                        .scrollIndicators(.never, axes: .vertical)
                         // The library's banner runs under the tab bar; other pages start below it.
                         .padding(.top, item == .library ? 0 : WindowChrome.barHeight + 14)
                         .opacity(shown ? 1 : 0)
@@ -125,6 +128,11 @@ struct RootView: View {
                     .allowsHitTesting(false)
             }
             FloatingTabBar()
+            // A reply from Flake, under the Messages button.
+            ReplyFromFlakeCard()
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.top, WindowChrome.barHeight + 20)
+                .padding(.trailing, 18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { windowHeight = $0 }
@@ -183,9 +191,9 @@ struct RootView: View {
             if model.setupNeedsRosetta { Button("Read Apple's Licence") { NSWorkspace.shared.open(Rosetta.licenceURL) } }
             Button("Not Now", role: .cancel) {}
         } message: { Text(model.setupOfferMessage) }
-        .task { SmoothWheel.start() }
+        .task { SmoothWheel.start(); SlimScrollBars.start() }
         .task { await SnapshotMode.runIfRequested(model: model) }
-        .task { await Updater.shared.checkIfDue(model: model) }
+        .task { await Updater.shared.keepChecking(model: model) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.checkMissingGames()
         }
@@ -250,9 +258,9 @@ enum SnapshotMode {
             try? await Task.sleep(for: .seconds(2))
             // ImageRenderer can't draw scroll views, forms or system menus, so this is a sheet of the parts themselves.
             let sheet = VStack(alignment: .leading, spacing: 22) {
-                Text("GAME ENGINES").font(.caption.bold()).foregroundStyle(.secondary)
+                Text("GAME ENGINES").font(.callout.bold()).foregroundStyle(.secondary)
                 ForEach(model.runtimes) { RuntimeRow(runtime: $0); Divider() }
-                Text("BUTTONS").font(.caption.bold()).foregroundStyle(.secondary)
+                Text("BUTTONS").font(.callout.bold()).foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     Button("Install") {}.primaryAction()
                     Button("Reveal") {}.secondaryAction()
@@ -317,11 +325,56 @@ enum SnapshotMode {
             model.waitingQuestions = [PendingFeedback(gameID: UUID(), gameName: "Example Game", setup: "")]
             model.showingMessages = true
         }))
+        // The Messages badge for several counts, each on its own, for measuring that the number is centred.
+        pages.append(("badges", {
+            for n in [1, 2, 3, 4, 7, 9, 12] {
+                let renderer = ImageRenderer(content: MessagesBadge(count: n).padding(4).background(Color.black))
+                renderer.scale = 8
+                if let image = renderer.nsImage, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("badge-\(n).png"))
+                }
+            }
+        }))
+        // The offers about Alloy Engine and D3DMetal, and the terms page someone updating from older terms sees.
+        pages.append(("nudge-alloy-failed", { home(); model.nudges = [Nudge(id: "example-failed", kind: .alloyEngineFailed,
+            title: "Install D3DMetal for Example Game?",
+            message: "Example Game didn't start or crashed 2 times on Alloy Engine. Apple's D3DMetal may run it. It comes with Apple's free Game Porting Toolkit, which you download from Apple; Alloy then adds D3DMetal and switches the game for you. You can switch back on the game's page.",
+            action: "Install D3DMetal…")] }))
+        pages.append(("nudge-alloy-engine", { home(); model.nudges = [Nudge(id: "example-engine", kind: .useAlloyEngine,
+            title: "A faster engine is available for Example Game",
+            message: "Example Game runs on D3DMetal. Alloy Engine, Alloy's own engine, runs DirectX 10 and 11 games faster. You can switch back on the game's page.",
+            action: "Switch to Alloy Engine")] }))
+        pages.append(("terms-changed", { model.nudges = []; model.settings.acceptedTermsVersion = Terms.version - 1; model.sheet = .wizard(.terms) }))
         // ALLOY_SNAPSHOT_GAME picks which game's page is captured; otherwise the first in the library.
         let pick = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_GAME"]
         if let game = model.games.first(where: { $0.name == pick }) ?? model.games.first {
             // Opening a game must follow the switch to Library, which clears the open game.
             pages.append(("game", { model.selectedGameID = game.id }))
+            pages.append(("diagnostics-game", { model.selectedGameID = game.id; model.showAdvanced(.diagnostics) }))
+            pages.append(("nudge-bad-run", {
+                // The real offer after "No", with a pretend Messages count to show the badge.
+                home(); model.nudges = []
+                model.offerD3DMetalAfterBadRun(game, directX12: false, review: nil, reportSent: false)
+                model.messages = model.nudges.isEmpty ? [] : [model.nudges[0]]
+            }))
+            pages.append(("game-editor", {
+                // The game's settings editor on its own: its top (Save Changes) is mid-page in the window.
+                let renderer = ImageRenderer(content: GameEditor(game: game).environmentObject(model)
+                    .padding(24).frame(width: 1000).background(Color(white: 0.08)).environment(\.colorScheme, .dark))
+                renderer.scale = 2
+                if let image = renderer.nsImage, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("game-editor-alone.png"))
+                }
+            }))
+            pages.append(("graphics-alone", {
+                // The game page's Graphics card on its own, top to bottom (in the window only part of it shows).
+                let renderer = ImageRenderer(content: GraphicsCard(game: game).environmentObject(model)
+                    .padding(24).frame(width: 1000).background(Color(white: 0.08)).environment(\.colorScheme, .dark))
+                renderer.scale = 2
+                if let image = renderer.nsImage, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("graphics-card.png"))
+                }
+            }))
             pages.append(("remove-game", { model.pendingRemoval = game }))
         }
         // ALLOY_SNAPSHOT_ONLY=game,library captures just those pages.
@@ -369,6 +422,8 @@ enum SnapshotMode {
         let about = NSWindow(contentViewController: NSHostingController(rootView: AboutAlloyView()))
         about.styleMask = [.titled, .closable, .fullSizeContentView]
         about.titlebarAppearsTransparent = true
+        about.title = "About Alloy"
+        about.titleVisibility = .hidden
         about.makeKeyAndOrderFront(nil)
         try? await Task.sleep(for: .seconds(2.5))
         _ = capture(window: about, to: URL(fileURLWithPath: dir).appendingPathComponent("about.png"))
@@ -672,8 +727,8 @@ struct RuntimeStatusBadge: View {
         HStack(spacing: 8) {
             Circle().fill(ready ? Theme.success : Theme.warning).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 1) {
-                Text(ready ? "Ready to play" : !model.rosettaInstalled ? "Rosetta 2 needed" : "Game engine needed").font(.caption.bold())
-                Text(ready ? "Game engine installed" : "Click to install it").font(.caption2).foregroundStyle(.secondary)
+                Text(ready ? "Ready to play" : !model.rosettaInstalled ? "Rosetta 2 needed" : "Game engine needed").font(.callout.bold())
+                Text(ready ? "Game engine installed" : "Click to install it").font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
         }

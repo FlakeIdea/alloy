@@ -17,7 +17,7 @@ struct LibraryView: View {
                 if model.games.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
                         PageHeader(title: "Your games", subtitle: "Library")
-                        if !model.hasGameEngine { WelcomeCard().padding(.horizontal, 36) } else { EmptyShelf() }
+                        if !model.hasGameEngine && model.runtimesScanned { WelcomeCard().padding(.horizontal, 36) } else { EmptyShelf() }
                         Spacer()
                     }
                     .padding(.top, WindowChrome.barHeight + 14)
@@ -125,7 +125,7 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(title).font(.system(size: 20, weight: .bold)).tracking(-0.3)
-                Text(String(format: "%02d", count)).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
+                Text("\(count)").font(.system(size: 12, weight: .medium)).foregroundStyle(.tertiary)
                 Rectangle().fill(Theme.hairline).frame(height: 1).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] }
             }
             content()
@@ -154,7 +154,7 @@ private struct EmptyShelf: View {
     private func way(_ number: String, _ title: String, _ text: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(number).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
+                Text(number).font(.system(size: 12, weight: .medium)).foregroundStyle(.tertiary)
                 Text(title).font(.system(size: 17, weight: .bold))
                 Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
@@ -237,7 +237,7 @@ struct WelcomeCard: View {
                             Button("Read Apple's licence") { NSWorkspace.shared.open(Rosetta.licenceURL) }
                                 .buttonStyle(.flat).foregroundStyle(Theme.accentAlt)
                         }
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -342,14 +342,14 @@ struct AddGameSheet: View {
                         HStack {
                             Text(c.relativePath).lineLimit(1).truncationMode(.middle)
                             Spacer()
-                            Text(c.machine?.rawValue ?? "Not a valid PE").font(.caption)
+                            Text(c.machine?.rawValue ?? "Not a valid PE").font(.callout)
                                 .foregroundStyle(c.machine?.isSupportedByWineOnMac == true ? Color.secondary : Theme.danger)
                         }
                         .tag(c.relativePath)
                     }
                     .frame(height: 180)
                     Text("The top entry is Alloy’s best guess. For Unreal Engine games, the launcher in the game’s root folder is usually right.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 TextField("Name", text: $name)
                 Disclosure(title: "Advanced", isExpanded: $showAdvanced, font: .body) {

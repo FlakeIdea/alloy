@@ -15,27 +15,32 @@ struct FeedbackBar: View {
         _writing = State(initialValue: pending.opensReview)
     }
 
+    private var dx12: Bool { pending.directX12 == true }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 Icon("gamecontroller").frame(width: 22, height: 22).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Did the game work well?").font(.headline)
-                    Text(pending.gameName).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    Text(dx12 ? "How did \(pending.gameName) run?" : "Did the game work well?").font(.headline)
+                    Text(dx12 ? "DirectX 12 on Alloy's engine is experimental. If anything was wrong, tell Flake so it can be fixed."
+                              : pending.gameName)
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(dx12 ? 2 : 1)
                 }
                 Spacer(minLength: 12)
                 Button("Not Now") { model.dismissFeedback() }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                 if !writing {
-                    Button("No") { withAnimation(.snappy) { writing = true }; reviewFocused = true }
+                    Button(dx12 ? "Something Was Wrong" : "No") { withAnimation(.snappy) { writing = true }; reviewFocused = true }
                         .secondaryAction()
-                    Button("Yes") { model.answerFeedback(pending, worked: true, review: nil) }
+                    Button(dx12 ? "Ran Well" : "Yes") { model.answerFeedback(pending, worked: true, review: nil) }
                         .primaryAction(Theme.accent)
                 }
             }
             if writing {
                 HStack(alignment: .bottom, spacing: 10) {
-                    TextField("What went wrong? For example: crashes when a level loads, black screen, no sound (optional)",
+                    TextField(dx12 ? "What went wrong? For example: low or uneven frame rate, stutter, missing or flickering graphics, a crash (optional)"
+                                   : "What went wrong? For example: crashes when a level loads, black screen, no sound (optional)",
                               text: $review, axis: .vertical)
                         .textFieldStyle(.plain)
                         .lineLimit(2...6)
@@ -46,12 +51,12 @@ struct FeedbackBar: View {
                         .onChange(of: review) { _, text in
                             if text.count > GameReport.maxReviewLength { review = String(text.prefix(GameReport.maxReviewLength)) }
                         }
-                    Button("Send") { model.answerFeedback(pending, worked: false, review: review) }
+                    Button(dx12 ? "Send Report" : "Send") { model.answerFeedback(pending, worked: false, review: review) }
                         .primaryAction(Theme.accent)
                 }
             }
-            Text("Your answer goes to Flake with the game's name\(writing ? " and what you write" : ""). Nothing else is sent. You can turn this off in Settings.")
-                .font(.caption).foregroundStyle(.tertiary)
+            Text("Your answer goes to Flake with the game's name\(dx12 ? " and that it ran DirectX 12" : "")\(writing ? " and what you write" : "")\(writing && model.settings.sendDiagnosticsWhenGamesRunBadly ? ", with the game's diagnostic report" : ""). \(writing && model.settings.sendDiagnosticsWhenGamesRunBadly ? "" : "Nothing else is sent. ")You can turn this off in Settings.")
+                .font(.callout).foregroundStyle(.tertiary)
         }
         .padding(16)
         .frame(maxWidth: 760)

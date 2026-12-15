@@ -131,5 +131,10 @@ final class FeedbackStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(decoded.askHowGamesRan)
         var off = AppSettings(); off.askHowGamesRan = false
         #expect(try !JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(off)).askHowGamesRan)
+        // Sending diagnostics with a "didn't run well" answer: on for new and older settings, and kept off once unticked.
+        #expect(AppSettings().sendDiagnosticsWhenGamesRunBadly)
+        #expect(decoded.sendDiagnosticsWhenGamesRunBadly)
+        var noDiagnostics = AppSettings(); noDiagnostics.sendDiagnosticsWhenGamesRunBadly = false
+        #expect(try !JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(noDiagnostics)).sendDiagnosticsWhenGamesRunBadly)
     }
 }

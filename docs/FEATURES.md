@@ -27,8 +27,9 @@ Anything that needs a real Wine runtime is marked **unverified** until it has be
   opened from the game page, Setup and Settings; `alloyctl write-docs` writes both as Markdown for the website, and a
   test keeps `docs/` in step with the app
 - Download retries on dropped connections and TLS errors; plain error messages in the app and `alloyctl`
-- Game page: Play, Battery Saver (displays above 60 Hz) / Balanced / Sharp, Compatibility mode, problems with one-click fixes; the full editor,
-  components and log under **Advanced settings**
+- Game page: Play, Battery Saver (displays above 60 Hz) / Balanced / Sharp, Compatibility mode, problems with one-click fixes; each
+  graphics setting is one short line with its explanation behind "How it works"; scrolling, controllers, the full
+  editor, components and log under **More settings**
 - `scripts/release.sh`: `.pkg` installer and `.dmg`, Developer ID signing and notarisation when credentials are given
   (**unverified** without a Developer ID). The `.pkg` refuses Intel Macs and macOS before 14, shows the terms, installs the
   app, Rosetta 2 and the terms record, then opens Alloy (built and inspected; its postinstall dry-run tested; a real

@@ -570,4 +570,11 @@ import Testing
         #expect(throws: AlloyError.self) { try backend.trashManagedRuntime(managed, usedBy: [user]) }
         #expect(FileManager.default.fileExists(atPath: dir.url.appendingPathComponent("Runtimes/r-1").path))
     }
+
+    /// Engines are shown by version; ones named after their DXMT release are the older engine.
+    @Test func namesEnginesByVersionAndOlderOnesAsOlder() {
+        #expect(WineBackend.olderEngineName("Alloy Game Engine (DXMT 0.80)") == "Alloy Game Engine (older)")
+        #expect(WineBackend.olderEngineName("Metalgate Game Engine (DXMT 0.80)") == "Alloy Game Engine (older)")
+        #expect(WineBackend.olderEngineName("Alloy Game Engine DirectX 1–12") == nil)
+    }
 }

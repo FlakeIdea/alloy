@@ -1,0 +1,13 @@
+diff --git a/src/d3d12/d3d12_swapchain.cpp b/src/d3d12/d3d12_swapchain.cpp
+--- a/src/d3d12/d3d12_swapchain.cpp
++++ b/src/d3d12/d3d12_swapchain.cpp
+@@ -718,6 +718,9 @@
+     hr = queue_->Present(this->presenter.ptr(), backbuffer.ptr(), present_semaphore_, vsync_duration);
+ 
+     presentation_count_ += 1;
++    // Lines in the log as frames go out: evidence that the game draws through DXMT's Direct3D 12.
++    if (presentation_count_ == 1 || presentation_count_ == 60 || presentation_count_ % 3600 == 0)
++      Logger::info(str::format("D3D12 swap chain: ", presentation_count_, " frames presented"));
+ 
+     return hr;
+   };

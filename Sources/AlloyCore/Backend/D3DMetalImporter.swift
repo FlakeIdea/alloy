@@ -87,7 +87,7 @@ public enum DXMTImporter {
     public static func makeManagedRuntime(name: String, base: WineRuntime, release: DXMTRelease, source: String,
                                           runtimesDirectory: URL, fileManager: FileManager = .default) throws -> URL {
         if let major = base.version.flatMap({ Int($0.prefix { $0.isNumber }) }), major < 8 {
-            throw AlloyError.runtimeUnavailable("DXMT needs a modern Wine (8 or newer); \(base.displayName) is too old.")
+            throw AlloyError.runtimeUnavailable("Alloy Engine needs a modern Wine (8 or newer); \(base.displayName) is too old.")
         }
         let folder = runtimesDirectory.appendingPathComponent("\(PrefixManager.slug(name))-\(UUID().uuidString.prefix(8))")
         let wineLib = folder.appendingPathComponent("wine/lib/wine")
@@ -105,7 +105,7 @@ public enum DXMTImporter {
             try JSONFileStore<ManagedRuntimeManifest>(fileURL: folder.appendingPathComponent(D3DMetalImporter.manifestName)).save(manifest)
         } catch {
             try? fileManager.removeItem(at: folder)
-            throw AlloyError.persistenceFailed("Could not build the DXMT runtime: \(error.localizedDescription)")
+            throw AlloyError.persistenceFailed("Could not build the Alloy Engine runtime: \(error.localizedDescription)")
         }
         return folder
     }
@@ -147,6 +147,9 @@ public enum D3DMetalImporter {
         for volume in (try? fileManager.contentsOfDirectory(at: volumes, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [] {
             // The startup disk appears here as a link to "/"; scanning it would take minutes.
             if volume.resolvingSymlinksInPath().path == "/" { continue }
+            // Only Apple's toolkit disk images, told by their names: reading any other disk (a person's external
+            // drive) is none of Alloy's business, and macOS would ask them about it in Alloy's name.
+            guard isToolkitVolume(named: volume.lastPathComponent) else { continue }
             folders.append(volume)
         }
         for path in ["/Applications/Game Porting Toolkit.app/Contents/Resources",
@@ -154,6 +157,12 @@ public enum D3DMetalImporter {
             if fileManager.fileExists(atPath: path) { folders.append(URL(fileURLWithPath: path)) }
         }
         return folders
+    }
+
+    /// Whether a mounted volume's name is one Apple gives its Game Porting Toolkit disk images.
+    public static func isToolkitVolume(named name: String) -> Bool {
+        let name = name.lowercased()
+        return name.contains("game porting toolkit") || name.contains("evaluation environment")
     }
 
     /// The newest D3DMetal already on this Mac, if any.

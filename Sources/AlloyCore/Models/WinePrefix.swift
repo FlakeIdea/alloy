@@ -41,6 +41,19 @@ public struct WinePrefix: Codable, Identifiable, Hashable, Sendable {
         fileManager.fileExists(atPath: path.appendingPathComponent("system.reg").path)
     }
 
+    /// Waits for `isInitialized` after `wineboot --init` has exited. Wine writes the environment's registry when its
+    /// server closes, a few seconds after the setup program itself is done (measured: exit at 8 s, system.reg at 16 s),
+    /// so an environment asked at once looks unfinished and the first program started in it was refused.
+    @discardableResult
+    public func waitUntilInitialized(timeout: TimeInterval = 40, fileManager: FileManager = .default) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while !isInitialized(fileManager: fileManager) {
+            if Date() >= end { return false }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return true
+    }
+
     public var system32: URL { path.appendingPathComponent("drive_c/windows/system32") }
 
     /// Wine refreshes a prefix on the next start when `.update-timestamp` doesn't hold the modification time of the
@@ -86,6 +99,14 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
     public var hasD3DMetal: Bool
     /// DXMT's builtin DLLs (`winemetal.dll` + `winemetal.so`) are installed in this runtime's lib/wine.
     public var hasDXMT: Bool
+    /// The engine's `d3d12.dll` is DXMT's own Direct3D 12 (DXMT main, built with `-Denable_d3d12=true`) instead of
+    /// Wine's, so DXMT runs DirectX 12 games too. Only Alloy Game Engine DirectX 1–12, the test engine, has it.
+    public var hasDXMTD3D12 = false
+    /// The engine has Alloy's stand-in for a game's `amd_fidelityfx_dx12.dll`: the game's FSR 3.1 upscaling and frame
+    /// generation are then done by MetalFX in DXMT's Direct3D 12. Only Alloy Game Engine DirectX 1–12, the test engine, has it.
+    public var hasFidelityFXStandIn = false
+    /// The engine has Alloy's own `sl.interposer.dll` (see `StreamlineStandIn`).
+    public var hasStreamlineStandIn = false
     /// Wine's ntdll reads WINEMSYNC (CrossOver-derived builds: Mach-semaphore synchronisation).
     public var hasMSync: Bool
     /// Wine's ntdll reads WINEESYNC (Wine Staging and Game Porting Toolkit builds).

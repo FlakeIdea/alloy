@@ -83,6 +83,32 @@ import Testing
             try AppUpdate.prepare(zip: other, release: release(other, version: "0.9.2"), currentVersion: "0.9.1")
         }
     }
+
+    /// An update downloaded in the background is put in place at quit only while the installed copy is still older.
+    @Test func finishesABackgroundUpdateOnlyOverAnOlderCopy() throws {
+        let dir = TempDir()
+        func app(_ name: String, id: String = "in.co.flake.Alloy", version: String) -> URL {
+            let plist = """
+            <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>\(id)</string>
+            <key>CFBundleShortVersionString</key><string>\(version)</string></dict></plist>
+            """
+            _ = dir.write("\(name)/Alloy.app/Contents/Info.plist", Data(plist.utf8))
+            return dir.url.appendingPathComponent("\(name)/Alloy.app")
+        }
+        let pending = app("pending", version: "3.1")
+        let r = AppRelease(version: "3.1", url: URL(string: "https://flake.co.in/downloads/x.zip")!, sha256: "ab")
+        #expect(AppUpdate.bundleVersion(of: pending) == "3.1")
+        #expect(AppUpdate.shouldFinish(pending: pending, release: r, replacing: app("old", version: "3.0")))
+        // Already updated meanwhile (same or newer version in place): leave it.
+        #expect(!AppUpdate.shouldFinish(pending: pending, release: r, replacing: app("same", version: "3.1")))
+        #expect(!AppUpdate.shouldFinish(pending: pending, release: r, replacing: app("newer", version: "3.2")))
+        // The download is gone (macOS cleared temporary files) or isn't this release, or the target isn't Alloy.
+        #expect(!AppUpdate.shouldFinish(pending: dir.url.appendingPathComponent("gone/Alloy.app"), release: r,
+                                        replacing: app("old2", version: "3.0")))
+        #expect(!AppUpdate.shouldFinish(pending: app("wrong", version: "3.0.9"), release: r, replacing: app("old3", version: "3.0")))
+        #expect(!AppUpdate.shouldFinish(pending: pending, release: r, replacing: app("other", id: "com.example.Other", version: "1.0")))
+    }
 }
 
 struct AlloyHTTPTests {
@@ -92,5 +118,15 @@ struct AlloyHTTPTests {
         #expect(headers?["User-Agent"] == "Alloy")
         #expect(headers?["Accept-Language"] == "en")
         #expect(AlloyHTTP.configuration().httpShouldSetCookies == false)
+    }
+}
+
+struct AutomaticUpdateSettingTests {
+    /// People coming from 2.1.4 (settings without the key) get automatic updates; turning it off sticks.
+    @Test func automaticUpdatesAreOnUnlessTurnedOff() throws {
+        #expect(try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8)).installUpdatesAutomatically)
+        #expect(AppSettings().installUpdatesAutomatically)
+        var off = AppSettings(); off.installUpdatesAutomatically = false
+        #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(off)).installUpdatesAutomatically == false)
     }
 }

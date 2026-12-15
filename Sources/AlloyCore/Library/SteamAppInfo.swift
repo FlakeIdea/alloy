@@ -48,7 +48,8 @@ public enum SteamAppInfoReader {
         switch magic {
         case 0x07564427, 0x07564428: break
         case 0x07564429:
-            let offset = Int(try reader.u64())
+            // (A damaged file: a top bit set trapped the conversion, and Alloy with it at every scan.)
+            guard let offset = Int(exactly: try reader.u64()), offset <= reader.bytes.count else { throw Problem.truncated }
             var table = ByteReader(bytes: reader.bytes, position: offset)
             let count = Int(try table.u32())
             guard count < 1_000_000 else { throw Problem.unknownFormat }
@@ -115,7 +116,7 @@ public enum SteamAppInfoReader {
         var position = 0
 
         mutating func take(_ count: Int) throws -> ArraySlice<UInt8> {
-            guard position >= 0, count >= 0, position + count <= bytes.count else { throw Problem.truncated }
+            guard position >= 0, count >= 0, position <= bytes.count, count <= bytes.count - position else { throw Problem.truncated }
             defer { position += count }
             return bytes[position..<position + count]
         }
@@ -173,7 +174,12 @@ public enum SteamAppInfoReader {
 /// with the app id Steam gives it, keeps the game signed in to that running Steam and uses the game's own settings.
 public enum SteamDirectLaunch {
     /// The launch Steam offers for playing on a Windows desktop: no VR, server, editor, beta or DLC-only entry.
-    public static func choose(_ launches: [SteamAppInfo.Launch]) -> SteamAppInfo.Launch? {
+    public static func choose(_ launches: [SteamAppInfo.Launch]) -> SteamAppInfo.Launch? { ranked(launches).first }
+
+    /// Every launch that could be the one for playing on a Windows desktop, the likeliest first. Steam's list can
+    /// hold entries for programs only the developer's own branches have (Hogwarts Legacy lists a test program before
+    /// the game), so the caller takes the first one whose program is installed.
+    public static func ranked(_ launches: [SteamAppInfo.Launch]) -> [SteamAppInfo.Launch] {
         let usable = launches.filter { launch in
             (launch.oslist.isEmpty || launch.oslist.contains("windows"))
                 && launch.betaKey.isEmpty && !launch.needsDLC
@@ -181,26 +187,31 @@ public enum SteamDirectLaunch {
                 && launch.executable.lowercased().hasSuffix(".exe")
         }
         let rank = ["default": 0, "": 0, "option1": 1, "option2": 2, "option3": 3, "none": 4]
-        return usable.enumerated().min { a, b in
+        return usable.enumerated().sorted { a, b in
             (rank[a.element.type] ?? 5, a.offset) < (rank[b.element.type] ?? 5, b.offset)
-        }?.element
+        }.map(\.element)
     }
 
     /// A copy of a library entry that starts its game through Steam, set to start the game's program directly.
     /// Nil when Steam's cache doesn't say how, or the path it gives would leave the game's folder.
     public static func directGame(for game: Game, steamFolder: URL, apps: [UInt32: SteamAppInfo],
                                   fileManager: FileManager = .default) -> (game: Game, launch: SteamAppInfo.Launch)? {
-        guard let appID = CoverArt.steamAppID(of: game).flatMap(UInt32.init), let info = apps[appID],
-              let launch = choose(info.launches), launch.workingDirectory.isEmpty else { return nil }
+        guard let appID = CoverArt.steamAppID(of: game).flatMap(UInt32.init), let info = apps[appID] else { return nil }
         let manifest = steamFolder.appendingPathComponent("steamapps/appmanifest_\(appID).acf")
         let fromManifest = (try? String(contentsOf: manifest, encoding: .utf8)).flatMap { StoreLibraryScanner.vdfValues($0)["installdir"] }
         guard let installDirectory = fromManifest ?? (info.installDirectory.isEmpty ? nil : info.installDirectory),
               isPlainName(installDirectory) else { return nil }
-        let relative = launch.executable.replacingOccurrences(of: "\\", with: "/")
-        let parts = relative.split(separator: "/").map(String.init)
-        guard !parts.isEmpty, !relative.hasPrefix("/"), parts.allSatisfy(isPlainName) else { return nil }
         let folder = steamFolder.appendingPathComponent("steamapps/common/\(installDirectory)", isDirectory: true)
-        guard fileManager.fileExists(atPath: folder.appendingPathComponent(relative).path) else { return nil }
+        // The likeliest launch whose program is installed: an entry for a program this copy doesn't have is passed over.
+        func path(of launch: SteamAppInfo.Launch) -> String? {
+            let relative = launch.executable.replacingOccurrences(of: "\\", with: "/")
+            let parts = relative.split(separator: "/").map(String.init)
+            guard !parts.isEmpty, !relative.hasPrefix("/"), parts.allSatisfy(isPlainName),
+                  fileManager.fileExists(atPath: folder.appendingPathComponent(relative).path) else { return nil }
+            return relative
+        }
+        guard let launch = ranked(info.launches).first(where: { path(of: $0) != nil }), let relative = path(of: launch),
+              launch.workingDirectory.isEmpty else { return nil }
 
         var direct = game
         direct.folder = folder

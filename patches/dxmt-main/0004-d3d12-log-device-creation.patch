@@ -1,0 +1,22 @@
+diff --git a/src/d3d12/d3d12.cpp b/src/d3d12/d3d12.cpp
+index 7b78683..4396cdb 100644
+--- a/src/d3d12/d3d12.cpp
++++ b/src/d3d12/d3d12.cpp
+@@ -63,7 +63,16 @@ D3D12CreateDevice(IUnknown *pAdapter, D3D_FEATURE_LEVEL MinimumFeatureLevel, REF
+   if (!ppDevice)
+     return S_FALSE;
+ 
+-  return dxmt::CreateD3D12Device(dxgi_adapter_mtl.ptr(), MinimumFeatureLevel, riid, ppDevice);
++  hr = dxmt::CreateD3D12Device(dxgi_adapter_mtl.ptr(), MinimumFeatureLevel, riid, ppDevice);
++  // A line in the log saying DXMT's Direct3D 12 is the one in use (Alloy shows it as evidence).
++  if (SUCCEEDED(hr)) {
++    Logger::info("D3D12CreateDevice: Created a Direct3D 12 device");
++  } else {
++    char code[16];
++    snprintf(code, sizeof(code), "0x%08x", (unsigned)hr);
++    Logger::err(str::format("D3D12CreateDevice: Failed to create a device: ", code));
++  }
++  return hr;
+ }
+ 
+ extern "C" HRESULT WINAPI

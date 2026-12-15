@@ -24,9 +24,9 @@ public struct AppRelease: Codable, Equatable, Sendable {
 
 /// Checking for, downloading and installing a newer Alloy.
 ///
-/// The check is one HTTPS request for a small JSON file and sends nothing about the Mac. An update is installed only
-/// after the person clicks Install: the zip must come from flake.co.in, match the published SHA-256, and contain an
-/// Alloy app with a newer version. The old copy goes to the Trash, not deleted, so it can be put back.
+/// The check is one HTTPS request for a small JSON file and sends nothing about the Mac. An update is installed when
+/// the person clicks Install, or at quit when "Install updates automatically" is on (the default): either way the zip
+/// must come from flake.co.in, match the published SHA-256, and contain an Alloy app with a newer version. The old copy goes to the Trash, not deleted, so it can be put back.
 public enum AppUpdate {
     public static let feed = URL(string: "https://flake.co.in/alloy/latest.json")!
     /// The bundle identifiers Alloy has shipped under. An update must carry one of them.
@@ -145,6 +145,21 @@ public enum AppUpdate {
     }
 
     // MARK: Install
+
+    /// The version an Alloy.app says it is (CFBundleShortVersionString), if it is an Alloy app.
+    public static func bundleVersion(of app: URL) -> String? {
+        guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              let id = info["CFBundleIdentifier"] as? String, bundleIdentifiers.contains(id) else { return nil }
+        return info["CFBundleShortVersionString"] as? String
+    }
+
+    /// Whether an update downloaded earlier (`pending`, from `download`) should still replace `current`: the download
+    /// is still there and is the release, and `current` is still older. Not when the person (or another copy of
+    /// Alloy) has put the same or a newer version in place meanwhile.
+    public static func shouldFinish(pending: URL, release: AppRelease, replacing current: URL) -> Bool {
+        guard bundleVersion(of: pending) == release.version, let installed = bundleVersion(of: current) else { return false }
+        return isNewer(release.version, than: installed)
+    }
 
     /// Alloy can replace itself only when its own folder is writable, such as Applications on an admin account.
     public static func canReplace(_ current: URL) -> Bool {

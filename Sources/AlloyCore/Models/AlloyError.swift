@@ -7,6 +7,8 @@ public enum AlloyError: Error, LocalizedError, Equatable, Sendable {
     case notAWindowsExecutable(path: String)
     case unsupportedExecutableArchitecture(String)
     case runtimeUnavailable(String)
+    /// The environment is on the game engine that came before Alloy 3.0 (`EngineRequirement`).
+    case oldEngine
     case prefixNotFound
     case prefixNotInitialized(name: String)
     case prefixRuntimeMismatch(prefix: String, created: String, requested: String)
@@ -29,6 +31,8 @@ public enum AlloyError: Error, LocalizedError, Equatable, Sendable {
             return "\(path) is not a Windows executable (no valid PE header)."
         case .unsupportedExecutableArchitecture(let arch):
             return "This executable targets \(arch), which Wine on macOS cannot run."
+        case .oldEngine:
+            return "This environment is on Alloy's older game engine, which Alloy 3.0 doesn't use. Install the new game engine (Alloy Game Engine DirectX 1–12) in Setup, then press Play: Alloy moves the environment to it with its games and saves."
         case .runtimeUnavailable(let detail):
             return "No usable Wine runtime: \(detail)"
         case .prefixNotFound:

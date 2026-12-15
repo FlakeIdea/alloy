@@ -197,13 +197,16 @@ import Testing
         #!/bin/sh
         if [ "$1" = winedbg ]; then echo "Backtracing for thread 0170 in process 0020"; exit 0; fi
         echo '\(Self.stuckLine)' >&2
+        sleep 1
+        echo '\(Self.stuckLine)' >&2
         sleep 10
         """
         let wine = dir.write("bin/wine", Data(script.utf8), executable: true)
         let session = LaunchSession(command: LaunchCommand(executable: wine, arguments: ["Game.exe"]),
                                     logFile: dir.url.appendingPathComponent("game-20261101-033750.log"))
         let saved = Locked<URL?>(nil)
-        FreezeCapture.watch(session) { saved.set($0) }
+        // The line alone is a slow start; the capture comes when it is printed again for the same wait.
+        FreezeCapture.watch(session, again: 0.5) { saved.set($0) }
         try session.start()
         defer { session.stop() }
         let deadline = Date().addingTimeInterval(5)
@@ -291,6 +294,8 @@ final class Locked<Value>: @unchecked Sendable {
         let text = "open /Users/alice/Games/x.exe password=hunter2 token: \"abc def\" api_key=XYZ"
         let out = LogRedactor.redact(text, homePath: "/Users/alice")
         #expect(out == "open ~/Games/x.exe password=<redacted> token: <redacted> api_key=<redacted>")
+        let more = LogRedactor.redact("access_token=abc -AUTH_PASSWORD=xyz \"token\":\"q\" Authorization: Bearer zzz", homePath: "/Users/alice")
+        #expect(!more.contains("abc") && !more.contains("xyz") && !more.contains("\"q\"") && !more.contains("zzz"))
     }
 
     @Test func detectsUnsupportedFeatureLevelAndConfirmsRenderer() {

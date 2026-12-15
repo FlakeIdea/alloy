@@ -37,16 +37,16 @@ struct SettingsView: View {
                         GlassPicker("Log detail", selection: $draft.logLevel) {
                             ForEach(LogLevel.allCases, id: \.self) { Text($0.displayName).tag($0) }
                         }
-                        Text("How much the engine writes to a game's log (WINEDEBUG=\(draft.logLevel.wineDebug)). Standard is right for almost everyone. Verbose helps find a missing file but slows games down, so switch it back afterwards.")
+                        Text("How much the engine writes to a game's log. Standard is right for almost everyone. Verbose helps find a missing file but slows games down, so switch it back afterwards.")
                             .caption()
                     }
                 }
                 Panel("Playing") {
-                    Toggle("Show or hide game metrics with \(MetricsHotKey.display)", isOn: $draft.metricsShortcut)
-                    Text("Metrics (FPS, frame time, memory, and the rendering and scaled resolution) start hidden. While a game runs, \(MetricsHotKey.display) works even when the game is in front. With this off, games start without the metrics overlay loaded.")
+                    Toggle("Metrics shortcut (\(MetricsHotKey.display))", isOn: $draft.metricsShortcut)
+                    Text("Press \(MetricsHotKey.display) while a game runs to show or hide FPS, frame time, memory and resolution. It works even when the game is in front. Turned off, the metrics overlay isn't loaded.")
                         .caption()
                     Toggle("Show the Alloy Ray Tracing tag when a game with ray tracing starts", isOn: $draft.rayTracingOverlay)
-                    Text("For a few seconds after such a game starts, the tag appears in the top left corner over the game. It only shows for DirectX 12 games that are given this Mac's ray tracing hardware, and never takes clicks or keys from the game.")
+                    Text("For a few seconds after such a game starts, the tag appears in the top left corner over the game. It only shows for DirectX 12 games that use this Mac's ray tracing hardware, and never takes clicks or keys from the game.")
                         .caption()
                     Toggle("Keep Steam in the background while you play", isOn: $draft.steamInBackground)
                     Text("While a game runs, Steam in the same environment gets the lowest priority and the Mac's efficiency cores, so it can't take processor time from the game. Steam keeps working, only slower to respond. It gets its normal priority back when you quit the game.")
@@ -66,8 +66,11 @@ struct SettingsView: View {
                 }
                 Panel("Game reports") {
                     Toggle("Ask whether a game worked well after you play it", isOn: $draft.askHowGamesRan)
-                    Text("When a game closes, Alloy asks once per game (and again after its engine or graphics change). If you answer, the game's name, your answer and what you write are sent to Flake to find which games need fixing. Nothing else is sent, and nothing at all if you choose Not Now.")
+                    Text("When a game closes, Alloy asks once per game (and again after its engine or graphics change). If you answer, the game's name, your answer and what you write are sent to Flake to find which games need fixing. Nothing at all is sent if you choose Not Now.")
                         .caption()
+                    Toggle("Send diagnostics when a game doesn't run well", isOn: $draft.sendDiagnosticsWhenGamesRunBadly)
+                        .disabled(!draft.askHowGamesRan)
+                    Text(AppSettings.autoDiagnosticsHelp).caption()
                 }
                 Panel("Artwork") {
                     Toggle("Find game artwork online", isOn: $draft.findArtworkOnline)
@@ -75,7 +78,7 @@ struct SettingsView: View {
                         .caption()
                 }
                 Panel("Usage count") {
-                    Toggle("Count my Mac in Alloy's daily user count", isOn: $draft.countActiveUse)
+                    Toggle("Include my Mac in Alloy's daily user count", isOn: $draft.countActiveUse)
                     Text("Once a day Alloy tells flake.co.in that it was opened, with its version and whether this is its first time today, this week, this month or ever. There's no ID, name or hardware detail, so Flake sees totals only.")
                         .caption()
                 }
@@ -85,18 +88,16 @@ struct SettingsView: View {
                         Spacer()
                         Button("Check Now") { openWindow(id: "updates"); Task { await Updater.shared.check() } }
                     }
-                    Text("The check asks flake.co.in for the latest version number and sends nothing about you or your Mac. Nothing is installed until you click Install.")
+                    Toggle("Install updates automatically", isOn: $draft.installUpdatesAutomatically)
+                        .disabled(!draft.checkForUpdates)
+                    Text(draft.installUpdatesAutomatically && draft.checkForUpdates
+                         ? "The check asks flake.co.in for the latest version number and sends nothing about you or your Mac. A new version downloads in the background, is checked against its published checksum, and is installed when you quit Alloy. Your games, settings and game engine stay as they are."
+                         : "The check asks flake.co.in for the latest version number and sends nothing about you or your Mac. Nothing is installed until you click Install.")
                         .caption()
                 }
                 Panel("Downloads") {
-                    Toggle("Install the Windows components games need automatically", isOn: $draft.autoInstallComponents)
+                    Toggle("Install Windows components games need automatically", isOn: $draft.autoInstallComponents)
                     Text("Many games need Microsoft's Visual C++ runtime or .NET. When a game's files show it needs one, Alloy downloads it from Microsoft or WineHQ, checks it and installs it before the game starts. Turn off to install them yourself from the game page.")
-                        .caption()
-                    TextField("Components address (components.json)", text: Binding(
-                        get: { draft.componentsURLOverride?.absoluteString ?? "" },
-                        set: { draft.componentsURLOverride = $0.isEmpty ? nil : URL(string: $0) }),
-                              prompt: Text(Bundle.main.object(forInfoDictionaryKey: "AlloyComponentsURL") as? String ?? "Not set in this build"))
-                    Text("Where Alloy looks for new game engines. Leave it empty. It's only for testing an engine release before it's published, for example http://127.0.0.1:8765/components.json.")
                         .caption()
                 }
                 Panel("Locations") {
@@ -123,15 +124,24 @@ struct SettingsView: View {
                                 .buttonStyle(.flat)
                         }
                     }
-                    Button("Add Folder Containing bin/wine…") {
+                    Button("Add Wine Folder…") {
                         if let dir = AppModel.chooseFolder(prompt: "Add Wine Install") { draft.customRuntimeRoots.append(dir) }
                     }
                     Text("Adds a Wine you installed yourself, such as Apple's Game Porting Toolkit or a Wine build from Homebrew. Its engine then shows up on every game's page. Most people never need this.")
                         .caption()
                 }
                 Panel("Shader cache") {
-                    Text("Games convert their shaders to Metal the first time they meet them, which can cause short hitches early on. Alloy keeps DXMT's converted shaders per game so later sessions skip that work; macOS keeps D3DMetal's itself. Nothing to set here. DXVK's cache folder can be set on a game's page.")
+                    Text("Games convert their shaders to Metal the first time they meet them, which can cause short hitches early on. Alloy's engine keeps each game's converted shaders so later sessions skip that work; macOS keeps D3DMetal's itself. Nothing to set here. DXVK's cache folder can be set on a game's page.")
                         .font(.callout).foregroundStyle(.secondary)
+                }
+                Panel("Developer mode") {
+                    Text("Engine download address (testing only)").font(.callout)
+                    TextField("Engine download address (testing only)", text: Binding(
+                        get: { draft.componentsURLOverride?.absoluteString ?? "" },
+                        set: { draft.componentsURLOverride = $0.isEmpty ? nil : URL(string: $0) }),
+                              prompt: Text(Bundle.main.object(forInfoDictionaryKey: "AlloyComponentsURL") as? String ?? "Not set in this build"))
+                    Text("Where Alloy looks for new game engines. Leave it empty to use Alloy's own address, shown greyed out. It's only for testing an engine release before it's published, for example http://127.0.0.1:8765/components.json.")
+                        .caption()
                 }
                 HStack {
                     Spacer()
@@ -145,6 +155,7 @@ struct SettingsView: View {
             }
             .padding(28)
         }
+        .defaultScrollAnchor(GameDetailView.snapshotAdvanced ? .bottom : .top)
         .onAppear {
             if !loaded { draft = model.settings; loaded = true }
         }
@@ -154,7 +165,7 @@ struct SettingsView: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                Text(LogRedactor.redact(path)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text(LogRedactor.redact(path)).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
             Button("Change…", action: choose)

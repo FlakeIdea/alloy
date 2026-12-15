@@ -200,7 +200,7 @@ public enum VisualCppRuntime {
                                progress: @Sendable (String) -> Void) async throws -> [Architecture: String] {
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
         guard canInstall(in: prefix) else {
-            throw AlloyError.launchFailed("\(prefix.name) cannot run 32-bit programs, and Microsoft's installer is one. Create a new environment for this game (or use Switch to DXMT on the game page), then install Visual C++ there.")
+            throw AlloyError.launchFailed("\(prefix.name) cannot run 32-bit programs, and Microsoft's installer is one. Create a new environment for this game (or use Switch to Alloy Engine on the game page), then install Visual C++ there.")
         }
         var versions: [Architecture: String] = [:]
         var lastCommand: LaunchCommand?

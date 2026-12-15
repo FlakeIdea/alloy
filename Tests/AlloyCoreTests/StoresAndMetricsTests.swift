@@ -78,6 +78,16 @@ import Testing
         #expect(StoreLibraryScanner.startsAGame(added[0]) && GameStore.store(for: added[0]) == .steam)
         // Found again later, it is not added twice.
         #expect(StoreLibraryScanner.newEntries(for: found, storeEntry: store, existing: [store] + added).isEmpty)
+
+        // The editor shows a store game's arguments without its address, and a save always puts the address back:
+        // an emptied box once turned the game into a second Steam entry, which the library hides.
+        #expect(StoreLibraryScanner.editableArguments(of: added[0]) == ["-cef-disable-gpu"])
+        #expect(StoreLibraryScanner.arguments([], keepingAddressOf: added[0]) == ["steam://rungameid/1091500"])
+        #expect(StoreLibraryScanner.arguments(["-dx11"], keepingAddressOf: added[0]) == ["-dx11", "steam://rungameid/1091500"])
+        #expect(StoreLibraryScanner.startsAGame({ var g = added[0]; g.arguments = StoreLibraryScanner.arguments([], keepingAddressOf: g); return g }()))
+        // The store itself, and a game that is not a store's, keep exactly what was typed.
+        #expect(StoreLibraryScanner.arguments(["-silent"], keepingAddressOf: store) == ["-silent"])
+        #expect(StoreLibraryScanner.editableArguments(of: store) == ["-cef-disable-gpu"])
     }
 
     @Test func readsInstalledEpicGamesAndRejectsOddManifests() throws {
@@ -129,8 +139,18 @@ import Testing
         #expect(shortcut.environment["MTL_HUD_ENABLED"] == "1")
         // Loaded only for the shortcut, it starts hidden in every process, so one press shows it in all of them.
         #expect(shortcut.environment["MTL_HUD_HIDDEN"] == "1")
-        // The Retina scale under the resolution line; the MetalFX section shows the render and scaled resolution.
+        // Apple's default HUD, with the Retina scale under the resolution line.
+        #expect(shortcut.environment["MTL_HUD_ELEMENTS"] == nil)
         #expect(shortcut.environment["MTL_HUD_EXTRA_ELEMENTS"] == "layerscale")
+        // Alloy's library names the engine in the HUD whenever the HUD is loaded, and not otherwise.
+        let library = dir.url.appendingPathComponent("libAlloyFrameGen.dylib")
+        let named = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime,
+                                              options: LaunchOptions(loadMetricsHUD: true, frameGenerationLibrary: library))
+        #expect(named.environment["ALLOY_HUD_LABEL"] == "Alloy Game Engine")
+        #expect(named.environment["DYLD_INSERT_LIBRARIES"]?.contains(library.path) == true)
+        let unnamed = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime,
+                                                options: LaunchOptions(frameGenerationLibrary: library))
+        #expect(unnamed.environment["ALLOY_HUD_LABEL"] == nil && unnamed.environment["DYLD_INSERT_LIBRARIES"] == nil)
         // XNA games on Wine Mono's FNA draw through Direct3D 11 rather than SDL_GPU on Vulkan.
         #expect(plain.environment["FNA3D_FORCE_DRIVER"] == "D3D11")
         var shown = game; shown.graphics.metalHUD = true

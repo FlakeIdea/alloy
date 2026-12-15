@@ -28,7 +28,7 @@ usage:
   alloyctl components <prefix-id> <exe-path>
   alloyctl install-runtime <components.json URL> [package-id]
   alloyctl install-game <prefix-id> <setup.exe|setup.msi> <name>
-  alloyctl run <prefix-id> <exe-path> [--graphics <backend>] [--hud | --metrics-hidden] [--no-avx] [--sync default|off|esync|msync] [--dlss] [--metalfx <factor>] [--dx11] [--frames 1|2|game] [--scroll-speed <percent>] [--no-large-address] [--no-ray-tracing] [--runtime <wine-binary>] [--fps-cap display|off|<n>] [--shader-cache <game-id>] [--timeout <s>] [--env K=V]... [-- <args>...]
+  alloyctl run <prefix-id> <exe-path> [--graphics <backend>] [--hud | --metrics-hidden] [--no-avx] [--sync default|off|esync|msync] [--dlss] [--frame-generation <libAlloyFrameGen.dylib>] [--metalfx <factor>] [--dx11] [--frames 1|2|game] [--scroll-speed <percent>] [--no-large-address] [--no-ray-tracing] [--runtime <wine-binary>] [--fps-cap display|off|<n>] [--shader-cache <game-id>] [--timeout <s>] [--env K=V]... [-- <args>...]
 graphics backends: \(GraphicsBackendKind.allCases.map(\.rawValue).joined(separator: ", "))
 """
 
@@ -222,7 +222,7 @@ do {
                                           command: try backend.initializePrefixCommand(prefix: p, runtime: runtime(for: p)))
         let state = stream(session, timeout: 600, prefix: p)
         print("[alloy] \(state.summary)")
-        exit(state == .exited(code: 0) ? 0 : 1)
+        exit(state == .exited(code: 0) && p.waitUntilInitialized() ? 0 : 1)
 
     case "install-runtime":
         // Downloads a game engine package listed in a components manifest, checks it and unpacks it into Runtimes.
@@ -326,6 +326,7 @@ do {
         var largeAddressSpace = true
         var rayTracing = true
         var programArgs: [String] = []
+        var frameGenerationLibrary: URL?
         var i = 2
         while i < args.count {
             switch args[i] {
@@ -336,6 +337,13 @@ do {
             case "--hud": graphics.metalHUD = true
             case "--metrics-hidden": metricsHidden = true
             case "--dlss": graphics.dlss = true
+            case "--frame-generation":
+                // Testing: Alloy frame generation with the loader at this path (its core sits beside it), as the
+                // app turns it on from Alloy.app's Frameworks.
+                i += 1
+                guard i < args.count else { fail(usage) }
+                frameGenerationLibrary = URL(fileURLWithPath: args[i]).standardizedFileURL
+                graphics.generatedFrames = true
             case "--metalfx":
                 i += 1
                 guard i < args.count, let factor = Double(args[i]), MetalFXSpatialUpscaling.validFactors.contains(factor) else { fail(usage) }
@@ -404,7 +412,8 @@ do {
         // With --shader-cache <id>, shaders are kept as the app keeps them for the game with that ID.
         let shaders = shaderCacheID != nil && graphics.backend == .dxmt ? ShaderCache.prepare(for: game, supportDirectory: support) : nil
         let cmd = try backend.launchCommand(for: game, prefix: p, runtime: r,
-                                            options: LaunchOptions(loadMetricsHUD: metricsHidden, shaderCacheDirectory: shaders))
+                                            options: LaunchOptions(loadMetricsHUD: metricsHidden, shaderCacheDirectory: shaders,
+                                                                  frameGenerationLibrary: frameGenerationLibrary))
         // As the app does: after a move to another engine, Wine's refresh runs first with Alloy's overrides.
         // Started by the game instead, it stops at Wine Mono's download prompt.
         if p.needsWineUpdate(for: r) {
@@ -441,7 +450,7 @@ do {
         let start = Date()
         let session = try launcher.launch(gameID: game.id, gameName: game.name, command: cmd)
         PerformanceRecord.watch(session, prefix: p.path)
-        if !graphics.backend.runsDirectX12 {
+        if !graphics.backend.runsDirectX12(on: r) {
             let path = graphics.backend.displayName
             DirectX12Request.watch(session) { print("[alloy] The game asked for DirectX 12, which \(path) doesn't have; use --graphics d3dMetal") }
         }

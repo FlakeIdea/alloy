@@ -19,7 +19,7 @@ public enum GraphicsBackendKind: String, Codable, CaseIterable, Identifiable, Se
         case .vkd3d: return "Wine vkd3d (D3D12 via MoltenVK)"
         case .dxvk: return "DXVK-macOS (D3D10/11 via MoltenVK)"
         case .d3dMetal: return "D3DMetal (Apple GPTK)"
-        case .dxmt: return "DXMT (D3D10/11 → Metal)"
+        case .dxmt: return "Alloy Engine"
         }
     }
 
@@ -31,7 +31,7 @@ public enum GraphicsBackendKind: String, Codable, CaseIterable, Identifiable, Se
         case .vkd3d: return "vkd3d"
         case .dxvk: return "DXVK"
         case .d3dMetal: return "D3DMetal"
-        case .dxmt: return "DXMT"
+        case .dxmt: return "Alloy Engine"
         }
     }
 
@@ -168,6 +168,21 @@ public struct GraphicsConfiguration: Codable, Hashable, Sendable {
     public var metalFXSpatialFactor: Double?
     /// How many frames the game may prepare ahead of the GPU (DXMT, see `FrameQueue`). Two unless changed.
     public var frameQueue: FrameQueue
+    /// Alloy's own frame generation (`AlloyFrameGeneration`), for any game on a Metal graphics path. Off unless chosen.
+    public var generatedFrames: Bool
+    /// Frame generation by Apple MetalFX from the game's own motion data, done in the engine for games with AMD FSR 3.1
+    /// (`FrameGenerationChoice.usesGameData`, Alloy Game Engine DirectX 1–12). Off unless chosen.
+    public var metalFXFrameGeneration: Bool
+    /// How added frames are shown (`FrameGenerationChoice.lowDelay`): each game frame as early as it can be, instead
+    /// of every picture evenly spaced. For Alloy's own generator and for the engine's.
+    public var generatedFramesLowDelay: Bool
+    /// The video memory the game is told the Mac has, in megabytes (`VideoMemory`). Nil: Alloy picks it from the
+    /// Mac's memory.
+    public var videoMemoryMB: Int?
+    /// What makes the engine's added frames (`FrameGenerator`). Nil: Alloy's pick (its own).
+    public var frameGenerator: FrameGenerator?
+    /// Megabytes of the game's memory the engine keeps in RAM (`MemoryKeeper`): nil = Alloy's pick, 0 = off.
+    public var keepMemoryMB: Int?
 
     public init(backend: GraphicsBackendKind = .wined3dOpenGL,
                 preset: QualityPreset = .balanced,
@@ -180,7 +195,12 @@ public struct GraphicsConfiguration: Codable, Hashable, Sendable {
                 forceDX11: Bool = false,
                 dlss: Bool = false,
                 metalFXSpatialFactor: Double? = nil,
-                frameQueue: FrameQueue = .standard) {
+                frameQueue: FrameQueue = .standard,
+                generatedFrames: Bool = false,
+                metalFXFrameGeneration: Bool = false,
+                generatedFramesLowDelay: Bool = false,
+                videoMemoryMB: Int? = nil, keepMemoryMB: Int? = nil,
+                frameGenerator: FrameGenerator? = nil) {
         self.backend = backend
         self.preset = preset
         self.targetFPS = targetFPS
@@ -193,6 +213,12 @@ public struct GraphicsConfiguration: Codable, Hashable, Sendable {
         self.dlss = dlss
         self.metalFXSpatialFactor = metalFXSpatialFactor
         self.frameQueue = frameQueue
+        self.generatedFrames = generatedFrames
+        self.metalFXFrameGeneration = metalFXFrameGeneration
+        self.generatedFramesLowDelay = generatedFramesLowDelay
+        self.videoMemoryMB = videoMemoryMB
+        self.frameGenerator = frameGenerator
+        self.keepMemoryMB = keepMemoryMB
     }
 
     public init(from decoder: Decoder) throws {
@@ -216,6 +242,12 @@ public struct GraphicsConfiguration: Codable, Hashable, Sendable {
         shaderCachePath = try c.decodeIfPresent(String.self, forKey: .shaderCachePath)
         forceDX11 = try c.decodeIfPresent(Bool.self, forKey: .forceDX11) ?? false
         dlss = try c.decodeIfPresent(Bool.self, forKey: .dlss) ?? false
+        generatedFrames = try c.decodeIfPresent(Bool.self, forKey: .generatedFrames) ?? false
+        metalFXFrameGeneration = try c.decodeIfPresent(Bool.self, forKey: .metalFXFrameGeneration) ?? false
+        generatedFramesLowDelay = try c.decodeIfPresent(Bool.self, forKey: .generatedFramesLowDelay) ?? false
+        videoMemoryMB = try c.decodeIfPresent(Int.self, forKey: .videoMemoryMB)
+        frameGenerator = try c.decodeIfPresent(FrameGenerator.self, forKey: .frameGenerator)
+        keepMemoryMB = try c.decodeIfPresent(Int.self, forKey: .keepMemoryMB)
         // 1.5× was offered until build 78; it reads as 2× now (see MetalFXSpatialUpscaling.factors).
         metalFXSpatialFactor = try c.decodeIfPresent(Double.self, forKey: .metalFXSpatialFactor).map(MetalFXSpatialUpscaling.wholePixels)
         // Up to Alloy 1.0 this was "lowInputDelay", on (one frame) by default. On was nearly always the default rather
@@ -257,6 +289,9 @@ public struct BackendCapabilities: Equatable, Sendable {
     public var metalFXUpscaling: Set<GraphicsBackendKind> = []
     /// Graphics paths on which DLSS Frame Generation is translated to MetalFX frame interpolation.
     public var metalFXFrameGeneration: Set<GraphicsBackendKind> = []
+    /// Graphics paths on which a game's own AMD FSR 3.1 upscaling and frame generation are done by MetalFX (Alloy
+    /// the experimental engine's stand-in for the game's FSR library), and the engine can generate frames from the same data itself.
+    public var fsrOnMetalFX: Set<GraphicsBackendKind> = []
     /// Graphics paths that can upscale any game's frames with MetalFX (DXMT's MetalFX swapchain).
     public var metalFXSpatialUpscaling: Set<GraphicsBackendKind> = []
     /// Graphics paths on which Alloy sets how many frames the game may queue (`FrameQueue`).

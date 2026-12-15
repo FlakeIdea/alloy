@@ -17,7 +17,7 @@ struct EnvironmentsView: View {
                 }
                 .padding(.horizontal, -28)
 
-                Text("Every game runs in an environment: its own Windows setup with a C: drive, registry and saves. Alloy makes and sets them up by itself when you add or start a game, so this page is only a list. Use a row's menu to open its folder, run Windows tools or move it to the Trash.")
+                Text("Every game runs in an environment: its own Windows setup with a C: drive, registry and saves. Alloy makes and sets them up by itself when you add or start a game, so you rarely need this page. Use the ⋯ button on a row to open its folder, run Windows tools or move it to the Trash.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
                 if let id = model.backingUpSaves {
@@ -75,10 +75,11 @@ struct RuntimeRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(parts[0]).font(.headline)
                     if parts.count > 1 {
-                        Text(parts.dropFirst().joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
+                        Text(parts.dropFirst().joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
                     }
                 }
-                if model.settings.defaultRuntimeID == runtime.id || (model.settings.defaultRuntimeID == nil && model.runtimes.first == runtime) {
+                // Only a chosen default: with "Best for each game" each new game gets the engine that suits it.
+                if model.settings.defaultRuntimeID == runtime.id {
                     Tag(text: "Default")
                 }
                 if replaced { Tag(text: "Older build", color: Theme.warning) }
@@ -90,7 +91,7 @@ struct RuntimeRow: View {
                     Tag(text: kind.shortName, color: .secondary).help("\(kind.displayName): \(kind.directXVersions)")
                 }
             }
-            Text(LogRedactor.redact(runtime.wineBinary.path)).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+            Text(LogRedactor.redact(runtime.wineBinary.path)).font(.callout).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
         }
         .padding(.vertical, 6)
     }
@@ -101,7 +102,7 @@ struct Tag: View {
     let text: String
     var color: Color = Theme.accent
     var body: some View {
-        Text(text).font(.system(size: 10.5, weight: .semibold)).lineLimit(1).fixedSize().padding(.horizontal, 7).padding(.vertical, 2)
+        Text(text).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize().padding(.horizontal, 7).padding(.vertical, 2)
             .background(Capsule().fill(color.opacity(0.16))).foregroundStyle(color)
     }
 }
@@ -118,12 +119,12 @@ struct PrefixRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(prefix.name).font(.headline)
-                Text(prefix.architecture).font(.caption).foregroundStyle(.secondary)
+                Text(prefix.architecture).font(.callout).foregroundStyle(.secondary)
                 if PrefixManager.hasDXVKInstalled(prefix) { CapabilityTag(status: .experimental("DXVK")).overlay(Text("")) }
                 Spacer()
                 if state.isRunning || model.settingUp.contains(prefix.id) {
                     ProgressView().controlSize(.small)
-                    Text(model.settingUp.contains(prefix.id) ? "Setting up…" : "Working…").font(.caption)
+                    Text(model.settingUp.contains(prefix.id) ? "Setting up…" : "Working…").font(.callout)
                 }
                 Button {
                     let hasDXVK = PrefixManager.hasDXVKInstalled(prefix)
@@ -146,24 +147,24 @@ struct PrefixRow: View {
             }
             Text([model.runtimes.first { $0.id == prefix.runtimeID }?.displayName,
                   initialized ? nil : "Set up when a game first starts in it"].compactMap { $0 }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(.secondary)
             if let status = model.componentStatus[prefix.id] {
-                Text(status).font(.caption).foregroundStyle(.secondary)
+                Text(status).font(.callout).foregroundStyle(.secondary)
             } else if let version = model.visualCppVersion(in: prefix) {
-                Text("Visual C++ runtime \(version)").font(.caption).foregroundStyle(.secondary)
+                Text("Visual C++ runtime \(version)").font(.callout).foregroundStyle(.secondary)
             }
             let users = model.games.filter { $0.prefixID == prefix.id }.map(\.name)
             Text(users.isEmpty ? "Not used by any game" : "Used by \(users.joined(separator: ", "))")
-                .font(.caption).foregroundStyle(users.isEmpty ? .tertiary : .secondary)
+                .font(.callout).foregroundStyle(users.isEmpty ? .tertiary : .secondary)
             if model.engineUpdate(for: prefix) != nil {
                 HStack {
                     Text("Runs on an older game engine. Updating keeps its games, saves and settings.")
-                        .font(.caption).foregroundStyle(Theme.warning)
+                        .font(.callout).foregroundStyle(Theme.warning)
                     Button("Update Game Engine") { model.moveToNewestEngine(prefix) }.controlSize(.small)
                 }
             }
             if case .exited(let code) = state, code != 0 {
-                Text("Last operation exited with code \(code). See Diagnostics.").font(.caption).foregroundStyle(Theme.danger)
+                Text("Last operation exited with code \(code). See Diagnostics.").font(.callout).foregroundStyle(Theme.danger)
             }
         }
         .sheet(isPresented: $confirmVisualCpp) {

@@ -120,7 +120,7 @@ struct StoreGamesShelf: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("Your \(store.name) games").font(.system(size: 20, weight: .bold)).tracking(-0.3)
-                Text(String(format: "%02d", games.count)).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
+                Text("\(games.count)").font(.system(size: 12, weight: .medium)).foregroundStyle(.tertiary)
                 Rectangle().fill(Theme.hairline).frame(height: 1).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] }
             }
             if games.isEmpty {
@@ -166,7 +166,7 @@ struct StoreSteps: View {
         HStack(alignment: .top, spacing: 14) {
             ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(String(format: "%02d", index + 1)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                    Text(String(format: "%02d", index + 1)).font(.system(size: 12, weight: .semibold)).foregroundStyle(.tertiary)
                     Text(step.0).font(.system(size: 15, weight: .bold))
                     Text(step.1).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }

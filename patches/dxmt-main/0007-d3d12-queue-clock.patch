@@ -1,0 +1,34 @@
+diff --git a/src/d3d12/d3d12_command_queue.cpp b/src/d3d12/d3d12_command_queue.cpp
+--- a/src/d3d12/d3d12_command_queue.cpp
++++ b/src/d3d12/d3d12_command_queue.cpp
+@@ -435,15 +435,26 @@
+ 
+   HRESULT STDMETHODCALLTYPE
+   GetTimestampFrequency(UINT64 *pFrequency) {
+-    // FIXME: stub
+-    if (pFrequency)
+-      *pFrequency = 1;
++    // Nanoseconds, like DXMT's D3D11 timestamps (D3D11_QUERY_DATA_TIMESTAMP_DISJOINT).
++    if (!pFrequency)
++      return E_INVALIDARG;
++    *pFrequency = 1'000'000'000;
+     return S_OK;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+   GetClockCalibration(UINT64 *gpu_timestamp, UINT64 *cpu_timestamp) {
+-    return E_NOTIMPL;
++    // The GPU clock is the CPU's performance counter in nanoseconds, so the two samples line up exactly. Timestamp
++    // queries don't write results yet, so nothing else is on this clock.
++    if (!gpu_timestamp || !cpu_timestamp)
++      return E_INVALIDARG;
++    LARGE_INTEGER counter, frequency;
++    QueryPerformanceCounter(&counter);
++    QueryPerformanceFrequency(&frequency);
++    uint64_t ticks = counter.QuadPart, hz = frequency.QuadPart;
++    *cpu_timestamp = ticks;
++    *gpu_timestamp = ticks / hz * 1'000'000'000 + ticks % hz * 1'000'000'000 / hz;
++    return S_OK;
+   };
+ 
+   D3D12_COMMAND_QUEUE_DESC *STDMETHODCALLTYPE
