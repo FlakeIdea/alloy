@@ -47,10 +47,10 @@ The native Mac version of Cyberpunk 2077 averaged 33.5 fps on the same Mac and s
 ## Get it
 In Alloy 2.1.4, click **Update to 3.0** in the toolbar (or Check for Updates), or download it from [flake.co.in/alloy](https://flake.co.in/alloy). Alloy 3.0 then asks for the new engine, which it downloads with one click. From 3.0 on, updates install themselves.
 
-`Alloy-3.0.zip` · 5.1 MB · Apple silicon and Intel, macOS 14+
+`Alloy-3.0.zip` · 5.1 MB · Apple silicon and Intel, macOS 14+\
 SHA-256 `c87cc85a81b0db678a68abdcde1adc72d5806e1d155901f9b2da366ea8adc3dd`
 
-Engine `alloy-dxmt-dx12-3.0-cx26.3-2.tar.xz` · 249 MB
+Engine `alloy-dxmt-dx12-3.0-cx26.3-2.tar.xz` · 249 MB\
 SHA-256 `ddc24c5de78e7e6aea2e8e965c668638a932595793dbd77ed324dfb0556aa69d`
 
 360 tests pass. Free and open source under GPL-3.0.
