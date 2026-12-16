@@ -1,0 +1,17 @@
+diff --git a/src/dxmt/dxmt_presenter.cpp b/src/dxmt/dxmt_presenter.cpp
+index e5aec04..ae634cd 100644
+--- a/src/dxmt/dxmt_presenter.cpp
++++ b/src/dxmt/dxmt_presenter.cpp
+@@ -44,6 +44,12 @@ Presenter::changeLayerProperties(
+   should_invalidated |= sample_count_ != sample_count;
+   sample_count_ = sample_count;
+   layer_props_.pixel_format = Forget_sRGB(format);
++  // macOS never shows an RGB10A2Unorm layer directly: it composites it every frame (Apple's HUD says "Composited"),
++  // which is what Unreal Engine games got, their back buffer being R10G10B10A2. The same ten bits in the other order,
++  // BGR10A2Unorm, go straight to the display ("Direct"), in SDR and in HDR10 alike. The present pass draws the back
++  // buffer into the layer's texture, so the layer's channel order is its business alone.
++  if (layer_props_.pixel_format == WMTPixelFormatRGB10A2Unorm)
++    layer_props_.pixel_format = WMTPixelFormatBGR10A2Unorm;
+   layer_props_.drawable_height = height;
+   layer_props_.drawable_width = width;
+   colorspace_ = colorspace;

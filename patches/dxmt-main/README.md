@@ -27,6 +27,13 @@ here is published: the released engines keep DXMT v0.80 and `patches/dxmt`.
 - `0008-d3d12-log-presented-frames.patch`: the swap chain writes `D3D12 swap chain: N frames presented` to the log
   after the 1st and 60th frames and every 3600th: evidence that the game draws through DXMT's Direct3D 12.
 
+- `0012-presenter-10-bit-layer-shown-directly.patch`: a swap chain whose back buffer is R10G10B10A2 (most Unreal
+  Engine games) got an RGB10A2Unorm layer, which macOS never shows directly: it composited every frame (Apple's HUD:
+  "Composited"). The layer is now BGR10A2Unorm, the same ten bits in the order macOS presents directly ("Direct"); the
+  present pass draws the back buffer into it, so nothing else changes. Alloy's Direct3D 12 had this since 9 December;
+  the D3D11 build didn't. Hello Neighbor (DirectX 11), 16 December 2026: Composited before, Direct after, measured in
+  the game with `displayCompositingInternalStatus` (0) and Apple's HUD.
+
 `patches/dxmt/0002` (a header for GCC 16) is already on main.
 
 ## Building Alloy Game Engine DirectX 1–12

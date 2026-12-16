@@ -1952,7 +1952,17 @@ static void hudOnOursOnly(FGLayerState *state, CALayer *game, BOOL ours) {
         g.developerHUDProperties = @{@"mode": @"disabled"};
         state.gameHUDOff = YES;
     } else if (!ours && state.gameHUDOff) {
-        g.developerHUDProperties = state.gameHUDProperties;
+        // A HUD turned on by MTL_HUD_ENABLED leaves the layer's properties empty, and putting empty ones back after
+        // "disabled" left it off for good: the HUD was gone once our layer had come and gone (Hello Neighbor, after
+        // its first level loaded). It is asked to show again by name, unless it was loaded hidden (MTL_HUD_HIDDEN).
+        NSDictionary *back = state.gameHUDProperties;
+        if (back[@"mode"] == nil) {
+            const char *hidden = getenv("MTL_HUD_HIDDEN");
+            NSMutableDictionary *shown = [NSMutableDictionary dictionaryWithDictionary:back ?: @{}];
+            shown[@"mode"] = hidden && strcmp(hidden, "1") == 0 ? @"disabled" : @"default";
+            back = shown;
+        }
+        g.developerHUDProperties = back;
         state.gameHUDProperties = nil;
         state.gameHUDOff = NO;
     }
