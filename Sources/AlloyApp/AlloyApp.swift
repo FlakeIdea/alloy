@@ -157,8 +157,10 @@ struct RootView: View {
         .ignoresSafeArea(edges: .top)
         .background(AmbientBackdrop())
         .background(WindowChrome())
-        .disabled(model.sheet?.isWizard == true)
+        .disabled(model.sheet?.isWizard == true || (model.showingTestersThanks && model.sheet == nil))
         .overlay { if case .wizard(let page) = model.sheet { WizardOverlay(page: page) } }
+        // After the wizard, when the terms changed with the same update: one at a time.
+        .overlay { if model.showingTestersThanks, model.sheet == nil { TestersThanksOverlay() } }
         .tint(Theme.steel)
         .onChange(of: model.selection) { _, item in
             if item == .library { model.selectedGameID = nil }
@@ -260,6 +262,16 @@ enum SnapshotMode {
             let sheet = VStack(alignment: .leading, spacing: 22) {
                 Text("GAME ENGINES").font(.callout.bold()).foregroundStyle(.secondary)
                 ForEach(model.runtimes) { RuntimeRow(runtime: $0); Divider() }
+                Text("STEAM UPDATING ITSELF").font(.callout.bold()).foregroundStyle(.secondary)
+                SteamUpdateNotice(update: .downloading(doneKB: 111_584, totalKB: 231_900))
+                SteamUpdateNotice(update: .installing)
+                SteamUpdateNotice(update: .offline)
+                HStack(spacing: 12) {
+                    Button {} label: { Label { Text(SteamSelfUpdate.downloading(doneKB: 111_584, totalKB: 231_900).buttonLabel) } icon: { GlyphView(glyph: .wait, size: 12) } }
+                        .buttonStyle(PrimaryCapsule()).disabled(true)
+                    Button {} label: { Label { Text(SteamSelfUpdate.installing.buttonLabel) } icon: { GlyphView(glyph: .wait, size: 12) } }
+                        .buttonStyle(PrimaryCapsule()).disabled(true)
+                }
                 Text("BUTTONS").font(.callout.bold()).foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     Button("Install") {}.primaryAction()
@@ -285,6 +297,13 @@ enum SnapshotMode {
                 }
             }
             NSApplication.shared.terminate(nil)
+            return
+        }
+        // ALLOY_SNAPSHOT_ADD=/path/to/game.exe opens the Add Game window on that program, for checking what it suggests.
+        if let add = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_ADD"], !add.isEmpty {
+            try? await Task.sleep(for: .seconds(2))
+            model.selection = .library
+            model.pendingAdd = URL(fileURLWithPath: add)
             return
         }
         guard let dir = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_DIR"] else { return }

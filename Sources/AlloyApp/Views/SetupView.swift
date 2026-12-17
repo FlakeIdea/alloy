@@ -313,8 +313,15 @@ extension GameStore {
     var installMessage: String {
         let how = installerArguments.isEmpty
             ? "runs it there; follow its steps, then sign in."
-            : "installs it there. On first start it may download an update, then asks you to sign in."
+            : self == .steam
+                ? "installs it there. On its first start Steam updates itself twice (about \(SteamSelfUpdate.firstStartMegabytes) MB in all, shown in its own “Updating Steam…” window), then asks you to sign in."
+                : "installs it there. On first start it may download an update, then asks you to sign in."
         let size = self == .steam ? " (about 2 MB)" : self == .ea ? " (about 2 MB)" : ""
-        return "Alloy downloads \(installerFileName)\(size) from \(vendor), makes a “\(environmentName)” environment on the game engine and \(how) Games you install there appear in your library."
+        let gecko = installerNeedsWineGecko
+            ? " \(vendor)'s installer draws its window with Windows' HTML component, so Alloy also downloads Wine Gecko (\(WineGecko.approximateMegabytes) MB) from WineHQ and adds it there first."
+            : installerNeedsWineMono
+                ? " \(vendor)'s installer is a .NET program, so Alloy also downloads Wine Mono (\(WineMono.approximateMegabytes) MB) from WineHQ and adds it there first. The installer then downloads \(displayName) itself (about 330 MB)."
+                : ""
+        return "Alloy downloads \(installerFileName)\(size) from \(vendor), makes a “\(environmentName)” environment on the game engine and \(how) Games you install there appear in your library.\(gecko)"
     }
 }

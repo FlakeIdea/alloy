@@ -2,7 +2,7 @@
 
 # Alloy Terms of Use
 
-_Version 6, last updated 16 December 2026_
+_Version 6, last updated 17 December 2026_
 
 Alloy is free, open-source software made by Flake. These terms explain what it does, what it doesn't, and what you agree to by using it. They are written to be read.
 
@@ -55,6 +55,8 @@ Once a day, Alloy tells flake.co.in that it was opened, so Flake knows how many 
 After you play a game, Alloy asks whether it worked well. Only if you answer does it send anything: the game's name, your Yes or No, and, if it didn't work well, anything you write. Flake stores that with the time it arrived, not your IP address or anything else about you or your Mac, and uses it to find which games need fixing. Not Now sends nothing, and you can turn the question off in Settings.
 
 Logs and diagnostic reports stay on your Mac unless you send one. Diagnostics offers to send a report to Flake after it checks a game, and Alloy suggests it when a game keeps crashing. A report goes to support@flake.co.in only when you click Send, or when you answer that a game didn't run well while “Send diagnostics when a game doesn't run well” is on (you choose during setup, and can turn it off in Settings at any time), or when you then switch the game to D3DMetal from Alloy's suggestion, which says first that the report, with a note that you changed the game to D3DMetal, goes with the switch (only the note, when the report already went with your answer). A report holds your Mac's model, chip and macOS version, Alloy's version, the game's name, settings and files Alloy found, the engine, the findings, how the game ran (frame rate while metrics showed, CPU and memory use, and whether the Mac was hot or in Low Power Mode) and the end of the game's log, plus anything you write. Reports remove your home folder path and anything that looks like a password or token, and Preview shows all of it first. Flake uses reports only to fix the problem and deletes them once it is fixed.
+
+Settings has a switch, “Send advanced diagnostics”, that is off unless you turn it on; Settings lists what it adds before you do. While it is on, a report you send also holds the complete logs of the game's recent runs, the names and sizes of the files in the game's folder (never what is in them) and the end of any log or crash file the game wrote there, every Alloy setting for the game and for Alloy, the Windows settings of the game's environment, and your Mac's memory and display. Diagnostics can then also run a game once, when you ask it to, with Apple's graphics checks and extra error logging, and sends what they report when you quit the game. The same things are removed first as from every report, and nothing outside the game's folder, its environment and Alloy's Logs folder is read.
 
 A report carries a random key that only your Mac keeps, so Flake can reply to you under Messages and you can answer. While you have a conversation open, Alloy asks flake.co.in for replies when it opens and every few hours, sending only the report's number and that key. The server keeps a scrambled copy of the key, never anything that says who you are. A conversation stops when you remove it, when Flake deletes the report, or 60 days after its last message.
 

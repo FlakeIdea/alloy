@@ -162,6 +162,10 @@ public struct GraphicsConfiguration: Codable, Hashable, Sendable {
     public var shaderCachePath: String?
     /// Prefer the Unreal Engine `-dx11` path for games whose DX12 path fails.
     public var forceDX11: Bool
+    /// Force DirectX 11 is for Alloy's engine (and OpenGL). On D3DMetal, which is chosen to run DirectX 12, it would
+    /// only take DirectX 12 away: it stayed on after Expedition 33 and Phantom Blade Zero players switched to D3DMetal,
+    /// so their games still started with -dx11. A player who wants it there types -dx11 under Launch arguments.
+    public var forceDX11Applies: Bool { forceDX11 && backend != .d3dMetal }
     /// DLSS → MetalFX: games that support DLSS (and DLSS Frame Generation) use Apple MetalFX instead.
     public var dlss: Bool
     /// MetalFX spatial upscaling factor (DXMT), or nil for off.
@@ -292,6 +296,10 @@ public struct BackendCapabilities: Equatable, Sendable {
     /// Graphics paths on which a game's own AMD FSR 3.1 upscaling and frame generation are done by MetalFX (Alloy
     /// the experimental engine's stand-in for the game's FSR library), and the engine can generate frames from the same data itself.
     public var fsrOnMetalFX: Set<GraphicsBackendKind> = []
+    /// Graphics paths on which a game's own DLSS Frame Generation works whatever Alloy's DLSS switch says: the engine
+    /// loads its stand-in for NVIDIA's Streamline library (`StreamlineStandIn`) for every DirectX 12 game, and makes
+    /// the frames in between from the depth and motion vectors the game hands over.
+    public var dlssFrameGenerationByEngine: Set<GraphicsBackendKind> = []
     /// Graphics paths that can upscale any game's frames with MetalFX (DXMT's MetalFX swapchain).
     public var metalFXSpatialUpscaling: Set<GraphicsBackendKind> = []
     /// Graphics paths on which Alloy sets how many frames the game may queue (`FrameQueue`).

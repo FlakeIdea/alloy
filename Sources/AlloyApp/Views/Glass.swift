@@ -445,7 +445,7 @@ private struct HeroSlide: View {
                                 .buttonStyle(GlassCapsule(tint: Theme.danger.opacity(0.55)))
                         } else {
                             Button { model.requestLaunch(game) } label: {
-                                Label { Text(model.preparing.contains(game.id) ? "Getting Ready…" : "Play") } icon: { GlyphView(glyph: .play, size: 11) }
+                                Label { Text(model.preparing.contains(game.id) ? (model.steamUpdate(for: game)?.buttonLabel ?? "Getting Ready…") : "Play") } icon: { GlyphView(glyph: .play, size: 11) }
                             }
                             .buttonStyle(GlassCapsule(prominent: true))
                             .disabled(model.preparing.contains(game.id))
@@ -659,7 +659,7 @@ struct NudgeBar: View {
         switch kind {
         case .oldEngines: return .box
         case .removeEnvironment, .missingGame: return .trash
-        case .crashing, .directX12, .tryD3DMetal, .videoMemory, .alloyEngineFailed: return .alert
+        case .crashing, .directX12, .tryD3DMetal, .videoMemory, .alloyEngineFailed, .libraryDamaged: return .alert
         case .useAlloyEngine: return .bolt
         case .installEngine: return .box
         case .done: return .check

@@ -1,13 +1,16 @@
 import AlloyCore
 import SwiftUI
 
-/// The question along the bottom of the window: "Did the game work well?" first, since the game just closed, then
-/// the oldest nudge. Only one shows at a time so they never stack on top of each other.
+/// The question along the bottom of the window: one that Play is waiting on first, then "Did the game work well?",
+/// since the game just closed, then the oldest nudge. Only one shows at a time so they never stack on top of each other.
 struct BottomQuestion: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        if let pending = model.pendingFeedback {
+        if model.nudges.first?.beforePlay == true {
+            // Play is waiting on this one: behind "Did the game work well?" the click looked as if it did nothing.
+            NudgeBar()
+        } else if let pending = model.pendingFeedback {
             FeedbackBar(pending: pending).id(pending.id)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if model.feedbackThanked {

@@ -7,13 +7,14 @@ public enum CrashStreak {
 
     /// Whether a run counts as "didn't open": the same rule that turns DLSS off after a crash. A run that lasted past
     /// `DLSSSafety.window` or quit normally is a good run.
-    public static func didNotOpen(after state: LaunchState, ranFor seconds: TimeInterval) -> Bool {
-        DLSSSafety.shouldTurnOff(after: state, ranFor: seconds)
+    public static func didNotOpen(after state: LaunchState, ranFor seconds: TimeInterval, crashInLog: Bool = false) -> Bool {
+        DLSSSafety.shouldTurnOff(after: state, ranFor: seconds, crashInLog: crashInLog)
     }
 
     /// The new count after a run, and whether to suggest sending diagnostics now (once per streak, at the threshold).
-    public static func record(_ state: LaunchState, ranFor seconds: TimeInterval, count: Int) -> (count: Int, suggest: Bool) {
-        guard didNotOpen(after: state, ranFor: seconds) else { return (0, false) }
+    public static func record(_ state: LaunchState, ranFor seconds: TimeInterval, count: Int,
+                              crashInLog: Bool = false) -> (count: Int, suggest: Bool) {
+        guard didNotOpen(after: state, ranFor: seconds, crashInLog: crashInLog) else { return (0, false) }
         let next = count + 1
         return (next, next == threshold)
     }

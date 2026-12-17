@@ -1,0 +1,18 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winebus.sys: let SDL deliver controller input to winedevice on macOS.
+
+Controllers handled through the Game Controller framework (MFi) report input only to the
+frontmost app unless SDL allows background events; winedevice never is.
+---
+--- a/dlls/winebus.sys/bus_sdl.c	2026-12-16 18:04:12
++++ b/dlls/winebus.sys/bus_sdl.c	2026-12-16 18:04:12
+@@ -1154,6 +1154,9 @@
+     /* CW HACK 19629: Enable rumble over BT for PS4/PS5 controllers. */
+     pSDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE, "1");
+     pSDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1");
++    /* winedevice is never the frontmost app, and controllers that macOS's Game Controller framework handles send
++     * their input only to the frontmost app unless background events are allowed. */
++    pSDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+ #endif
+ 
+     if (pSDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC) < 0)

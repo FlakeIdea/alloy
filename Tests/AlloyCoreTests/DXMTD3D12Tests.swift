@@ -51,6 +51,10 @@ import Testing
         let without = try backend.launchCommand(for: game, prefix: prefix, runtime: engine(in: plainDir, dxmtD3D12: true), options: LaunchOptions())
             .environment["WINEDLLOVERRIDES"] ?? ""
         #expect(!without.contains("sl.interposer"))
+        // The game page says so: DLSS Frame Generation works there whatever Alloy's DLSS switch says.
+        #expect(backend.capabilities(of: own).dlssFrameGenerationByEngine == [.dxmt])
+        #expect(backend.capabilities(of: engine(in: plainDir, dxmtD3D12: true)).dlssFrameGenerationByEngine.isEmpty)
+        #expect(DLSSUsage.streamlineNoteOnAlloyEngine.contains("with this switch on or off"))
     }
 
     @Test func dxmtsOwnD3D12IsReadFromTheEngine() {

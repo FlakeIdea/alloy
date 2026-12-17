@@ -9,13 +9,15 @@ public enum DriveLinks {
     /// Removes drive letters that point at other volumes, except one that holds `keeping` (the game's folder).
     /// Returns the letters removed.
     @discardableResult
-    public static func removeOtherVolumes(in prefix: URL, keeping: URL? = nil, fileManager: FileManager = .default) -> [String] {
+    public static func removeOtherVolumes(in prefix: URL, keeping: URL? = nil, keepingLetters: Set<String> = [],
+                                          fileManager: FileManager = .default) -> [String] {
         let devices = prefix.appendingPathComponent("dosdevices")
         guard let names = try? fileManager.contentsOfDirectory(atPath: devices.path) else { return [] }
         var removed: [String] = []
         for name in names.sorted() where name.count == 2 && name.hasSuffix(":") {
             let letter = name.lowercased()
             guard let first = letter.unicodeScalars.first, ("d"..."y").contains(Character(first)) else { continue }
+            if keepingLetters.contains(letter) { continue }
             let link = devices.appendingPathComponent(name)
             guard let target = try? fileManager.destinationOfSymbolicLink(atPath: link.path),
                   target == "/Volumes" || target.hasPrefix("/Volumes/") else { continue }

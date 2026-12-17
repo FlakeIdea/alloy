@@ -56,10 +56,12 @@ import Testing
         Thread.sleep(forTimeInterval: 2.5)
         #expect(session.state.isRunning && session.launcherHasExited)
         #expect(!session.stop())   // the launcher is gone; Alloy ends the rest with wineserver -k
-        #expect(session.waitUntilExit(timeout: 10) == .exited(code: 0))
+        // The starter's code 0 isn't the game's: "Closed", with a line saying why.
+        #expect(session.waitUntilExit(timeout: 10) == .closed)
         let texts = session.lines.map(\.text)
         #expect(texts.contains("game-done"))
-        #expect(texts.last == "[Alloy] Exited normally (code 0)")
+        #expect(texts.contains { $0.contains("the game's own exit code isn't known") })
+        #expect(texts.last == "[Alloy] Closed")
     }
 
     /// Electron games write to files instead of pipes; the session still runs until the game's last process exits,
@@ -75,14 +77,14 @@ import Testing
         try session.start()
         Thread.sleep(forTimeInterval: 1)
         #expect(session.state.isRunning && session.launcherHasExited)
-        #expect(session.waitUntilExit(timeout: 10) == .exited(code: 0))
+        #expect(session.waitUntilExit(timeout: 10) == .closed)
         let lines = session.lines
         #expect(lines.contains { $0.text == "launcher-done" && $0.stream == .stdout })
         #expect(lines.contains { $0.text == "output-is-a-file" })
         #expect(lines.contains { $0.text == "game-out" && $0.stream == .stdout })
         #expect(lines.contains { $0.text == "game-err" && $0.stream == .stderr })
         #expect(lines.contains { $0.text == "input-is-a-pipe" })
-        #expect(lines.last?.text == "[Alloy] Exited normally (code 0)")
+        #expect(lines.last?.text == "[Alloy] Closed")
         let deadline = Date().addingTimeInterval(3)
         var after: Set<String> = []
         repeat {

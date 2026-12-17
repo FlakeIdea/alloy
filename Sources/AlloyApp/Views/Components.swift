@@ -105,7 +105,7 @@ struct StatusPill: View {
             case .idle: return .gray
             case .running: return Theme.success
             case .exited(let c): return c == 0 ? .gray : Theme.warning
-            case .terminatedBySignal: return .gray
+            case .terminatedBySignal, .closed: return .gray
             case .failed: return Theme.danger
             }
         }()

@@ -12,6 +12,8 @@ usage:
   alloyctl import-wine <wine-install-root> <name> [source-note]
   alloyctl prefix-create <name> <runtime-path>
   alloyctl prefix-init <prefix-id>
+  alloyctl prefix-check <environment-folder> <runtime-path>
+  alloyctl steam-update <steam-folder>
   alloyctl prefix-trash <prefix-id>
   alloyctl runtime-trash <runtime-path>
   alloyctl superposition-result <log-file>
@@ -23,12 +25,14 @@ usage:
   alloyctl install-store <\(GameStore.allCases.map(\.rawValue).joined(separator: "|"))> <prefix-id>
   alloyctl check-stores
   alloyctl store-games <prefix-id>
+  alloyctl crossover-steam [<prefix-id> --add]
   alloyctl install-vcruntime <prefix-id>
   alloyctl install-dotnet <prefix-id>
   alloyctl components <prefix-id> <exe-path>
   alloyctl install-runtime <components.json URL> [package-id]
   alloyctl install-game <prefix-id> <setup.exe|setup.msi> <name>
-  alloyctl run <prefix-id> <exe-path> [--graphics <backend>] [--hud | --metrics-hidden] [--no-avx] [--sync default|off|esync|msync] [--dlss] [--frame-generation <libAlloyFrameGen.dylib>] [--metalfx <factor>] [--dx11] [--frames 1|2|game] [--scroll-speed <percent>] [--no-large-address] [--no-ray-tracing] [--runtime <wine-binary>] [--fps-cap display|off|<n>] [--shader-cache <game-id>] [--timeout <s>] [--env K=V]... [-- <args>...]
+  alloyctl stop-game <prefix-id> <game-folder>
+  alloyctl run <prefix-id> <exe-path> [--graphics <backend>] [--hud | --metrics-hidden] [--no-avx] [--sync default|off|esync|msync] [--dlss] [--steam-overlay] [--frame-generation <libAlloyFrameGen.dylib>] [--cnc-ddraw <folder> [--directdraw automatic|cncDDraw|wine]] [--metalfx <factor>] [--dx11] [--frames 1|2|game] [--scroll-speed <percent>] [--no-large-address] [--no-ray-tracing] [--runtime <wine-binary>] [--fps-cap display|off|<n>] [--shader-cache <game-id>] [--timeout <s>] [--env K=V]... [-- <args>...]
 graphics backends: \(GraphicsBackendKind.allCases.map(\.rawValue).joined(separator: ", "))
 """
 
@@ -216,6 +220,18 @@ do {
         let p = try prefixes.createPrefix(name: args[0], runtimeID: args[1])
         print(p.id.uuidString)
 
+    case "prefix-check":
+        // Whether an environment folder (in the library or not) looks whole to this engine. Reads only.
+        guard args.count == 2, let r = backend.discoverRuntimes().first(where: { $0.id == args[1] }) else { fail(usage) }
+        let p = WinePrefix(name: URL(fileURLWithPath: args[0]).lastPathComponent, path: URL(fileURLWithPath: args[0]).standardizedFileURL, runtimeID: r.id)
+        print("[alloy] \(p.name): Windows files missing \(p.missingSystemFiles(for: r).map(String.init) ?? "unknown"), setup reached its end: \(p.setupReachedItsEnd(for: r).map(String.init) ?? "unknown"), incomplete: \(p.isIncomplete(for: r))")
+
+    case "steam-update":
+        // What Steam's own updater is doing in a Steam folder, as Alloy reads it. Reads only.
+        guard args.count == 1 else { fail(usage) }
+        let state = SteamSelfUpdate.state(steamFolder: URL(fileURLWithPath: args[0]))
+        print("[alloy] \(state.map { "\($0.buttonLabel) | \($0.summary)" } ?? "Steam isn't updating itself")")
+
     case "prefix-init":
         guard let id = args.first.flatMap(UUID.init(uuidString:)), let p = prefixes.prefix(id: id) else { fail(usage) }
         let session = try launcher.launch(gameID: p.id, gameName: "prefix-\(p.name)",
@@ -258,6 +274,14 @@ do {
                                    downloads: support.appendingPathComponent("Downloads/wine-mono")) { print("[alloy] \($0)") }
         print("[alloy] .NET support (Wine Mono) installed in \(p.name)")
 
+    case "install-dotnet-desktop":
+        // alloyctl install-dotnet-desktop <prefix-id> <major> [x86]: Microsoft's .NET Desktop Runtime, from Microsoft.
+        guard args.count >= 2, let id = UUID(uuidString: args[0]), let p = prefixes.prefix(id: id),
+              let need = DotNetDesktopRuntime.need(arch: args.count > 2 ? args[2] : "x64", major: args[1]) else { fail(usage) }
+        try await DotNetDesktopRuntime.install(need, into: p, runtime: runtime(for: p), backend: backend,
+                                               downloads: support.appendingPathComponent("Downloads/dotnet-desktop")) { print("[alloy] \($0)") }
+        print("[alloy] \(need.name) installed in \(p.name)")
+
     case "install-game":
         // Runs a setup program the user named in the given environment, then reports the game it installed.
         guard args.count >= 3, let id = UUID(uuidString: args[0]), let p = prefixes.prefix(id: id) else { fail(usage) }
@@ -298,6 +322,16 @@ do {
             if let why = StoreConnectivity.explanation(status, store: store) { print("  \(why)") }
         }
 
+    case "crossover-steam":
+        // Steam games installed in CrossOver's bottles (read only); with --add, listed in that Alloy environment's Steam.
+        let found = CrossOverSteam.libraries(bottlesFolder: CrossOverSteam.bottlesFolder(home: FileManager.default.homeDirectoryForCurrentUser))
+        for library in found { print("\(library.bottle): \(library.games.joined(separator: ", ")) (\(library.folder.path))") }
+        if found.isEmpty { print("No Steam games found in CrossOver.") }
+        if args.count == 2, args[1] == "--add" {
+            guard let id = UUID(uuidString: args[0]), let prefix = prefixes.prefix(id: id) else { fail(usage) }
+            guard let steam = StoreInstaller.executable(of: .steam, in: prefix)?.deletingLastPathComponent() else { fail("Steam isn't installed in \(prefix.name).") }
+            print("Added \(try CrossOverSteam.add(found, toSteamFolder: steam)) libraries to \(prefix.name)'s Steam.")
+        }
     case "store-games":
         guard let id = args.first.flatMap(UUID.init(uuidString:)), let p = prefixes.prefix(id: id) else { fail(usage) }
         for store in GameStore.allCases {
@@ -313,6 +347,16 @@ do {
             print("[alloy] Visual C++ \(arch.rawValue): \(version)")
         }
 
+    case "stop-game":
+        // What Stop does for a game its store started: only the programs from the game's folder are ended.
+        guard args.count >= 2, let id = UUID(uuidString: args[0]), let p = prefixes.prefix(id: id) else { fail(usage) }
+        let folder = URL(fileURLWithPath: args[1]).standardizedFileURL
+        let ended = WineProcesses.endPrograms(in: p.path, under: folder)
+        print("[alloy] asked \(ended.count) program\(ended.count == 1 ? "" : "s") in \(folder.lastPathComponent) to stop: \(ended)")
+        Thread.sleep(forTimeInterval: 5)
+        print("[alloy] still running there: \(WineProcesses.programs(in: p.path, under: folder, among: WineProcesses.inWineEnvironments()))")
+        print("[alloy] Steam still open: \(WineProcesses.steamIsRunning(in: p.path))")
+
     case "run":
         guard args.count >= 2, let id = UUID(uuidString: args[0]), let p = prefixes.prefix(id: id) else { fail(usage) }
         let exe = URL(fileURLWithPath: args[1]).standardizedFileURL
@@ -320,6 +364,7 @@ do {
         var env: [String: String] = [:]
         var timeout: TimeInterval = 900
         var metricsHidden = false
+        var steamOverlay = false
         var shaderCacheID: UUID?
         var runtimeOverride: URL?
         var scrollSpeed = ScrollSpeed.standard
@@ -327,6 +372,8 @@ do {
         var rayTracing = true
         var programArgs: [String] = []
         var frameGenerationLibrary: URL?
+        var cncDDrawFolder: URL?
+        var directDraw = DirectDrawMode.automatic
         var i = 2
         while i < args.count {
             switch args[i] {
@@ -337,6 +384,8 @@ do {
             case "--hud": graphics.metalHUD = true
             case "--metrics-hidden": metricsHidden = true
             case "--dlss": graphics.dlss = true
+            // Testing: as with "Steam overlay in games" on in Settings.
+            case "--steam-overlay": steamOverlay = true
             case "--frame-generation":
                 // Testing: Alloy frame generation with the loader at this path (its core sits beside it), as the
                 // app turns it on from Alloy.app's Frameworks.
@@ -344,6 +393,15 @@ do {
                 guard i < args.count else { fail(usage) }
                 frameGenerationLibrary = URL(fileURLWithPath: args[i]).standardizedFileURL
                 graphics.generatedFrames = true
+            case "--cnc-ddraw":
+                // Testing: cnc-ddraw from this folder, as the app uses Alloy.app's Resources/cnc-ddraw.
+                i += 1
+                guard i < args.count else { fail(usage) }
+                cncDDrawFolder = URL(fileURLWithPath: args[i]).standardizedFileURL
+            case "--directdraw":
+                i += 1
+                guard i < args.count, let mode = DirectDrawMode(rawValue: args[i]) else { fail(usage) }
+                directDraw = mode
             case "--metalfx":
                 i += 1
                 guard i < args.count, let factor = Double(args[i]), MetalFXSpatialUpscaling.validFactors.contains(factor) else { fail(usage) }
@@ -404,6 +462,7 @@ do {
         game.scrollSpeedPercent = scrollSpeed
         game.largeAddressSpace = largeAddressSpace
         game.rayTracing = rayTracing
+        game.directDraw = directDraw
         let r = runtimeOverride.map { backend.makeRuntime(kind: .custom, binary: $0, root: $0.deletingLastPathComponent().deletingLastPathComponent()) }
             ?? runtime(for: p)
         if graphics.metalFXSpatialFactor != nil && !backend.capabilities(of: r).metalFXSpatialUpscaling.contains(graphics.backend) {
@@ -413,13 +472,25 @@ do {
         let shaders = shaderCacheID != nil && graphics.backend == .dxmt ? ShaderCache.prepare(for: game, supportDirectory: support) : nil
         let cmd = try backend.launchCommand(for: game, prefix: p, runtime: r,
                                             options: LaunchOptions(loadMetricsHUD: metricsHidden, shaderCacheDirectory: shaders,
-                                                                  frameGenerationLibrary: frameGenerationLibrary))
+                                                                  steamOverlay: steamOverlay,
+                                                                  frameGenerationLibrary: frameGenerationLibrary,
+                                                                  cncDDrawFolder: cncDDrawFolder ?? CncDDraw.bundledFolder))
         // As the app does: after a move to another engine, Wine's refresh runs first with Alloy's overrides.
         // Started by the game instead, it stops at Wine Mono's download prompt.
         if p.needsWineUpdate(for: r) {
             let update = LaunchSession(command: try backend.updatePrefixCommand(prefix: p, runtime: r), logFile: nil)
             try update.start()
             print("[alloy] Wine refreshed \(p.name) for \(r.displayName): \(update.waitUntilExit(timeout: 180).summary)")
+        }
+        // As the app does: an environment whose setup was cut short is completed before anything starts in it.
+        if p.isIncomplete(for: r) {
+            let missing = p.missingSystemFiles(for: r) ?? -1
+            let repair = LaunchSession(command: try backend.repairPrefixCommand(prefix: p, runtime: r), logFile: nil)
+            try repair.start()
+            print("[alloy] \(p.name)'s setup was interrupted (\(missing) Windows files missing, setup reached its end: \(p.setupReachedItsEnd(for: r).map(String.init) ?? "unknown")); completing it: \(repair.waitUntilExit(timeout: 300).summary)")
+            p.waitUntilSetupIsWritten(for: r)
+            p.noteRepair(for: r)
+            print("[alloy] now missing: \(p.missingSystemFiles(for: r) ?? -1), setup reached its end: \(p.setupReachedItsEnd(for: r).map(String.init) ?? "unknown")")
         }
         if graphics.dlss {
             guard backend.capabilities(of: r).metalFXUpscaling.contains(graphics.backend) else {
@@ -446,6 +517,11 @@ do {
             let reg = LaunchSession(command: ScaledFullscreen.turnOnCommand(like: cmd), logFile: nil)
             try reg.start()
             print("[alloy] Scaled fullscreen turned on in \(p.name) (no display mode changes): \(reg.waitUntilExit(timeout: 30).summary)")
+        }
+        if !MouseInFullscreen.isSet(true, in: p) {
+            let reg = LaunchSession(command: MouseInFullscreen.command(on: true, like: cmd), logFile: nil)
+            try reg.start()
+            print("[alloy] Pointer kept on a fullscreen game's display in \(p.name): \(reg.waitUntilExit(timeout: 30).summary)")
         }
         let start = Date()
         let session = try launcher.launch(gameID: game.id, gameName: game.name, command: cmd)

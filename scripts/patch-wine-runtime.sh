@@ -16,15 +16,18 @@
 #  - ntdll.so, which starts each Windows program from a small app bundle in the games category, so macOS turns on
 #    Game Mode for it, and reports the Mac's real processor speed;
 #  - wineserver, which saves the registry from a child process, and with ntdll.so takes a thread's msync wait back
-#    out of the server's lists when the thread stops waiting early (a leak that filled the server's pool).
+#    out of the server's lists when the thread stops waiting early (a leak that filled the server's pool);
+#  - winebus.so with SDL2 (zlib licence, its release tarball from GitHub, checksum pinned), so PlayStation, Switch Pro
+#    and other controllers reach games as Xbox (XInput) controllers. Without SDL, games that read only XInput, such as
+#    Dark Souls III, ignore them. With SDL loaded, Wine's IOHID bus leaves game controllers to it.
 #
 #   scripts/patch-wine-runtime.sh <crossover-sources-26.3.0.tar.gz> <runtime-dir>...
 #
 # <runtime-dir> is a folder under ~/Library/Application Support/Alloy/Runtimes (it holds alloy-runtime.json).
 # The first original of each replaced file is kept in <runtime-dir>/alloy-backup. Files are replaced by rename,
 # so games already running keep the copies they loaded. Needs mingw-w64 and bison (Homebrew), python3 and, once, the
-# nettle 3.10 release tarball from ftp.gnu.org (its sources match the release; the tarball adds `configure`) plus
-# the build tools and small sources build-gstreamer.sh fetches.
+# nettle 3.10 release tarball from ftp.gnu.org (its sources match the release; the tarball adds `configure`), the
+# SDL2 release tarball from GitHub, plus the build tools and small sources build-gstreamer.sh fetches.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -89,6 +92,26 @@ gnutls_lib="$deps/lib/libgnutls.30.dylib"
 # next to libfreetype). No build-machine path stays in the library.
 install_name_tool -id @rpath/libgnutls.30.dylib "$gnutls_lib"
 
+# SDL2 for winebus: shared, found the same way as GnuTLS (winebus.so's rpaths). Audio and rendering are left out;
+# winebus uses its game controller, joystick and haptic parts.
+sdl_version=2.32.10
+sdl_tgz="$work/SDL2-$sdl_version.tar.gz"
+sdl_sha=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+if [ ! -f "$sdl_tgz" ] || [ "$(shasum -a 256 "$sdl_tgz" | cut -d' ' -f1)" != "$sdl_sha" ]; then
+    echo "Downloading SDL2 $sdl_version from GitHub"
+    curl -fsSL --max-time 300 -o "$sdl_tgz.part" \
+        "https://github.com/libsdl-org/SDL/releases/download/release-$sdl_version/SDL2-$sdl_version.tar.gz"
+    [ "$(shasum -a 256 "$sdl_tgz.part" | cut -d' ' -f1)" = "$sdl_sha" ] || { echo "SDL2 checksum mismatch" >&2; exit 1; }
+    mv "$sdl_tgz.part" "$sdl_tgz"
+fi
+tar -xzf "$sdl_tgz" -C "$work/sources"
+LDFLAGS="-mmacosx-version-min=11.0" \
+dep "sdl2-$sdl_version" "$work/sources/SDL2-$sdl_version" --enable-shared --disable-static --disable-audio \
+    --disable-render --disable-video-opengles
+sdl_lib="$deps/lib/libSDL2-2.0.0.dylib"
+install_name_tool -id @rpath/libSDL2-2.0.0.dylib "$sdl_lib" 2>/dev/null
+codesign --force --sign - "$sdl_lib" >/dev/null 2>&1
+
 gst="$work/gstreamer/install"
 if [ ! -f "$work/gstreamer/.built" ]; then
     "$repo/scripts/build-gstreamer.sh" "$work/sources" "$work/gstreamer"
@@ -112,13 +135,14 @@ mkdir -p "$build"
 (cd "$build" && i386_CFLAGS="-g -O2 -msse2 -mfpmath=sse" GNUTLS_CFLAGS="-I$deps/include" GNUTLS_LIBS="-L$deps/lib -lgnutls" \
     GSTREAMER_CFLAGS="-I$gst/include/gstreamer-1.0 -I$gst/include/glib-2.0 -I$gst/lib/glib-2.0/include" \
     GSTREAMER_LIBS="-L$gst/lib -lgstvideo-1.0 -lgstaudio-1.0 -lgsttag-1.0 -lgstbase-1.0 -lgstreamer-1.0 -lgobject-2.0 -lglib-2.0" \
+    SDL2_CFLAGS="-I$deps/include/SDL2 -D_THREAD_SAFE" SDL2_LIBS="-L$deps/lib -lSDL2" \
     LDFLAGS="-mmacosx-version-min=11.0 -L$mvk -Wl,-rpath,@loader_path/../../ -Wl,-rpath,@loader_path/../../external" \
     "$src/configure" --prefix=/tmp/alloy-build/install --host=x86_64-apple-darwin --enable-archs=i386,x86_64 \
     --disable-tests --without-x --without-wayland --without-alsa --without-oss --without-pulse --without-capi \
     --without-dbus \
     --without-gphoto --without-gssapi --without-krb5 --without-netapi --without-pcap --without-pcsclite \
     --without-sane --without-udev --without-unwind --without-usb --without-v4l2 --with-gstreamer \
-    --without-sdl --without-cups --without-ffmpeg --without-inotify --without-opencl --without-freetype \
+    --with-sdl --without-cups --without-ffmpeg --without-inotify --without-opencl --without-freetype \
     --with-gnutls > configure.log 2>&1)
 grep -q '^#define SONAME_LIBGNUTLS "libgnutls.30.dylib"' "$build/include/config.h" ||
     { echo "Wine's configure did not pick up GnuTLS; see $build/configure.log" >&2; exit 1; }
@@ -126,12 +150,15 @@ grep -q 'checking for gst_pad_new in -lgstreamer-1.0... yes' "$build/configure.l
     { echo "Wine's configure did not pick up GStreamer; see $build/configure.log" >&2; exit 1; }
 grep -q '^#define SONAME_LIBVULKAN "libMoltenVK.dylib"' "$build/include/config.h" ||
     { echo "Wine's configure did not pick up MoltenVK; see $build/configure.log" >&2; exit 1; }
+grep -q '^#define SONAME_LIBSDL2 "libSDL2-2.0.0.dylib"' "$build/include/config.h" ||
+    { echo "Wine's configure did not pick up SDL2; see $build/configure.log" >&2; exit 1; }
 
-echo "Building kernelbase, bcrypt, secur32, winegstreamer, winemac, ntdll and wineserver (log: $build/make.log)"
+echo "Building kernelbase, bcrypt, secur32, winegstreamer, winemac, winebus, ntdll and wineserver (log: $build/make.log)"
 products=(dlls/kernelbase/x86_64-windows/kernelbase.dll dlls/kernelbase/i386-windows/kernelbase.dll
           dlls/bcrypt/bcrypt.so dlls/secur32/secur32.so
           dlls/winegstreamer/x86_64-windows/winegstreamer.dll dlls/winegstreamer/i386-windows/winegstreamer.dll
-          dlls/winegstreamer/winegstreamer.so dlls/winemac.drv/winemac.so dlls/ntdll/ntdll.so server/wineserver)
+          dlls/winegstreamer/winegstreamer.so dlls/winemac.drv/winemac.so dlls/winebus.sys/winebus.so
+          dlls/ntdll/ntdll.so server/wineserver)
 make -C "$build" -j"$jobs" "${products[@]}" > "$build/make.log" 2>&1 ||
     { grep -m10 -E " error:|\*\*\*" "$build/make.log" >&2; echo "Build failed; see $build/make.log" >&2; exit 1; }
 
@@ -167,6 +194,8 @@ for rt in "$@"; do
     install_file "$rt" "$build/dlls/winegstreamer/i386-windows/winegstreamer.dll" lib/wine/i386-windows/winegstreamer.dll
     install_file "$rt" "$build/dlls/winegstreamer/winegstreamer.so" lib/wine/x86_64-unix/winegstreamer.so
     install_file "$rt" "$build/dlls/winemac.drv/winemac.so" lib/wine/x86_64-unix/winemac.so
+    install_file "$rt" "$sdl_lib" lib/libSDL2-2.0.0.dylib
+    install_file "$rt" "$build/dlls/winebus.sys/winebus.so" lib/wine/x86_64-unix/winebus.so
     install_file "$rt" "$build/dlls/ntdll/ntdll.so" lib/wine/x86_64-unix/ntdll.so
     install_file "$rt" "$build/server/wineserver" bin/wineserver
     # GLib and GStreamer next to libgnutls (winegstreamer.so's rpath), plugins in lib/gstreamer-1.0, which Alloy

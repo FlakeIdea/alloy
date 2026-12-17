@@ -22,7 +22,8 @@ extension AppModel {
 
     /// The offer, at the bottom of the window with Alloy brought to the front (the game has just closed).
     func offerD3DMetalAfterAlloyEngineFailures(_ game: Game, fresh: Bool) {
-        guard game.graphics.backend == .dxmt,
+        // A Vulkan game runs through MoltenVK either way: D3DMetal can't change it.
+        guard game.graphics.backend == .dxmt, !((traits[game.id] ?? scans.saved(for: game))?.vulkanOnly ?? false),
               let option = backendOptions(for: game).first(where: { $0.kind == .d3dMetal })?.option else { return }
         let id = Self.alloyEngineFailedNudgeID(game.id)
         // A new streak (after a good run, or after switching back) asks again.

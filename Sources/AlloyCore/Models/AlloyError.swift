@@ -24,7 +24,7 @@ public enum AlloyError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .executableNotFound(let path):
-            return "The executable could not be found at \(path). It may have been moved, renamed or deleted."
+            return Self.missingExecutableText(path: path)
         case .executableOutsideGameFolder(let path):
             return "The executable \(path) is outside the game folder. Choose an executable inside the selected folder."
         case .notAWindowsExecutable(let path):
@@ -56,5 +56,23 @@ public enum AlloyError: Error, LocalizedError, Equatable, Sendable {
         case .persistenceFailed(let detail):
             return "Could not save data: \(detail)"
         }
+    }
+
+    /// "Moved, renamed or deleted" was said for a game on an external drive that just wasn't plugged in, and for one
+    /// on a drive macOS doesn't let Alloy read (a God of War report on 17 December: the file was on a drive under
+    /// /Volumes). Those are said as what they are.
+    public static func missingExecutableText(path: String, exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+                                             canList: (String) -> Bool = { (try? FileManager.default.contentsOfDirectory(atPath: $0)) != nil }) -> String {
+        let parts = URL(fileURLWithPath: path).standardizedFileURL.pathComponents
+        if parts.count > 3, parts[1] == "Volumes" {
+            let drive = "/Volumes/\(parts[2])"
+            if !exists(drive) {
+                return "The drive “\(parts[2])” isn't connected, so \(parts[parts.count - 1]) can't be found. Connect the drive and press Play again."
+            }
+            if !canList(drive) {
+                return "macOS isn't letting Alloy read the drive “\(parts[2])”, so \(parts[parts.count - 1]) can't be found. Allow it in System Settings > Privacy & Security > Files and Folders > Alloy > Removable Volumes, then press Play again."
+            }
+        }
+        return "The executable could not be found at \(path). It may have been moved, renamed or deleted."
     }
 }

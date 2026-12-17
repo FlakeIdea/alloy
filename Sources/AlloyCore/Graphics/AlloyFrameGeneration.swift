@@ -35,7 +35,7 @@ public enum AlloyFrameGeneration {
     /// getting frames from DLSS Frame Generation on MetalFX (two generators would add frames to added frames).
     public static func isActive(_ graphics: GraphicsConfiguration, capabilities: BackendCapabilities?) -> Bool {
         guard graphics.generatedFrames, applies(to: graphics.backend) else { return false }
-        let dlssFrames = graphics.dlss && !graphics.forceDX11
+        let dlssFrames = graphics.dlss && !graphics.forceDX11Applies
             && capabilities?.metalFXFrameGeneration.contains(graphics.backend) == true
         // The engine's own MetalFX frames (`FrameGenerationChoice.usesGameData`): the same rule.
         let engineFrames = graphics.metalFXFrameGeneration && capabilities?.fsrOnMetalFX.contains(graphics.backend) == true
@@ -60,6 +60,58 @@ public enum AlloyFrameGeneration {
             + "movement looks smoother. It only adds frames while the game runs at about "
             + "\(highestFrameRate(displayRefreshRate: rate)) FPS or less on this display, and adds about half a frame "
             + "of input delay. Fast motion and see-through effects can smear a little. Experimental."
+    }
+
+    /// The generator pausing itself during a run, as it writes it to the game's log ("Never making a game worse",
+    /// `helpers/frame-gen/AlloyFrameGenCore.m`): "[Alloy] Frame generation: paused for 20 s: " and one of three
+    /// reasons. Nothing told the person; the line was only in the log.
+    public struct Pauses: Equatable, Sendable {
+        /// "the game ran slower with it (41.3 fps, 55.2 without)"
+        public var slower = 0
+        /// "only 38% of the made frames reached the screen"
+        public var lost = 0
+        /// "the GPU reported an error in its work"
+        public var gpuError = 0
+        /// The last such line, for the finding's evidence.
+        public var last = ""
+
+        public var count: Int { slower + lost + gpuError }
+    }
+
+    static let pauseMarker = "[Alloy] Frame generation: paused for "
+
+    /// How often, and why, the generator paused itself in a log; nil when it never did.
+    public static func pauses<Lines: Sequence>(in lines: Lines) -> Pauses? where Lines.Element: StringProtocol {
+        var found = Pauses()
+        for line in lines {
+            guard let marker = line.range(of: pauseMarker) else { continue }
+            let reason = line[marker.upperBound...]
+            if reason.contains("the game ran slower with it") { found.slower += 1 }
+            else if reason.contains("of the made frames reached the screen") { found.lost += 1 }
+            else if reason.contains("the GPU reported an error in its work") { found.gpuError += 1 }
+            else { continue }
+            found.last = String(line)
+        }
+        return found.count > 0 ? found : nil
+    }
+
+    /// The pauses as a note for the game's page and its diagnostic report: what happened, in the generator's own
+    /// words, and the advice the Frame Generation help already gives.
+    public static func pauseFinding(_ pauses: Pauses) -> DiagnosticFinding {
+        func times(_ n: Int) -> String { n == 1 ? "1 time" : "\(n) times" }
+        var reasons: [String] = []
+        if pauses.slower > 0 { reasons.append("\(times(pauses.slower)) the game ran slower with it") }
+        if pauses.lost > 0 { reasons.append("\(times(pauses.lost)) only some of the made frames reached the screen") }
+        if pauses.gpuError > 0 { reasons.append("\(times(pauses.gpuError)) the GPU reported an error in its work") }
+        return DiagnosticFinding(
+            kind: .frameGenerationPaused, severity: .info,
+            title: "Alloy Frame Generation paused itself \(times(pauses.count))",
+            detail: "It stopped adding pictures for a while because it would have slowed the game: "
+                + reasons.joined(separator: "; ") + ". Each time it rests, tries again, and waits longer when it "
+                + "happens again (up to about 3 minutes). While it rests, the game is shown as it is.",
+            suggestion: FrameGenerationChoice.aimFor40 + " If it keeps pausing, switch Alloy Frame Generation off on "
+                + "the game's page: nothing else changes and you can turn it back on at any time.",
+            subject: "framegen-paused", evidence: pauses.last)
     }
 
     public static func note(gameName: String, displayRefreshRate rate: Int = DisplayInfo.refreshRate()) -> String {

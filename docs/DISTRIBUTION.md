@@ -80,7 +80,7 @@ scripts/package-runtime.sh /tmp/alloy-build/data/Runtimes/<dxmt-runtime> release
 
 This writes `release/alloy-dxmt-0.80-cx26.3-1.tar.xz` and adds it to `release/components.json`, newest first. The app
 offers the first entry. The package gets a `licenses/` folder (Wine, GStreamer, GLib, GnuTLS, GMP, nettle, MoltenVK, FreeType,
-vkd3d, libffi, pcre2, proxy-libintl, DXMT) and leaves out headers, static libraries, backups and the build machine's folder
+vkd3d, libffi, pcre2, proxy-libintl, FFmpeg, gst-libav, DXMT) and leaves out headers, static libraries, backups and the build machine's folder
 names from `alloy-runtime.json`. The script names any licence it could not find; publish only when it names none.
 
 Package IDs must stay unique: Alloy records which ID it installed and offers **Install Update** when the first entry's ID
@@ -171,10 +171,12 @@ State plainly:
 The engine package contains LGPL software, so offering it for download has conditions. See [DEPENDENCIES.md](DEPENDENCIES.md)
 for the full table.
 
-- **Wine, GStreamer, GLib, GnuTLS, proxy-libintl (LGPL-2.1+), nettle and GMP (LGPL-3+ / GPL-2+):** the licence texts
+- **Wine, GStreamer, GLib, GnuTLS, proxy-libintl, FFmpeg (LGPL-2.1+), nettle and GMP (LGPL-3+ / GPL-2+):** the licence texts
   are in the package's `licenses/` folder. Also publish the exact source you built from, next to the package or with a
   written offer: `crossover-sources-26.3.0.tar.gz` (from CodeWeavers' source page), the `patches/wine` folder from this
-  repository, and the build scripts.
+  repository, the build scripts, and FFmpeg's release archive `ffmpeg-6.1.7.tar.xz` (it is not in CodeWeavers' release;
+  `scripts/build-gstreamer.sh` holds the options it is built with). FFmpeg and the other libraries stay separate
+  `.dylib` files, so anyone can replace them with their own build.
 - **DXMT (MIT), libffi (MIT), pcre2 (BSD), FreeType (FreeType licence), vkd3d (LGPL):** their notices are in `licenses/`.
 - **MoltenVK (Apache-2.0):** its licence is in `licenses/`.
 - **Visual C++ runtime and Wine Mono** are not in the package. Alloy downloads them per game from Microsoft and WineHQ

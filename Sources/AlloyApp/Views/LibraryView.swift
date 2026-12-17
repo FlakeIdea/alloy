@@ -352,6 +352,33 @@ struct AddGameSheet: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 TextField("Name", text: $name)
+                if let selectedExe, GameNaming.looksLikeInstaller(URL(fileURLWithPath: selectedExe).lastPathComponent), let folder {
+                    // A setup program added as a game runs the setup every time and the installed game never shows up
+                    // (a World of Warships installer added as "PC Games", 16 Dec).
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Label { Text("This looks like a setup program, not the game itself. Install it instead, and Alloy adds the game it installs.") } icon: { Icon("exclamationmark.circle") }
+                            .font(.callout).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Install It Instead") {
+                            let setup = folder.appendingPathComponent(selectedExe)
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { model.pendingSetup = setup }
+                        }.secondaryAction()
+                    }
+                }
+                if !isApp, let selectedExe, let folder, SteamLibrary.isInSteamLibrary(folder.appendingPathComponent(selectedExe)) {
+                    // The most common reason a game closed at once in the reports: a Steam game from another app's
+                    // bottle, added by its program, started with no Steam beside it.
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Label { Text("This is a Steam game. Most Steam games close within seconds unless Steam is running beside them. Alloy can add it to Steam in Alloy instead, without downloading it again.") } icon: { Icon("exclamationmark.circle") }
+                            .font(.callout).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Use Steam in Alloy…") {
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { model.sheet = .storeGame }
+                        }.secondaryAction()
+                    }
+                }
                 Disclosure(title: "Advanced", isExpanded: $showAdvanced, font: .body) {
                     GlassPicker("Environment", selection: $prefixChoice) {
                         Text("Create a new environment for this game").tag(PrefixChoice.new)
@@ -376,8 +403,10 @@ struct AddGameSheet: View {
             var isFolder: ObjCBool = false
             FileManager.default.fileExists(atPath: initial.path, isDirectory: &isFolder)
             if isFolder.boolValue { use(initial) } else {
-                preferredExe = initial.lastPathComponent
-                use(initial.deletingLastPathComponent())
+                // The game's folder, not the program's own when that is only bin/x64_dx12 (GameNaming.gameFolder).
+                let home = GameNaming.gameFolder(forProgram: initial)
+                preferredExe = home.relativePath
+                use(home.folder)
             }
         }
     }
@@ -389,13 +418,14 @@ struct AddGameSheet: View {
 
     func use(_ url: URL) {
         folder = url
-        name = url.lastPathComponent
+        // Not the folder's own name when that is only "x64_dx12", "Win64" or "PC Games" (GameNaming).
+        name = GameNaming.suggestedName(folder: url, executable: preferredExe)
         scanning = true
         Task.detached {
             let found = ExecutableScanner.scan(folder: url)
             await MainActor.run {
                 candidates = found
-                selectedExe = found.first(where: { $0.relativePath == preferredExe })?.relativePath
+                selectedExe = found.first(where: { $0.relativePath.caseInsensitiveCompare(preferredExe ?? "") == .orderedSame })?.relativePath
                     ?? found.first(where: { $0.score >= 0 })?.relativePath ?? found.first?.relativePath
                 scanning = false
             }

@@ -46,12 +46,31 @@ public struct DirectXUsage: OptionSet, Hashable, Codable, Sendable, CustomString
     /// Streamline and DLSS, Intel's XeSS).
     static let ignoredDLLPrefixes = ["d3d", "dxgi", "dxcompiler", "dxil", "msvc", "vcruntime", "ucrtbase", "api-ms-",
                                      "qt5", "qt6", "libegl", "libglesv2", "openal", "steam_api", "nvapi", "nvngx",
-                                     "amd_ags", "amd_fidelityfx", "ffx_", "gfsdk_", "sl.", "libxess", "igxess"]
+                                     "amd_ags", "amd_fidelityfx", "ffx_", "gfsdk_", "sl.", "libxess", "igxess",
+                                     // Media and window libraries that can use any Direct3D for themselves: they made
+                                     // Source 2 games read as "DirectX 9, 10, 11 and 12" (Deadlock, 16 Dec).
+                                     "sdl2", "sdl3", "libcef", "chrome_elf", "avcodec", "avutil", "avformat", "swscale",
+                                     "ffmpeg", "bink", "cef", "steamclient", "tier0", "vstdlib"]
+
+    /// Parts of a name that make a program never the game, wherever they are in it ("REDlauncherSetup", "GameInstaller").
+    /// Kept to long words, so a game's own name doesn't match by chance.
+    static let notTheGameAnywhere = ["launcher", "setup", "installer", "redist", "uninstall"]
 
     /// Names that are never the game itself when looking for its program in its folder.
-    static let notTheGame = ["unins", "setup", "install", "redist", "vc_redist", "vcredist", "dxsetup", "crash", "report",
-                             "launcher", "prelauncher", "update", "helper", "uploader", "dotnet", "ue4prereq", "easyanticheat",
-                             "eac", "battleye", "be"]
+    static let notTheGame = ["unins", "setup", "install", "redist", "vc_redist", "vcredist", "dxsetup", "crashreport",
+                             "crashhandler", "crashpad", "crashsender", "bugreport", "reporter",
+                             "launcher", "prelauncher", "updater", "helper", "uploader", "dotnet", "ue4prereq", "easyanticheat",
+                             "battleye", "unitycrash"]
+    /// Short names that are only a helper when they are the whole name: as prefixes they threw out BeamNG.drive
+    /// ("be") and Crash Bandicoot ("crash").
+    static let notTheGameExactly: Set<String> = ["be", "eac", "crash", "report", "update", "beservice", "beservice_x64"]
+
+    /// A program in a game's folder that is never the game itself.
+    static func isNotTheGame(_ stem: String) -> Bool {
+        let stem = stem.lowercased()
+        return notTheGameExactly.contains(stem) || notTheGame.contains(where: { stem == $0 || stem.hasPrefix($0) })
+            || notTheGameAnywhere.contains(where: stem.contains)
+    }
 
     /// A program that names Direct3D 12 and no older Direct3D renders with DirectX 12 only: what the libraries beside
     /// it name doesn't change that (Cyberpunk 2077's program names only d3d12.dll; AMD's AGS beside it names d3d11.dll too).
@@ -66,9 +85,9 @@ public struct DirectXUsage: OptionSet, Hashable, Codable, Sendable, CustomString
         if onlyDirectX12(usage) { return usage }
         let siblings = (try? fileManager.contentsOfDirectory(at: game.executableURL.deletingLastPathComponent(),
                                                              includingPropertiesForKeys: nil)) ?? []
-        for dll in siblings.sorted(by: { $0.path < $1.path }).prefix(200) where dll.pathExtension.lowercased() == "dll" {
+        for dll in siblings.filter({ $0.pathExtension.lowercased() == "dll" }).sorted(by: { $0.path < $1.path }).prefix(200) {
             let name = dll.lastPathComponent.lowercased()
-            guard !ignoredDLLPrefixes.contains(where: name.hasPrefix) else { continue }
+            guard !ignoredDLLPrefixes.contains(where: name.hasPrefix) || GameLauncherStub.isRendererDriver(name) else { continue }
             usage.formUnion(detect(in: dll))
         }
         if !usage.isEmpty { return usage }
@@ -88,15 +107,17 @@ public struct DirectXUsage: OptionSet, Hashable, Codable, Sendable, CustomString
                 checked += 1
             }
             let stem = String(name.dropLast(4))
-            guard !notTheGame.contains(where: { stem == $0 || stem.hasPrefix($0) }) else { continue }
+            guard !isNotTheGame(stem) else { continue }
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             programs.append((url, size))
         }
         // The program started first is a launcher (a store's or the game's own, like Cyberpunk 2077's REDprelauncher)
         // that names no Direct3D: the game is then its largest program.
-        if let game = programs.filter({ $0.size > 5_000_000 }).max(by: { $0.size < $1.size }) {
+        // The largest few, biggest first: an installer bundled with the game can be bigger than the game and names no
+        // Direct3D (The Witcher 3 ships one for CD Projekt's REDlauncher; Alloy found no DirectX and chose OpenGL).
+        for game in programs.filter({ $0.size > 5_000_000 }).sorted(by: { $0.size > $1.size }).prefix(3) {
             let usage = detect(in: game.url)
-            if onlyDirectX12(usage) || !usage.isEmpty { return usage }
+            if !usage.isEmpty { return usage }
         }
         return []
     }
@@ -115,9 +136,22 @@ public struct GameTraits: Equatable, Codable, Sendable {
     public var importsVisualCpp: Bool
     /// A .NET program (it imports mscoree.dll), which needs Wine Mono.
     public var isDotNet: Bool
+    /// The game's program links to Vulkan and no Direct3D (`PEImports`), like DOOM Eternal: it draws through MoltenVK
+    /// whichever graphics backend is chosen, so Alloy's engine and D3DMetal make no difference to it.
+    public var vulkanOnly: Bool
+    /// The Unreal game is started by a launcher of its own that isn't Unreal's (Marvel Rivals' Qt launcher), so
+    /// arguments Alloy adds reach the launcher, not the game.
+    public var unrealBehindLauncher: Bool
+    /// A Unity game (UnityPlayer.dll beside the program, or its `_Data` folder). Shown in reports; nothing is
+    /// changed for it.
+    public var isUnity: Bool
 
     public init(usage: DirectXUsage, machine: PEMachine, dlss: DLSSUsage = [], isUnreal: Bool = false,
-                shipsVisualCppInstaller: Bool = false, importsVisualCpp: Bool = false, isDotNet: Bool = false) {
+                shipsVisualCppInstaller: Bool = false, importsVisualCpp: Bool = false, isDotNet: Bool = false,
+                vulkanOnly: Bool = false, unrealBehindLauncher: Bool = false, isUnity: Bool = false) {
+        self.isUnity = isUnity
+        self.vulkanOnly = vulkanOnly
+        self.unrealBehindLauncher = unrealBehindLauncher
         self.usage = usage
         self.machine = machine
         self.dlss = dlss
@@ -129,8 +163,20 @@ public struct GameTraits: Equatable, Codable, Sendable {
 
     public static func inspect(_ game: Game, fileManager: FileManager = .default) -> GameTraits {
         let exeDir = game.executableURL.deletingLastPathComponent()
-        let unreal = [game.folder, exeDir].contains { fileManager.fileExists(atPath: $0.appendingPathComponent("Engine/Binaries").path) }
+        // Also when the game's folder is Binaries/Win64 itself (Sherlock Holmes Awakened: SH3RE/Binaries/Win64/SHTA.exe):
+        // the program's own path and the folders above it show the layout.
+        let ancestors = (0..<4).reduce(into: [exeDir]) { list, _ in list.append(list.last!.deletingLastPathComponent()) }
+        // A launcher at the top with the Unreal game one folder down (Marvel Rivals: MarvelRivals_Launcher.exe beside
+        // MarvelGame/Engine/Binaries) counts too.
+        let children = ((try? fileManager.contentsOfDirectory(at: game.folder, includingPropertiesForKeys: [.isDirectoryKey],
+                                                              options: [.skipsHiddenFiles])) ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        let hasEngine = { (folder: URL) in fileManager.fileExists(atPath: folder.appendingPathComponent("Engine/Binaries").path) }
+        let unrealHere = ([game.folder] + ancestors).contains(where: hasEngine)
+        let unreal = unrealHere || children.contains(where: hasEngine)
             || game.executableRelativePath.lowercased().contains("binaries/win64")
+            || exeDir.path.lowercased().hasSuffix("/binaries/win64")
+                && fileManager.fileExists(atPath: exeDir.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Content/Paks").path)
         // The program that really runs: Unreal Engine's launcher stub starts Binaries/Win64/*-Shipping.exe.
         var programs = [game.executableURL]
         if unreal, let walker = fileManager.enumerator(at: game.folder, includingPropertiesForKeys: nil,
@@ -147,11 +193,54 @@ public struct GameTraits: Equatable, Codable, Sendable {
             importsVC = importsVC || (!found.isDisjoint(with: vcNames) && !local)
             if program == game.executableURL { dotNet = found.contains("mscoree.dll") }
         }
+        // Only when the program doesn't name Direct3D 10-12 either: games that offer both load Direct3D at run time
+        // without importing it. The DirectX found is kept for the graphics choice either way.
+        let vulkanOnly = KnownGames.vulkanOnly.contains(game.executableURL.lastPathComponent.lowercased()) || programs.contains {
+            (PEImports.dlls(of: $0).map(PEImports.isVulkanOnly) ?? false)
+                && DirectXUsage.detect(in: $0).isDisjoint(with: [.d3d10, .d3d11, .d3d12])
+        }
+        let stem = game.executableURL.deletingPathExtension().lastPathComponent
+        let unity = fileManager.fileExists(atPath: exeDir.appendingPathComponent("UnityPlayer.dll").path)
+            || fileManager.fileExists(atPath: exeDir.appendingPathComponent("\(stem)_Data/Managed").path)
+            || fileManager.fileExists(atPath: exeDir.appendingPathComponent("\(stem)_Data/il2cpp_data").path)
         return GameTraits(usage: DirectXUsage.detect(game: game, fileManager: fileManager),
                           machine: (try? PEInspector.inspect(game.executableURL).machine) ?? .x64,
                           dlss: DLSSUsage.detect(in: game.folder, fileManager: fileManager), isUnreal: unreal,
                           shipsVisualCppInstaller: VisualCppRuntime.gameShipsInstaller(game, fileManager: fileManager),
-                          importsVisualCpp: importsVC, isDotNet: dotNet)
+                          importsVisualCpp: importsVC, isDotNet: dotNet, vulkanOnly: vulkanOnly,
+                          unrealBehindLauncher: unreal && !unrealHere && !game.executableURL.lastPathComponent.lowercased().hasSuffix("-shipping.exe"),
+                          isUnity: unity)
+    }
+}
+
+extension GameTraits {
+    /// Saved traits from before a field existed read as that field's default (Alloy keeps scans between launches).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(usage: try c.decode(DirectXUsage.self, forKey: .usage),
+                  machine: try c.decode(PEMachine.self, forKey: .machine),
+                  dlss: try c.decodeIfPresent(DLSSUsage.self, forKey: .dlss) ?? [],
+                  isUnreal: try c.decodeIfPresent(Bool.self, forKey: .isUnreal) ?? false,
+                  shipsVisualCppInstaller: try c.decodeIfPresent(Bool.self, forKey: .shipsVisualCppInstaller) ?? false,
+                  importsVisualCpp: try c.decodeIfPresent(Bool.self, forKey: .importsVisualCpp) ?? false,
+                  isDotNet: try c.decodeIfPresent(Bool.self, forKey: .isDotNet) ?? false,
+                  vulkanOnly: try c.decodeIfPresent(Bool.self, forKey: .vulkanOnly) ?? false,
+                  unrealBehindLauncher: try c.decodeIfPresent(Bool.self, forKey: .unrealBehindLauncher) ?? false,
+                  isUnity: try c.decodeIfPresent(Bool.self, forKey: .isUnity) ?? false)
+    }
+}
+
+/// The few games Alloy knows by their program's name, where the files alone mislead. Kept short on purpose:
+/// only what was tested or reported.
+public enum KnownGames {
+    /// Vulkan games whose files also name Direct3D (through DLSS and similar libraries).
+    static let vulkanOnly: Set<String> = ["enshrouded.exe"]
+    /// Games measured on Alloy's DirectX 12 (Hogwarts Legacy: 14–17 Dec, with and without frame generation; Cyberpunk
+    /// 2077: 10–17 Dec). They keep DirectX 12 where other Unreal games that also have DirectX 11 start on that.
+    static let directX12Tested: Set<String> = ["hogwartslegacy.exe", "cyberpunk2077.exe"]
+
+    static func isDirectX12Tested(_ program: String?) -> Bool {
+        program.map { directX12Tested.contains(($0 as NSString).lastPathComponent.lowercased()) } ?? false
     }
 }
 
@@ -176,7 +265,7 @@ public enum GraphicsDefaults {
     }
 
     public static func choose(traits: GameTraits, runtimes: [WineRuntime], preferredRuntime: WineRuntime?,
-                              backend: WineBackend) -> Choice {
+                              backend: WineBackend, program: String? = nil) -> Choice {
         // DLSS Frame Generation only works on the game's DirectX 12 path, which D3DMetal 4 runs with MetalFX frame
         // generation fed by the game's own depth and motion vectors. Not through Streamline, which won't load it.
         if traits.dlss.contains(.frameGeneration), !traits.dlss.contains(.streamline), traits.usage.contains(.d3d12), traits.machine != .x86,
@@ -187,8 +276,17 @@ public enum GraphicsDefaults {
                           forceDX11: false, dlss: true, frameGeneration: true)
         }
         var choice = choose(usage: traits.usage, machine: traits.machine, runtimes: runtimes,
-                            preferredRuntime: preferredRuntime, backend: backend)
-        choice.forceDX11 = choice.backend == .dxmt && traits.isUnreal && traits.usage.contains(.d3d12)
+                            preferredRuntime: preferredRuntime, backend: backend,
+                            directX12Tested: KnownGames.isDirectX12Tested(program))
+        // A Vulkan game draws through MoltenVK whatever is chosen here. The DirectX its other files name (DLSS and
+        // such) says nothing about it: Enshrouded read as "DirectX 12" and was sent from engine to engine (16 Dec).
+        if traits.vulkanOnly {
+            choice.reason = "Draws with Vulkan: it runs through MoltenVK, whichever graphics path is set."
+            choice.forceDX11 = false
+            choice.dlss = false
+            return choice
+        }
+        choice.forceDX11 = forcesDX11(traits, on: choice.backend, program: program)
         // A Streamline game won't load the DLSS → MetalFX core, so it would only be told it has an NVIDIA GPU.
         if let runtime = choice.runtime, backend.capabilities(of: runtime).metalFXUpscaling.contains(choice.backend),
            !traits.dlss.contains(.streamline) {
@@ -198,8 +296,19 @@ public enum GraphicsDefaults {
         return choice
     }
 
+    /// Unreal games that offer DirectX 12 start on Alloy's DirectX 11, its tested part (Jusant closed after 7 s on 12).
+    /// Only games that have DirectX 11 at all: started with -dx11, one without it shows an error and quits (Gothic 1
+    /// Remake: "RHI DX11 lack of", 16 Dec). And not games measured on Alloy's DirectX 12 (`KnownGames`), where -dx11
+    /// would take away what was measured: ray tracing options and the game's own frame generation (Hogwarts Legacy).
+    public static func forcesDX11(_ traits: GameTraits, on backend: GraphicsBackendKind, program: String? = nil) -> Bool {
+        backend == .dxmt && traits.isUnreal && traits.usage.contains(.d3d12) && traits.usage.contains(.d3d11)
+            && !traits.unrealBehindLauncher
+            && !KnownGames.isDirectX12Tested(program)
+    }
+
     public static func choose(usage: DirectXUsage, machine: PEMachine, runtimes: [WineRuntime],
-                              preferredRuntime: WineRuntime?, backend: WineBackend) -> Choice {
+                              preferredRuntime: WineRuntime?, backend: WineBackend, directX12Tested: Bool = false,
+                              directX12OnEngine: Bool = DirectX12OnAlloy.systemAllows()) -> Choice {
         func usable(_ kind: GraphicsBackendKind) -> [WineRuntime] {
             runtimes.filter { backend.capabilities(of: $0).status(of: kind).isUsable }
         }
@@ -212,10 +321,15 @@ public enum GraphicsDefaults {
             return Choice(runtime: r, backend: .dxmt,
                           reason: "Uses Direct3D 10/11: Alloy's engine measured fastest for DirectX 11 on this Mac.")
         }
-        // Alloy Game Engine DirectX 1–12, the test engine, has DXMT's own Direct3D 12: what that engine is for.
-        if is64, usage.contains(.d3d12), let r = usable(.dxmt).first(where: { $0.hasDXMTD3D12 }) {
+        // A DirectX 12 game starts on Alloy's own engine, also when D3DMetal is on the Mac (the user, 17 Dec: "I want
+        // it to start with Alloy game engine. Ask them to change if its not good."). For one day of 3.0.2's
+        // preparation a DirectX 12-only game went to D3DMetal first; that never shipped. Where the engine has no
+        // DirectX 12 (macOS 14), the D3DMetal choice below still applies.
+        if is64, usage.contains(.d3d12), directX12OnEngine, let r = usable(.dxmt).first(where: { $0.hasDXMTD3D12 }) {
+            let canSwitch = !usable(.d3dMetal).isEmpty
             return Choice(runtime: r, backend: .dxmt,
-                          reason: "Uses Direct3D 12: Alloy's engine, where DirectX 12 is experimental.")
+                          reason: "Uses Direct3D 12: Alloy's engine, where DirectX 12 is experimental. If the game doesn't run well, "
+                              + (canSwitch ? "switch it to D3DMetal under Graphics." : "add Apple's D3DMetal and switch to it under Graphics."))
         }
         // D3DMetal is 64-bit only; prefer the newest Wine underneath (D3DMetal 4 needs CrossOver-based Wine 11).
         if is64, dx11 || usage.contains(.d3d12), let r = usable(.d3dMetal).max(by: { major($0) < major($1) }) {

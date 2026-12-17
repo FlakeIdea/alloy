@@ -174,7 +174,7 @@ import Testing
         #expect(cmd.executable.lastPathComponent == "wine")
         #expect(cmd.arguments == [game.executableURL.path, "-name", "a b; rm -rf ~", "-dx11"])
         #expect(cmd.workingDirectory == game.executableURL.deletingLastPathComponent())
-        #expect(cmd.environment["WINEDEBUG"] == "-all,err+all")
+        #expect(cmd.environment["WINEDEBUG"] == "-all,err+all,trace+msgbox")
         #expect(cmd.environment["MTL_HUD_ENABLED"] == "1")
         #expect(cmd.environment["WINE_D3D_CONFIG"] == "renderer=gl")
         #expect(cmd.environment["WINEPREFIX"]?.hasSuffix("/prefix") == true)
@@ -529,6 +529,34 @@ import Testing
         dir.write("G/Game/Binaries/Win64/Game-Win64-Shipping.exe", shipping)
         let game = Game(name: "G", folder: dir.url.appendingPathComponent("G"), executableRelativePath: "Game.exe")
         #expect(DirectXUsage.detect(game: game) == [.d3d11, .d3d12])
+    }
+
+    @Test func findsUnrealWhenTheGameFolderIsBinariesWin64() {
+        let dir = TempDir()
+        // Sherlock Holmes Awakened, added with its program's own folder as the game's folder.
+        dir.write("SH/SH3RE/Binaries/Win64/SHTA.exe", PEFixture.make())
+        dir.write("SH/SH3RE/Content/Paks/SH3RE-WindowsNoEditor.pak", Data())
+        let game = Game(name: "SH", folder: dir.url.appendingPathComponent("SH/SH3RE/Binaries/Win64"), executableRelativePath: "SHTA.exe")
+        #expect(GameTraits.inspect(game).isUnreal)
+        dir.write("Plain/bin/Win64/Game.exe", PEFixture.make())
+        let plain = Game(name: "P", folder: dir.url.appendingPathComponent("Plain/bin/Win64"), executableRelativePath: "Game.exe")
+        #expect(!GameTraits.inspect(plain).isUnreal)
+    }
+
+    @Test func findsUnrealBehindALauncherAtTheTop() {
+        let dir = TempDir()
+        // Marvel Rivals: MarvelRivals_Launcher.exe at the top, the Unreal game in MarvelGame (17 Dec, "Unreal Engine: no").
+        dir.write("MR/MarvelRivals_Launcher.exe", PEFixture.make())
+        dir.write("MR/MarvelGame/Engine/Binaries/Win64/CrashReportClient.exe", PEFixture.make())
+        dir.write("MR/MarvelGame/Marvel/Binaries/Win64/Marvel-Win64-Shipping.exe", PEFixture.make())
+        let game = Game(name: "MR", folder: dir.url.appendingPathComponent("MR"), executableRelativePath: "MarvelRivals_Launcher.exe")
+        let traits = GameTraits.inspect(game)
+        #expect(traits.isUnreal && traits.unrealBehindLauncher)
+        // -dx11 would reach the launcher, not the game, so DirectX 11 isn't forced or offered.
+        var dx12 = traits; dx12.usage = [.d3d11, .d3d12]
+        #expect(!GraphicsDefaults.forcesDX11(dx12, on: .dxmt))
+        #expect(!DiagnosticFix.forceDX11.applies(to: game, capabilities: nil, traits: dx12, visualCppInstalled: true,
+                                                 dotNetInstalled: true, hasD3DMetal: true))
     }
 
     @Test func choosesDXMTForDX11AndD3DMetalForDX12() {

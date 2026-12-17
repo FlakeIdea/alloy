@@ -43,7 +43,8 @@ public struct DiagnosticFinding: Identifiable, Hashable, Sendable {
              directX12Unsupported, crash, antiCheat, wineserverMismatch, prefixPermissions,
              nonZeroExit, graphicsBackendConfirmed, graphicsBackendNotConfirmed, unsupportedArchitecture,
              runtimeLimitation, missingRuntimeComponent, freeze, illegalInstruction, outOfMemory, graphicsDeviceLost,
-             storeRequired
+             storeRequired, readOnlyGameFolder, launcherStub, gameMessage, environmentIncomplete, frameGenerationPaused,
+             steamWaiting
     }
 
     public var id: String { "\(kind.rawValue):\(subject)" }
@@ -70,6 +71,9 @@ public enum DiagnosticService {
 
     static func regex(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: [.caseInsensitive]) }
 
+    /// How many of the program's last log lines an allocation failure must be among to count as running out of memory.
+    static let outOfMemoryTail = 25
+
     static let rules: [Rule] = [
         // Wine says so when a thread has waited 5 seconds for a critical section, and every minute after.
         Rule(kind: .freeze, severity: .warning,
@@ -93,13 +97,84 @@ public enum DiagnosticService {
              "\((g[1] as NSString).lastPathComponent) needs a Windows file called \(g[0]) that isn't in this game's environment, so Windows stopped it before it could start.",
              DiagnosticService.dllSuggestion(g[0]), g[0].lowercased())
         },
+        Rule(kind: .missingRuntimeComponent, severity: .error, fixes: [.installDotNetFramework],
+             pattern: regex(DotNetFramework.assemblyFailure)) { g, _ in
+            ("A .NET part couldn't load: \(g[0])",
+             "The program is written in .NET and stopped because \(g[0]) wouldn't load. Wine's own .NET (Wine Mono) can't load some parts, such as ones mixed with C++ code; Microsoft's .NET Framework can.",
+             "Click Install Microsoft .NET. Alloy downloads .NET Framework 4.8 from Microsoft (about \(DotNetFramework.approximateMegabytes) MB) and installs it in this environment in place of Wine Mono. It takes several minutes.",
+             "dotnetframework")
+        },
+        // A .NET program in an environment without Wine Mono: Wine's mscoree says so and the program ends
+        // ("err:mscoree:CLRRuntimeInfo_GetRuntimeHost Wine Mono is not installed").
+        Rule(kind: .missingRuntimeComponent, severity: .error, fixes: [.installDotNet],
+             pattern: regex(#"Wine Mono is not installed"#)) { _, _ in
+            ("The game needs .NET, which this environment doesn’t have",
+             "The program is written in .NET, and Wine’s own .NET (Wine Mono) isn’t installed in this game’s environment, so it stopped before it could start.",
+             "Click Install .NET. Alloy downloads Wine Mono (about \(WineMono.approximateMegabytes) MB) from WineHQ, checks it against the checksum the game engine pins, and installs it in this environment.",
+             "winemono")
+        },
+        // A program built on modern .NET (6 and later) with no runtime to start on. Its starter writes Microsoft's
+        // download address to the Windows event log, which Wine prints.
+        Rule(kind: .missingRuntimeComponent, severity: .error, fixes: [.installDotNetDesktop],
+             pattern: regex(DotNetDesktopRuntime.launchFailure)) { g, _ in
+            let need = DotNetDesktopRuntime.need(query: g[0])
+            let name = need?.name ?? ".NET Desktop Runtime"
+            let version = need.map { ".NET \($0.major)" } ?? "modern .NET"
+            return ("The game needs Microsoft’s \(name)",
+                    "The program is built on \(version) and stopped at once because this environment has no \(version) runtime. On Windows it shows “You must install .NET Desktop Runtime to run this application”. Wine’s own .NET (Wine Mono) and .NET Framework 4.8 are older, separate things and don’t count.",
+                    need.flatMap(DotNetDesktopRuntime.release(for:)) != nil
+                        ? "Click Install Microsoft .NET Desktop Runtime. Alloy downloads it from Microsoft (about \(DotNetDesktopRuntime.approximateMegabytes) MB) and installs it in this environment, beside what is already there."
+                        : "Download the \(name) installer for Windows from dotnet.microsoft.com, then run it in this game’s environment with Add › Install from Setup File or Package.",
+                    need?.subject ?? "dotnet-desktop")
+        },
+        // Microsoft's Edge WebView2, which a launcher uses to draw its window. Wine has none, and Microsoft's own
+        // installer for it does not give a working one under Wine yet.
+        Rule(kind: .runtimeLimitation, severity: .error,
+             pattern: regex(#"Could not find the webview runtime|WebView2 ?(?:Runtime)? (?:is not|isn't|not) (?:installed|found)|Couldn't find a compatible Webview2 Runtime"#)) { _, _ in
+            ("The launcher needs Microsoft Edge WebView2",
+             "This program draws its window with Microsoft’s Edge WebView2, a part of Windows that Wine doesn’t have, so it stops before showing anything.",
+             "If the game has its own program beside the launcher, add that instead (Add › Add Installed Game Folder, then choose the game’s .exe). A launcher that only runs with WebView2 can’t be used in Alloy yet.",
+             "webview2")
+        },
+        // Apple's D3DMetal refused to load: its first lines never come, only this.
+        Rule(kind: .runtimeBroken, severity: .error, fixes: [.useAlloyEngine],
+             pattern: regex(#"Failed to dlopen D3DMetal"#)) { _, _ in
+            ("D3DMetal couldn’t load on this Mac",
+             "The game was set to Apple’s D3DMetal, and D3DMetal’s own files failed to load before the game could draw anything. That happens when the copy added to Alloy is incomplete, or is from a Game Porting Toolkit this macOS can’t run.",
+             "Switch the game back to Alloy’s engine (Graphics on the game’s page). To use D3DMetal, add it again in Setup from the newest Game Porting Toolkit your macOS supports.",
+             "d3dmetal-load")
+        },
+        Rule(kind: .directX12Unsupported, severity: .error, fixes: [.forceDX11, .addD3DMetal],
+             pattern: regex(DirectX12OnAlloy.crashPattern)) { _, _ in
+            (DirectX12OnAlloy.needsNewerMacOS,
+             "The game started DirectX 12 on Alloy’s engine, which uses a part of macOS that arrived in macOS \(DirectX12OnAlloy.minimumMacOS). On this macOS the game ends as soon as it asks for it. DirectX 10 and 11 games are not affected.",
+             "Update macOS to \(DirectX12OnAlloy.minimumMacOS) or later if your Mac can. Otherwise use DirectX 11 if the game offers it, or Apple’s D3DMetal (Add D3DMetal in Setup).",
+             "macos14")
+        },
         Rule(kind: .rosettaMissing, severity: .error, pattern: regex(#"Bad CPU type in executable"#)) { _, _ in
             ("Rosetta 2 is not installed",
              "The Wine runtime is an x86_64 build and macOS cannot run it without Rosetta 2.",
              "Open Setup and click Install Rosetta, or run `softwareupdate --install-rosetta` in Terminal, then try again.", "rosetta")
         },
+        // "could not load kernel32.dll, status c0000135": the environment has no copy of it, which is what an
+        // environment whose setup was cut short looks like to a 32-bit program (`WinePrefix.isIncomplete`).
+        Rule(kind: .environmentIncomplete, severity: .error, fixes: [.repairEnvironment],
+             pattern: regex(#"could not load kernel32\.dll, status c0000135"#)) { _, _ in
+            ("This environment is missing Windows files",
+             "Wine couldn't find kernel32.dll, a file every Windows program needs, in this game's environment. That happens when the environment's first setup was interrupted (Alloy was quit, or the Mac slept, while it said “Setting up”).",
+             "Click Repair This Environment. Alloy fills in the missing files, which takes about a minute, and your games and saves there stay as they are.", "files")
+        },
+        // Steam's "Unexpected Transport Error (0x3008)": its web helper can't open its connection to steam.exe. In
+        // an environment whose setup was cut short there is no network service, so Steam finds no network adapters
+        // ("CalcUnIPThisBox - GetAdaptersAddresses returned 2", then "Failed to reconnect to websocket").
+        Rule(kind: .environmentIncomplete, severity: .error, fixes: [.repairEnvironment],
+             pattern: regex(#"GetAdaptersAddresses returned \d+|Failed to reconnect to websocket|Unexpected Transport Error|unexpected error during startup \(0x3008\)"#)) { _, _ in
+            ("Steam couldn't reach its own helper (Unexpected Transport Error)",
+             "Steam shows “Unexpected Transport Error” when its web helper can't connect to Steam itself. In Alloy that happens when the environment's first setup was interrupted (Alloy was quit, or the Mac slept, while it said “Setting up”): Windows' network service is missing there, so Steam finds no network adapters.",
+             "Quit Steam, then click Repair This Environment. Alloy completes the environment, which takes about a minute; Steam and your games there stay as they are. Then open Steam again.", "steam-transport")
+        },
         Rule(kind: .runtimeBroken, severity: .error,
-             pattern: regex(#"(could not load ntdll|could not load kernel32\.dll|wine: failed to initialize)"#)) { g, _ in
+             pattern: regex(#"(could not load ntdll|could not load kernel32\.dll(?!, status c0000135)|wine: failed to initialize)"#)) { g, _ in
             ("Wine runtime is broken or incomplete",
              "Wine could not load its core libraries (\(g[0])).",
              "Quit and reopen Alloy (it clears Wine's old links on each start), then try again. If it keeps happening, reinstall the game engine from Setup.", "core")
@@ -145,21 +220,30 @@ public enum DiagnosticService {
              "memory")
         },
         Rule(kind: .graphicsDeviceLost, severity: .error, fixes: [.turnOffMetalFXUpscaling, .turnOffDLSS, .compatibilityMode],
-             pattern: regex(#"(DXGI_ERROR_DEVICE_REMOVED|DXGI_ERROR_DEVICE_HUNG|DXGI_ERROR_DEVICE_RESET|D3D device being lost|device removed reason|GPU crashed or D3D Device Removed)"#)) { _, _ in
+             pattern: regex(#"(DXGI_ERROR_DEVICE_REMOVED|DXGI_ERROR_DEVICE_HUNG|DXGI_ERROR_DEVICE_RESET|D3D device being lost|device removed reason|GPU crashed or D3D Device Removed|Device error at frame \d+: Error Domain=MTLCommandBufferErrorDomain|failed assertion [`'‘].*(MTL|Metal))"#)) { _, _ in
             ("The graphics stopped responding",
              "The game's graphics work stopped responding (Windows calls this “device removed”), so the game gave up. This usually comes from one heavy setting or effect, not from the Mac.",
              "Lower the game's graphics settings (ray tracing and the highest presets first) or turn off upscaling, then try again.",
              "device-lost")
         },
+        // The Microsoft Store / Xbox build of a game starts through Microsoft's Gaming Runtime, which only Windows'
+        // Xbox services install (Forever.Ago, 16 Dec: "Failed to initialize the XGame Runtime … GameRuntimeDllNotFound").
+        Rule(kind: .runtimeLimitation, severity: .error,
+             pattern: regex(#"(GameRuntimeDllNotFound|Failed to initialize the XGame Runtime|0x89240101)"#)) { _, _ in
+            ("This is the Xbox / Microsoft Store version of the game",
+             "The game tried to start Microsoft's Gaming Runtime, the part of Windows' Xbox services that this version signs in and saves through. It exists only on Windows, so the game stopped.",
+             "The Steam, Epic or GOG version of the same game doesn't need it and is the one to use on a Mac.",
+             "xbox-gaming-runtime")
+        },
         Rule(kind: .storeRequired, severity: .warning,
-             pattern: regex(#"(SteamAPI_Init\(\) failed|\[S_API FAIL\] SteamAPI_Init|Steam must be running|EOS_Auth|EpicGamesLauncher.*not running)"#)) { _, _ in
+             pattern: regex(#"(SteamAPI_Init\(\) failed|\[S_API FAIL\] SteamAPI_Init|Steam must be running|EOS_Auth|EpicGamesLauncher.*not running|UPLAY_Startup failed|Unable to initialize Steam|Steam is not running|SteamAPI_RestartAppIfNecessary)"#)) { _, _ in
             ("The game wants its store app running",
-             "This game checks with its store (Steam or Epic) when it starts, and couldn't reach it, so it closed.",
+             "This game checks with its store (Steam, Epic or Ubisoft Connect) when it starts, and couldn't reach it, so it closed.",
              "Install the store in Alloy from Setup, sign in there, and start the game from the store's entry in your library.",
              "store")
         },
         Rule(kind: .crash, severity: .error, fixes: [.forceDX11, .turnOffDLSS, .turnOffMetalFXUpscaling, .compatibilityMode],
-             pattern: regex(#"(?:wine: )?Unhandled (page fault(?: on (read|write|execute) access to (?:0x)?([0-9a-f]+))?|exception (?:0x)?([0-9a-f]{8})|stack overflow|privileged instruction|divide by zero)|EXCEPTION_ACCESS_VIOLATION"#)) { g, line in
+             pattern: regex(#"(?:wine: )?Unhandled (page fault(?: on (read|write|execute) access to (?:0x)?([0-9a-f]+))?|exception (?:0x)?([0-9a-f]{8})|stack overflow|privileged instruction|divide by zero)|EXCEPTION_ACCESS_VIOLATION|NtRaiseException Unhandled exception code [0-9a-f]{8}"#)) { g, line in
             DiagnosticService.crashExplanation(g, line: line)
         },
         Rule(kind: .antiCheat, severity: .error,
@@ -196,12 +280,27 @@ public enum DiagnosticService {
              "Alloy's engine reported that this Mac cannot run the MetalFX spatial scaler, so frames are shown at the game's own size.",
              "Turn off MetalFX upscaling for this game.", "metalfx-spatial")
         },
+        // Alloy's engine met something in DirectX 12 it can't do yet. The game usually goes on with a black screen
+        // or missing objects (The Witcher 3's DirectX 12 version: "unsupported resource handle operation").
+        Rule(kind: .directX12Unsupported, severity: .warning, fixes: [.startGameProgram, .forceDX11, .addD3DMetal],
+             pattern: regex(#"(Failed to initialize shader: dxil: unsupported[^\n]*|CreatePipelineState: [A-Za-z ]+ not supported|CreateGraphicsPipelineState failed|CreateComputePipelineState failed)"#)) { g, _ in
+            ("This game uses a DirectX 12 feature Alloy's engine doesn't have yet",
+             "Alloy's engine couldn't prepare part of the game's graphics (\(g[0].prefix(120))). DirectX 12 on Alloy's engine is still experimental. A game that hits this usually shows a black screen or leaves things undrawn.",
+             "If the game has a DirectX 11 version or option, use that: it runs on the tested part of Alloy's engine. Otherwise switch the game to D3DMetal, Apple's DirectX 12 layer.",
+             "dx12-feature")
+        },
+        // Wine writes a message box's text with trace+msgbox on (`LogLevel.wineDebug`).
+        Rule(kind: .gameMessage, severity: .warning,
+             pattern: regex(#"trace:msgbox:MSGBOX_OnInit L"(.*)"\s*$"#)) { g, _ in
+            DiagnosticService.gameMessage(g[0])
+        },
         // Chromium's GPU process drawing into the main process's window (ChromiumGame).
-        Rule(kind: .runtimeLimitation, severity: .warning,
+        // Also launchers built on Chromium (CEF), such as Star Wars: The Old Republic's (17 Dec).
+        Rule(kind: .runtimeLimitation, severity: .warning, fixes: [.inProcessGPU],
              pattern: regex(#"CreateSwapChain: cross-process swapchain not supported"#)) { _, _ in
             ("The game's picture can't reach its window",
-             "The game draws from a separate helper process, as games built on Chromium (NW.js, used by RPG Maker, or Electron) do, and that drawing can't be shown in a window another process owns. The window stays empty or see-through while the game runs and plays sound.",
-             "Alloy starts NW.js and Electron games it recognises with --in-process-gpu, which fixes this. If this game wasn't recognised, add --in-process-gpu to its Launch arguments on the game's page.",
+             "The game or its launcher draws from a separate helper process, as programs built on Chromium (NW.js, used by RPG Maker, Electron, or the Chromium Embedded Framework many launchers use) do, and that drawing can't be shown in a window another process owns. The window stays empty or see-through while the program runs.",
+             "Click Start It with --in-process-gpu: Chromium then draws in the window's own process. Alloy already does this for NW.js and Electron games it recognises. If the window is still empty, remove the switch again from Launch arguments on the game's page.",
              "cross-process-swapchain")
         },
         // Chromium 63 and older showing frames through DirectComposition, which Wine doesn't have (ChromiumGame).
@@ -213,6 +312,69 @@ public enum DiagnosticService {
              "direct-composition")
         },
     ]
+
+    /// Wine's escaped text of a message box, readable: `\n` and `\t` become spaces, `\"` a quote.
+    static func readableMessage(_ escaped: String) -> String {
+        var text = escaped.replacingOccurrences(of: "\\r", with: " ").replacingOccurrences(of: "\\n", with: " ")
+            .replacingOccurrences(of: "\\t", with: " ").replacingOccurrences(of: "\\\"", with: "\"")
+            .replacingOccurrences(of: "\\\\", with: "\\")
+        while text.contains("  ") { text = text.replacingOccurrences(of: "  ", with: " ") }
+        return String(LogRedactor.redact(text.trimmingCharacters(in: .whitespaces)).prefix(400))
+    }
+
+    /// A message box the game (or its launcher) showed, with what Alloy can say about it.
+    static func gameMessage(_ escaped: String) -> (title: String, detail: String, suggestion: String, subject: String) {
+        let text = readableMessage(escaped)
+        let lower = text.lowercased()
+        let quoted = "The game showed this message: “\(text)”"
+        func has(_ words: String...) -> Bool { words.contains(where: lower.contains) }
+        if has("steam") && has("not running", "must be running", "isn't running", "is required", "unable to initialize", "failed to initialize", "launch", "client") {
+            return ("The game says it needs Steam", quoted,
+                    "Start it through Steam in Alloy: install Steam from Library → Install from Steam, Epic or Another Store, sign in, and start the game from Steam there.",
+                    "message-steam")
+        }
+        if has("directx 11", "dx11", "d3d11", "feature level 11") && has("not supported", "required", "lack", "failed", "unable", "cannot", "can't") {
+            return ("The game says it can't use DirectX 11", quoted,
+                    "If Use DirectX 11 is on for this game, turn it off: this game only runs with DirectX 12, on Alloy's engine (experimental) or on D3DMetal.",
+                    "message-dx11")
+        }
+        if has("directx 12", "dx12", "d3d12", "direct3d 12", "feature level 12", "shader model") {
+            return ("The game says it needs DirectX 12 features this Mac's graphics path doesn't offer", quoted,
+                    "Switch the game to D3DMetal, Apple's DirectX 12 layer (Add D3DMetal on the game's page). Unreal Engine games can often use DirectX 11 instead.",
+                    "message-dx12")
+        }
+        if has("vulkan") || (has("graphics device", "graphics card", "graphics adapter", "video card", "gpu", "display adapter", "graphics driver", "video driver")
+                              && has("no compatible", "not supported", "unsupported", "not found", "does not meet", "doesn't meet", "minimum", "failed", "update")) {
+            return ("The game says this Mac's graphics aren't supported", quoted,
+                    "The game asked for a graphics feature it didn't get. If it uses DirectX 12, try D3DMetal (Add D3DMetal on the game's page). A game that draws with Vulkan runs through MoltenVK, which doesn't have every Vulkan feature; such a game may not run on a Mac yet.",
+                    "message-graphics")
+        }
+        if has("visual c++", "msvcp", "vcruntime", "vcredist") {
+            return ("The game says it needs Microsoft's Visual C++ runtime", quoted,
+                    "Click Install Visual C++ on the game's page. Alloy downloads it from Microsoft and installs it in this environment.",
+                    "message-vc")
+        }
+        if has(".net", "dotnet") && has("framework", "runtime", "install", "required") {
+            return ("The game says it needs Microsoft .NET", quoted,
+                    "Click Install .NET on the game's page.", "message-dotnet")
+        }
+        return ("The game showed a message", quoted,
+                "This is the game's own message, not Alloy's. If it names a missing file or program, that is what to install; otherwise it is worth including in a report.",
+                "message-\(abs(text.hashValue) % 100000)")
+    }
+
+    /// Windows exit codes that say what happened: the last byte of the status Windows ended the program with.
+    static func exitCodeMeaning(_ code: Int32) -> (detail: String, fixes: [DiagnosticFix])? {
+        switch code {
+        case 53: // 0xC0000135, STATUS_DLL_NOT_FOUND
+            return ("Code 53 means Windows couldn't find a DLL the program needs, so it never started. The log usually names the file (“Library … not found”); if it names a Windows file such as bcrypt.dll or kernel32.dll, this environment is missing files.", [.repairEnvironment])
+        case 5: // 0xC0000005
+            return ("Code 5 means the game crashed: it tried to use memory it doesn't own (an access violation).", [])
+        case 29: // 0xC000001D
+            return ("Code 29 means the game used a processor instruction this Mac didn't offer it (usually AVX).", [.advertiseAVX])
+        default: return nil
+        }
+    }
 
     /// Plain-English explanation of a Windows crash Wine reported, by kind of exception.
     static func crashExplanation(_ g: [String], line: String) -> (title: String, detail: String, suggestion: String, subject: String) {
@@ -245,7 +407,10 @@ public enum DiagnosticService {
     public static func analyze(log: String, exitState: LaunchState? = nil,
                                requestedGraphics: GraphicsBackendKind? = nil) -> [DiagnosticFinding] {
         var findings: [String: DiagnosticFinding] = [:]
-        for line in log.split(whereSeparator: \.isNewline).map(String.init) {
+        let allLines = log.split(whereSeparator: \.isNewline).map(String.init)
+        // The last of Wine's allocation failures counts only when little of the program's own output follows it.
+        let lastProgramLines = allLines.indices.filter { !allLines[$0].hasPrefix("[Alloy]") }.suffix(outOfMemoryTail)
+        for (index, line) in allLines.enumerated() {
             let range = NSRange(line.startIndex..., in: line)
             for rule in rules {
                 guard let m = rule.pattern.firstMatch(in: line, range: range) else { continue }
@@ -253,14 +418,27 @@ public enum DiagnosticService {
                     guard let r = Range(m.range(at: i), in: line) else { return "" }
                     return String(line[r])
                 }
+                if rule.kind == .missingDLL, groups.count > 1, SteamLibrary.isSteamHelper(groups[1]) { continue }
+                // Wine's address-space probe: Source 2 games (Deadlock, CS2) ask for ever smaller reservations at start
+                // and take the one that fits, then play on. Only a failure near the log's end is the game running out.
+                if rule.kind == .outOfMemory, line.contains("allocate_virtual_memory"),
+                   let first = lastProgramLines.first, index < first { continue }
                 let made = rule.make(groups, line)
                 var finding = DiagnosticFinding(kind: rule.kind, severity: rule.severity, title: made.title,
                                                 detail: made.detail, suggestion: made.suggestion,
                                                 subject: made.subject, evidence: line)
                 finding.fixes = rule.kind == .missingDLL ? dllFixes(made.subject) : rule.fixes
+                if rule.kind == .gameMessage { finding.fixes = messageFixes(made.subject) }
                 if findings[finding.id] == nil { findings[finding.id] = finding }
             }
         }
+        // Alloy Frame Generation paused itself (its own lines in the game's log): said, with how often and why.
+        if let pauses = AlloyFrameGeneration.pauses(in: allLines) {
+            let f = AlloyFrameGeneration.pauseFinding(pauses)
+            findings[f.id] = f
+        }
+        // Steam was asked to start the game and none appeared within a minute (Alloy's own line in the run's log).
+        if let f = SteamHandOff.waitingFinding(in: allLines) { findings[f.id] = f }
         // DirectX 12 asked for on a path without it, and no DirectX 11 device after: the game's own error box never
         // reaches the log, so this is the only sign (DirectX12Request).
         if requestedGraphics?.runsDirectX12 != true, findings.values.allSatisfy({ $0.kind != .directX12Unsupported }),
@@ -292,20 +470,213 @@ public enum DiagnosticService {
         if let backend = requestedGraphics, let f = GraphicsVerifier.verify(backend: backend, log: log) {
             findings[f.id] = f
         }
+        // DirectX 12 ran on Alloy's engine. Compatibility mode only changes how DirectX 9 to 11 run on this engine
+        // (DirectX12Request), so it can't help a DirectX 12 problem and isn't offered; D3DMetal, the other DirectX 12
+        // path, is. Games that pick DirectX 12 in their own settings can also be switched to Alloy's DirectX 11 there.
+        let programLines = log.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("[Alloy]") }
+        let ranAlloyDX12 = programLines.contains { $0.contains(DirectX12Request.dxmtMadeD3D12Device) }
+        if ranAlloyDX12 {
+            for (id, var f) in findings where f.fixes.contains(.compatibilityMode) || f.kind == .crash {
+                f.fixes.removeAll { $0 == .compatibilityMode }
+                if !f.fixes.contains(.addD3DMetal) { f.fixes.append(.addD3DMetal) }
+                if f.kind == .crash {
+                    f.suggestion += " This game ran DirectX 12 on Alloy's engine, which is still experimental: if the game has a DirectX 12 option in its own graphics settings, turning it off runs the game on Alloy's DirectX 11, or try D3DMetal."
+                }
+                findings[id] = f
+            }
+            if let backend = requestedGraphics, backend.isCompatibilityMode {
+                findings = findings.filter { $0.value.kind != .graphicsBackendNotConfirmed }
+                let f = DiagnosticFinding(kind: .graphicsBackendConfirmed, severity: .info,
+                    title: "DirectX 12 ran on Alloy's engine",
+                    detail: "Compatibility mode changes only how DirectX 9, 10 and 11 run. This game used DirectX 12, which ran on Alloy's engine as it does without Compatibility mode.",
+                    suggestion: "Switch the game back to Alloy Engine, or try D3DMetal for DirectX 12.",
+                    subject: "dx12-alloy", evidence: DirectX12Request.dxmtMadeD3D12Device)
+                findings[f.id] = f
+            }
+        }
         if case .exited(let code) = exitState, code != 0 {
-            var f = DiagnosticFinding(kind: .nonZeroExit, severity: findings.isEmpty ? .warning : .info,
+            // Notes such as "Alloy Engine confirmed active" aren't problems: with only those, the exit is still
+            // unexplained (Little Nightmares Enhanced Edition got "See the other problems" and no fix).
+            let unexplained = findings.values.allSatisfy { $0.severity == .info }
+            var f = DiagnosticFinding(kind: .nonZeroExit, severity: unexplained ? .warning : .info,
                                       title: "The game closed with an error (code \(code))",
                                       detail: "The game ended by itself and reported a problem, but its log has no error Alloy recognises.",
-                                      suggestion: findings.isEmpty
-                                        ? "Try Compatibility mode. If that doesn't help, turn on Verbose logging in Advanced → Settings and start the game again, so the log says more."
+                                      suggestion: unexplained
+                                        ? (ranAlloyDX12
+                                            ? "Unreal Engine games can run DirectX 11 instead: click Use DirectX 11. Otherwise try D3DMetal for DirectX 12, or turn off DirectX 12 in the game's own graphics settings if it has that option. If that doesn't help, turn on Verbose logging in Advanced → Settings and start the game again, so the log says more."
+                                            : "Try Compatibility mode. If that doesn't help, turn on Verbose logging in Advanced → Settings and start the game again, so the log says more.")
                                         : "See the other problems for the likely cause.",
                                       subject: "\(code)", evidence: nil)
-            if findings.isEmpty { f.fixes = [.compatibilityMode] }
+            if unexplained { f.fixes = ranAlloyDX12 ? [.forceDX11, .addD3DMetal] : [.letGameChooseDirectX, .compatibilityMode] }
+            if unexplained, let meaning = exitCodeMeaning(code) {
+                f.detail = meaning.detail
+                f.fixes = meaning.fixes + f.fixes
+            }
             findings[f.id] = f
         }
         return findings.values.sorted {
             $0.severity != $1.severity ? $0.severity > $1.severity : $0.title < $1.title
         }
+    }
+
+    /// A Vulkan-only game (`GameTraits.vulkanOnly`): the graphics backend setting doesn't apply to it.
+    public static let vulkanFinding = DiagnosticFinding(
+        kind: .graphicsBackendConfirmed, severity: .info, title: "Vulkan game: runs through MoltenVK",
+        detail: "This game draws with Vulkan, not DirectX. On a Mac, Vulkan goes through MoltenVK whichever graphics backend is chosen, so Alloy's engine and D3DMetal make no difference to it.",
+        suggestion: "Some Vulkan games need features MoltenVK doesn't fully have yet. If the game closes at start, a diagnostic report helps.",
+        subject: "vulkan", evidence: nil)
+
+    /// What a finished run shows: the log's findings, and for a Steam game started without Steam that closed with an
+    /// error within a minute, that as the likely cause (the game's own message box never reaches the log).
+    public static func afterRun(game: Game, log: String, state: LaunchState, ranFor: TimeInterval,
+                                requestedGraphics: GraphicsBackendKind?, prefix: WinePrefix? = nil,
+                                expectsEngineOutput: Bool = false, vulkanOnly: Bool = false,
+                                runtime: WineRuntime? = nil) -> [DiagnosticFinding] {
+        var found = analyze(log: log, exitState: state, requestedGraphics: requestedGraphics)
+        if let runtime { found = environmentFindings(found, runtime: runtime) }
+        // A Vulkan game never uses the chosen DirectX path, so "requested, not confirmed" would only mislead.
+        if vulkanOnly {
+            found.removeAll { [.graphicsBackendConfirmed, .graphicsBackendNotConfirmed].contains($0.kind) }
+            found.append(vulkanFinding)
+        }
+        if let prefix, let crash = UnrealCrash.latest(in: prefix, since: Date().addingTimeInterval(-ranFor - 5)) {
+            let dx12 = requestedGraphics == .dxmt && DirectX12Request.ranOnAlloyEngine(log: log)
+            found.insert(UnrealCrash.finding(crash, ranDX12OnAlloy: dx12), at: 0)
+        }
+        if let stuck = stuckAtStart(log: log, runningFor: ranFor, expectsEngineOutput: expectsEngineOutput) { found.insert(stuck, at: 0) }
+        let failed: Bool
+        switch state {
+        case .exited(let code): failed = code != 0
+        case .failed: failed = true
+        default: failed = false
+        }
+        // A Steam game restarting itself through Steam (SteamAPI_RestartAppIfNecessary) quits with code 0, not an error.
+        // Only within seconds: nobody plays a game for under 20 seconds and quits it themselves.
+        let quitAtOnce = (state == .exited(code: 0) || state == .closed) && ranFor < 20
+        if failed || quitAtOnce, ranFor < 60, GameStore.store(for: game) == nil,
+           let store = preflight(game: game, runtime: nil, prefix: nil)
+               .first(where: { $0.subject == "steamlibrary" || $0.subject == "ubisoftconnect" }) {
+            var likely = store
+            likely.severity = .error
+            likely.title = store.subject == "steamlibrary" ? "Probably needs Steam running" : "Probably needs Ubisoft Connect running"
+            found.insert(likely, at: 0)
+        }
+        return found
+    }
+
+    /// The lowest macOS the engine's D3DMetal says it runs on; nil without D3DMetal or when its file doesn't say.
+    static func d3dMetalMinimumMacOS(for runtime: WineRuntime, fileManager: FileManager = .default) -> (major: Int, minor: Int)? {
+        let companion = D3DMetalCompanion.location(forEngineRoot: runtime.root)
+        let places = [companion.appendingPathComponent("lib/external"), runtime.root.appendingPathComponent("lib/external")]
+        for place in places {
+            for binary in ["D3DMetal.framework/Versions/A/D3DMetal", "D3DMetal.framework/D3DMetal"] {
+                let file = place.appendingPathComponent(binary)
+                if fileManager.fileExists(atPath: file.path), let v = MachOInspector.minimumMacOS(of: file) { return v }
+            }
+        }
+        return nil
+    }
+
+    /// Engine files that exist for 64-bit programs only.
+    static let sixtyFourBitOnly: Set<String> = ["wow64.dll", "wow64cpu.dll", "wow64win.dll", "vcruntime140_1.dll", "nvapi64.dll",
+                                                "nvngx.dll", "amd_fidelityfx_dx12.dll", "sl.interposer.dll"]
+
+    /// "Missing DLL: bcrypt.dll" for a file the engine itself provides isn't a file to go looking for: the
+    /// environment lacks its copy, because its setup was cut short (`WinePrefix.isIncomplete`). Said so, with Repair.
+    public static func environmentFindings(_ found: [DiagnosticFinding], runtime: WineRuntime,
+                                           fileManager: FileManager = .default,
+                                           system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> [DiagnosticFinding] {
+        let lib = runtime.wineBinary.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/wine")
+        func engineHas(_ dll: String, in folder: String) -> Bool {
+            fileManager.fileExists(atPath: lib.appendingPathComponent(folder).appendingPathComponent(dll).path)
+        }
+        func engineHas(_ dll: String) -> Bool { engineHas(dll, in: "x86_64-windows") || engineHas(dll, in: "i386-windows") }
+        var out: [DiagnosticFinding] = []
+        for finding in found {
+            // D3DMetal that wouldn't load: said with the reason when its own file gives one.
+            if finding.kind == .runtimeBroken, finding.subject == "d3dmetal-load" {
+                var said = finding
+                if let needs = d3dMetalMinimumMacOS(for: runtime, fileManager: fileManager),
+                   needs.major > system.majorVersion || (needs.major == system.majorVersion && needs.minor > system.minorVersion) {
+                    said.detail = "The game was set to Apple’s D3DMetal, and D3DMetal’s own files failed to load before the game could draw anything. The D3DMetal added to Alloy is built for macOS \(needs.major).\(needs.minor) or later, and this Mac has macOS \(system.majorVersion).\(system.minorVersion)."
+                    said.suggestion = "Switch the game back to Alloy’s engine (Graphics on the game’s page). To use D3DMetal, update macOS, or add D3DMetal again in Setup from a Game Porting Toolkit made for your macOS."
+                }
+                out.append(said)
+                continue
+            }
+            // macOS 14: Alloy leaves the engine's Direct3D 12 out (`DirectX12OnAlloy`), so a DirectX 12-only game
+            // stops at d3d12.dll. That is not a missing file to go looking for.
+            if finding.kind == .missingDLL, ["d3d12.dll", "d3d12core.dll"].contains(finding.subject.lowercased()),
+               runtime.hasDXMTD3D12, !DirectX12OnAlloy.systemAllows(system) {
+                guard !out.contains(where: { $0.kind == .directX12Unsupported && $0.subject == "macos14" }) else { continue }
+                var needs = DiagnosticFinding(kind: .directX12Unsupported, severity: .error,
+                    title: DirectX12OnAlloy.needsNewerMacOS,
+                    detail: "This game only runs with DirectX 12. DirectX 12 on Alloy’s engine uses a part of macOS that arrived in macOS \(DirectX12OnAlloy.minimumMacOS), so on this macOS Alloy leaves it out and the game can’t start. DirectX 10 and 11 games are not affected.",
+                    suggestion: "Update macOS to \(DirectX12OnAlloy.minimumMacOS) or later if your Mac can. Otherwise run the game with Apple’s D3DMetal (Add D3DMetal in Setup).",
+                    subject: "macos14", evidence: finding.evidence)
+                needs.fixes = [.addD3DMetal]
+                out.append(needs)
+                continue
+            }
+            guard finding.kind == .missingDLL, engineHas(finding.subject) else { out.append(finding); continue }
+            // The engine itself has lost files: it holds this one for 64-bit programs but not for 32-bit ones, though
+            // Wine builds it for both (17 Dec: an engine with 62 of its 32-bit files gone, Steam stopped at
+            // PSAPI.DLL, and deleting and reinstalling Steam changed nothing). Repairing the environment copies
+            // from the engine, so it can't bring the file back; the engine has to be installed again.
+            if engineHas(finding.subject, in: "x86_64-windows"), !engineHas(finding.subject, in: "i386-windows"),
+               !sixtyFourBitOnly.contains(finding.subject.lowercased()) {
+                guard !out.contains(where: { $0.kind == .runtimeBroken && $0.subject == "engine-files" }) else { continue }
+                var broken = DiagnosticFinding(kind: .runtimeBroken, severity: .error,
+                    title: "The game engine on this Mac is missing files",
+                    detail: "The program needs \(finding.subject). Alloy’s engine comes with that file, but this Mac’s copy of the engine no longer has it for 32-bit programs, so the engine’s own files are incomplete. Reinstalling the game or the store app doesn’t change that.",
+                    suggestion: "Install the engine again: quit Alloy, open ~/Library/Application Support/Alloy/Runtimes in Finder (Go › Go to Folder) and move the engine’s folder to the Trash, then open Alloy and let it install the engine. Your games, saves and settings are kept elsewhere and stay. If you added D3DMetal, add it again afterwards.",
+                    subject: "engine-files", evidence: finding.evidence)
+                broken.fixes = []
+                out.append(broken)
+                continue
+            }
+            guard !out.contains(where: { $0.kind == .environmentIncomplete }) else { continue }
+            var repaired = DiagnosticFinding(kind: .environmentIncomplete, severity: .error,
+                title: "This environment is missing Windows files",
+                detail: "The game needs \(finding.subject), a Windows file Alloy's engine provides, and this game's environment has no copy of it. That happens when the environment's first setup was interrupted (Alloy was quit, or the Mac slept, while it said “Setting up”).",
+                suggestion: "Click Repair This Environment. Alloy fills in the missing files, which takes about a minute, and your games and saves there stay as they are.",
+                subject: "files", evidence: finding.evidence)
+            repaired.fixes = [.repairEnvironment]
+            out.append(repaired)
+        }
+        return out
+    }
+
+    /// A game that has written nothing at all for this long since Alloy started it is stuck before it got going.
+    public static let silentStartLimit: TimeInterval = 90
+
+    /// Hogwarts Legacy (16 Dec 2026, M1 Max): started directly while Steam was open, then nothing, not even the first
+    /// line the graphics engine prints as it loads. The player gave up and the report had no findings. Such a start
+    /// is held up in Wine itself, most often by another program in the same environment, so the fix is to stop
+    /// everything there and start again.
+    /// Only for games whose silence means something: a DirectX 11 or 12 game on Alloy's engine always gets lines
+    /// from the engine as it loads, while many other games write nothing at all while they run fine.
+    public static func stuckAtStart(log: String, runningFor: TimeInterval, expectsEngineOutput: Bool) -> DiagnosticFinding? {
+        guard expectsEngineOutput, runningFor >= silentStartLimit else { return nil }
+        let quiet = log.split(whereSeparator: \.isNewline).allSatisfy {
+            // Without the session log's time stamp ("[   0.01s] ").
+            let line = String($0).replacingOccurrences(of: #"^\[\s*[0-9.]+s\]\s*"#, with: "", options: .regularExpression)
+            return line.hasPrefix("[Alloy]") || line.hasPrefix("msync:") || line.hasPrefix("sandbox_extension_issue_file_to_process")
+                || line.contains(":err:kerberos:") || line.contains(":err:ntoskrnl:")
+        }
+        guard quiet else { return nil }
+        let minutes = Int(runningFor / 60)
+        var finding = DiagnosticFinding(kind: .freeze, severity: .error, title: "The game never got going",
+            detail: "Alloy started it \(minutes >= 2 ? "\(minutes) minutes" : "over a minute") ago, but it hasn't written anything since, not even the first line games write when their graphics load. It's stuck before it started, which usually means something else in the same environment is holding Wine up, such as Steam updating itself or a program that crashed earlier.",
+            suggestion: "Click Stop Everything in This Environment, then start the game again. If it gets stuck again, send a report.",
+            subject: "silentstart", evidence: nil)
+        finding.fixes = [.stopEnvironment]
+        return finding
+    }
+
+    /// Whether Alloy's engine prints lines as the game loads its graphics (see `stuckAtStart`).
+    public static func expectsEngineOutput(_ game: Game, traits: GameTraits?) -> Bool {
+        game.graphics.backend == .dxmt && !(traits?.usage.intersection([.d3d11, .d3d12]).isEmpty ?? true)
     }
 
     /// Context checks that do not need a log.
@@ -354,8 +725,67 @@ public enum DiagnosticService {
                     subject: "\(store.rawValue)\(i)", evidence: nil))
             }
         }
+        // A game's own program inside a Steam library (often another app's bottle) started directly: Steam isn't running
+        // beside it, and most Steam games then close within seconds ("Steam Client not active", or no message at all).
+        // Copied out of a Steam library (another folder or drive), the program still links to Steam's library.
+        let inLibrary = SteamLibrary.isInSteamLibrary(game.executableURL)
+        if GameStore.store(for: game) == nil, inLibrary || SteamLibrary.linksToSteam(game.executableURL) {
+            let crossOver = SteamLibrary.isInCrossOverBottle(game.executableURL)
+            result.append(DiagnosticFinding(kind: .storeRequired, severity: inLibrary ? .warning : .info,
+                title: inLibrary ? "This Steam game starts without Steam" : "This game may need Steam",
+                detail: inLibrary
+                    ? "\(game.executableURL.lastPathComponent) is in a Steam library, and Alloy starts it directly, so Steam isn't running beside it. Most Steam games then close within a few seconds, some with “Steam Client not active”."
+                    : "\(game.executableURL.lastPathComponent) uses Steam's library (steam_api), and Alloy starts it directly, so Steam isn't running beside it. Games with Steam's copy protection then close within a few seconds; others run without it.",
+                suggestion: crossOver
+                    ? "Alloy can't use the Steam inside CrossOver. Install Steam in Alloy (Library → Install from Steam, Epic or Another Store), sign in and quit it, then click Find Steam Games in CrossOver in the same window: your CrossOver games are added to Steam in Alloy without downloading them again."
+                    : "Install Steam in Alloy (Library → Install from Steam, Epic or Another Store), sign in, and start the game from Steam there. A game already on this Mac (from NotProton, Whisky or another Wine app) doesn't need downloading again: quit Steam in Alloy, then click Choose a Folder… in the same window and pick the other app's Steam folder or bottle. Games without Steam's copy protection can still run directly.",
+                subject: "steamlibrary", evidence: nil))
+        }
+        // A Ubisoft game's own program started directly: its Ubisoft Connect loader (uplay/upc) looks for Ubisoft
+        // Connect, and without it the game closes within a minute, often with no message (Far Cry 5).
+        if GameStore.store(for: game) == nil, !inLibrary,
+           UbisoftConnectGame.needsConnect(executable: game.executableURL) {
+            result.append(DiagnosticFinding(kind: .storeRequired, severity: .warning,
+                title: "This Ubisoft game starts without Ubisoft Connect",
+                detail: "\(game.executableURL.lastPathComponent) comes with Ubisoft Connect's loader, and Alloy starts it directly, so Ubisoft Connect isn't running beside it. Ubisoft games then close within a minute, often without a message.",
+                suggestion: "Install Ubisoft Connect in Alloy (Library → Install from Steam, Epic or Another Store), sign in, and start the game from Ubisoft Connect there.",
+                subject: "ubisoftconnect", evidence: nil))
+        }
+        // A Battle.net game's own program started directly (Diablo IV from a CrossOver bottle): it needs Battle.net running.
+        if GameStore.store(for: game) == nil, !inLibrary, BattleNetGame.needsLauncher(executable: game.executableURL) {
+            result.append(DiagnosticFinding(kind: .storeRequired, severity: .warning,
+                title: "This Battle.net game starts without Battle.net",
+                detail: "\(game.executableURL.lastPathComponent) is a Battle.net game, and Alloy starts it directly, so Battle.net isn't running beside it. Battle.net games then close at start or ask for Battle.net.",
+                suggestion: "Install Battle.net in Alloy (Library → Install from Steam, Epic or Another Store), sign in, and start the game from Battle.net there.",
+                subject: "battlenet", evidence: nil))
+        }
+        // An Epic game's own program started directly (Hogwarts Legacy from CrossOver's Epic bottle: "Epic should be installed").
+        if GameStore.store(for: game) == nil, !inLibrary, EpicGame.needsLauncher(executable: game.executableURL) {
+            result.append(DiagnosticFinding(kind: .storeRequired, severity: .warning,
+                title: "This Epic game starts without the Epic Games Launcher",
+                detail: "\(game.executableURL.lastPathComponent) was installed by the Epic Games Launcher, and Alloy starts it directly, so Epic isn't running beside it. Many Epic games then close at start or ask for Epic.",
+                suggestion: SteamLibrary.isInCrossOverBottle(game.executableURL)
+                    ? "Alloy can't use the Epic Games Launcher inside CrossOver. Install it in Alloy (Library → Install from Steam, Epic or Another Store), sign in, then install and start the game from Epic there."
+                    : "Install the Epic Games Launcher in Alloy (Library → Install from Steam, Epic or Another Store), sign in, then install and start the game from Epic there.",
+                subject: "epicgames", evidence: nil))
+        }
+        if let program = GameLauncherStub.realProgram(for: game) {
+            result.append(GameLauncherStub.finding(for: game, program: program))
+        }
+        // A game on a drive macOS only reads (Windows' NTFS) can't write its settings, saves or shader cache beside
+        // itself; many then close at start or show a black screen. Only the game's own folder is looked at.
+        if GameStore.store(for: game) == nil, GameFolderAccess.isReadOnly(game.folder) {
+            result.append(DiagnosticFinding(kind: .readOnlyGameFolder, severity: .warning,
+                title: "The game's folder can't be written to",
+                detail: "\(game.name) is on a drive or in a folder that macOS only reads. Drives formatted for Windows (NTFS) are read-only on a Mac. Many games write settings, saves or shader caches beside themselves and close at start or stay black when they can't.",
+                suggestion: "Copy the game's folder to your Mac, or to a drive formatted as APFS or exFAT, then add it again from there.",
+                subject: "gamefolder", evidence: nil))
+        }
         // Store apps' folders hold no game; games started through a store are checked by their log instead.
-        let antiCheat = GameStore.store(for: game) == nil ? AntiCheat.detect(in: game.folder) : []
+        // A game a store starts is looked at in its own folder.
+        let antiCheatFolder = GameStore.store(for: game) == nil ? game.folder
+            : GameScanCache.scanned(game, in: prefix).map(\.folder).flatMap { $0.standardizedFileURL == game.folder.standardizedFileURL ? nil : $0 }
+        let antiCheat = antiCheatFolder.map { AntiCheat.detect(in: $0) } ?? []
         if !antiCheat.isEmpty {
             result.append(DiagnosticFinding(kind: .antiCheat, severity: .info,
                 title: "Online play may be refused: \(antiCheat.joined(separator: " and "))",
@@ -364,6 +794,18 @@ public enum DiagnosticService {
                 subject: "anticheat", evidence: nil))
         }
         return result
+    }
+
+    /// One-click fixes for what a game's own message says (`gameMessage`).
+    static func messageFixes(_ subject: String) -> [DiagnosticFix] {
+        switch subject {
+        case "message-dx11": return [.letGameChooseDirectX, .addD3DMetal]
+        case "message-dx12": return [.forceDX11, .addD3DMetal]
+        case "message-graphics": return [.addD3DMetal]
+        case "message-vc": return [.installVisualCpp]
+        case "message-dotnet": return [.installDotNet]
+        default: return []
+        }
     }
 
     static func dllFixes(_ dll: String) -> [DiagnosticFix] {
@@ -408,7 +850,10 @@ public enum GraphicsVerifier {
     public static func verify(backend: GraphicsBackendKind, log: String) -> DiagnosticFinding? {
         let markers = markers[backend] ?? []
         // Only lines produced by the program count, not Alloy's own "Starting ..." line with the environment.
-        let programLog = log.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("[Alloy]") }.joined(separator: "\n")
+        // Nor a line that says the path failed: "Failed to dlopen D3DMetal" names D3DMetal because it did not load
+        // (two reports on 17 Dec said "D3DMetal confirmed active" on exactly that line).
+        let programLog = log.split(whereSeparator: \.isNewline)
+            .filter { !$0.hasPrefix("[Alloy]") && !$0.contains("Failed to dlopen") }.joined(separator: "\n")
         if let hit = markers.first(where: { programLog.contains($0) }) {
             return DiagnosticFinding(kind: .graphicsBackendConfirmed, severity: .info,
                                      title: "\(backend.displayName) confirmed active",
@@ -438,6 +883,12 @@ public struct DiagnosticReport: Sendable {
     public var logTail: [String]
     /// `PerformanceRecord` rows from the whole log, not only its tail.
     public var duringPlay: [String]
+    /// What the run in the log was started with (its `graphicsNote` line), which the game's setting may no longer be.
+    public var graphicsOfLoggedRun: String?
+
+    /// Written to the log as a run starts, so a report made later can tell the run's graphics from the setting's.
+    public static let graphicsNotePrefix = "Graphics: "
+    public static func graphicsNote(_ backend: GraphicsBackendKind) -> String { graphicsNotePrefix + backend.displayName }
 
     public init(game: Game?, runtime: WineRuntime?, prefix: WinePrefix?, state: LaunchState?,
                 findings: [DiagnosticFinding], log: String, tailLines: Int = 400) {
@@ -448,10 +899,45 @@ public struct DiagnosticReport: Sendable {
         self.findings = findings
         let lines = log.split(whereSeparator: \.isNewline)
         self.duringPlay = PerformanceRecord.timeline(in: lines)
+        let marker = "[Alloy] " + DiagnosticReport.graphicsNotePrefix
+        self.graphicsOfLoggedRun = lines.last(where: { $0.contains(marker) }).flatMap { line in
+            line.range(of: marker).map { String(line[$0.upperBound...]).trimmingCharacters(in: .whitespaces) }
+        }
         // The rows have their own section.
-        self.logTail = Array(lines.filter { !$0.contains("[Alloy] " + PerformanceRecord.marker) }.suffix(tailLines)
-            .map { LogRedactor.redact(String($0)) })
+        self.logTail = Array(DiagnosticReport.withoutRepeats(lines.filter { !$0.contains("[Alloy] " + PerformanceRecord.marker) }.map(String.init))
+            .suffix(tailLines).map { LogRedactor.redact($0) })
         self.system = DiagnosticReport.systemInfo()
+    }
+
+    /// How many times a line may appear (numbers and addresses aside) before later copies are left out.
+    public static let repeatsKept = 2
+
+    /// The log with repeats left out: each line, ignoring its numbers and addresses, is kept the first `repeatsKept`
+    /// times, and a note says where and how many copies were left out. A game that fails the same way every frame
+    /// otherwise fills the report's last 400 lines with copies, and the first error, the one that says why, is lost
+    /// (Trailmakers: 400 lines of "Ignored (for causing prior/excessive GPU errors)"; Forza Horizon 6: the same three
+    /// COM lines over and over). Alloy's own lines are always kept.
+    public static func withoutRepeats(_ lines: [String]) -> [String] {
+        var seen: [String: Int] = [:]
+        var out: [String] = []
+        var skipped = 0
+        func flush() {
+            guard skipped > 0 else { return }
+            out.append("[Alloy] … \(skipped) repeated line\(skipped == 1 ? "" : "s") left out …")
+            skipped = 0
+        }
+        for line in lines {
+            if !line.hasPrefix("[Alloy] ") {
+                let key = line.replacingOccurrences(of: #"0x[0-9A-Fa-f]+|[0-9]+"#, with: "#", options: .regularExpression)
+                let count = seen[key, default: 0]
+                seen[key] = count + 1
+                if count >= repeatsKept { skipped += 1; continue }
+            }
+            flush()
+            out.append(line)
+        }
+        flush()
+        return out
     }
 
     public static func systemInfo() -> [String: String] {
@@ -477,6 +963,9 @@ public struct DiagnosticReport: Sendable {
             out += "\n## Game\n- Name: \(LogRedactor.redact(game.name))\n- Executable: \(LogRedactor.redact(game.executableURL.path))\n"
             out += "- Arguments: \(LogRedactor.redact(ArgumentParser.join(game.arguments)))\n"
             out += "- Graphics (requested): \(game.graphics.backend.displayName), preset \(game.graphics.preset.displayName)\n"
+            if let used = graphicsOfLoggedRun, used != game.graphics.backend.displayName {
+                out += "- Graphics of the run in this log: \(used) (the setting was changed after it)\n"
+            }
             out += "- Custom environment keys: \(game.environment.isEmpty ? "none" : game.environment.keys.sorted().joined(separator: ", "))\n"
         }
         if let runtime {
@@ -487,7 +976,10 @@ public struct DiagnosticReport: Sendable {
         if let prefix {
             out += "\n## Prefix\n- \(LogRedactor.redact(prefix.name)) (\(prefix.origin.rawValue), \(prefix.architecture))\n- Path: \(LogRedactor.redact(prefix.path.path))\n"
         }
-        if let state { out += "\n## Result\n- \(state.summary)\n" }
+        if let state {
+            out += "\n## Result\n- \(state.summary)\n"
+            if state == .closed { out += "- The game ran behind a starter program that had already exited, so its own exit code isn't known. A crash shows under Findings.\n" }
+        }
         if !duringPlay.isEmpty {
             out += "\n## During play\nEvery \(Int(PerformanceRecord.rowSpacing)) s, and when something changed sharply. FPS is measured only while metrics are shown.\n```\n"
             out += duringPlay.joined(separator: "\n") + "\n```\n"
@@ -495,11 +987,11 @@ public struct DiagnosticReport: Sendable {
         out += "\n## Findings\n"
         if findings.isEmpty { out += "- None\n" }
         for f in findings {
-            out += "- **[\(f.severity.rawValue)] \(f.title)**: \(f.detail)"
-            if !f.suggestion.isEmpty { out += " Suggestion: \(f.suggestion)" }
+            out += "- **[\(f.severity.rawValue)] \(LogRedactor.redact(f.title))**: \(LogRedactor.redact(f.detail))"
+            if !f.suggestion.isEmpty { out += " Suggestion: \(LogRedactor.redact(f.suggestion))" }
             out += "\n"
         }
-        out += "\n## Log (last \(logTail.count) lines, redacted)\n```\n\(logTail.joined(separator: "\n"))\n```\n"
+        out += "\n## Log (last \(logTail.count) lines, redacted, repeats left out)\n```\n\(logTail.joined(separator: "\n"))\n```\n"
         return out
     }
 

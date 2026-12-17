@@ -79,6 +79,16 @@ import Testing
         #expect(found.lines.count == 150 && found.lines.last == "line 300")
     }
 
+    @Test func theUnrealGamesOwnLogWinsOverTheCrashReporters() throws {
+        let dir = TempDir()
+        let exe = dir.write("SH2/SHProto/Binaries/Win64/SHProto-Win64-Shipping.exe", Data())
+        let game = dir.write("SH2/SHProto/Saved/Logs/SHProto.log", Data("Fatal error: the reason".utf8))
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-30)], ofItemAtPath: game.path)
+        dir.write("SH2/SHProto/Saved/Logs/CrashReportClient.log", Data("crash reporter".utf8))
+        let found = try #require(GameOwnLog.find(executable: exe, prefix: nil))
+        #expect(found.url.standardizedFileURL == game.standardizedFileURL)
+    }
+
     @Test func aStoreGameFindsTheUnityLogWrittenSinceItStarted() throws {
         let dir = TempDir()
         let steam = dir.write("prefix/drive_c/Program Files (x86)/Steam/steam.exe", Data())

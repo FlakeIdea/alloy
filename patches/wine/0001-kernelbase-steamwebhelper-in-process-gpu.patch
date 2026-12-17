@@ -5,7 +5,8 @@ driver cannot show that, so Steam's sign-in window and library stay black. Appen
 --no-sandbox --in-process-gpu --disable-gpu to the web helper's browser process keeps
 compositing in the process that owns the window and renders in software, the same
 switches Proton gives steamwebhelper.exe. Child processes (--type=...) are left alone;
-Chromium passes them what they need.
+Chromium passes them what they need. Ubisoft Connect's web view (UplayWebCore.exe, also
+Chromium) gets the same: its window stayed blank ("cross-process swapchain not supported").
 
 Applies to the Wine tree in CrossOver's source release (26.3.0). Wine is LGPL 2.1+;
 this patch is under the same licence.
@@ -23,7 +24,7 @@ this patch is under the same licence.
 +    {
 +        const WCHAR *exe = wcsrchr( app_name, '\\' );
 +        exe = exe ? exe + 1 : app_name;
-+        if (!wcsicmp( exe, L"steamwebhelper.exe" ) && !wcsstr( tidy_cmdline, L"--type=" )
++        if ((!wcsicmp( exe, L"steamwebhelper.exe" ) || !wcsicmp( exe, L"UplayWebCore.exe" )) && !wcsstr( tidy_cmdline, L"--type=" )
 +            && !wcsstr( tidy_cmdline, L"--in-process-gpu" ))
 +        {
 +            static const WCHAR extra[] = L" --no-sandbox --in-process-gpu --disable-gpu";

@@ -129,8 +129,14 @@ public enum WineMono {
 
     /// Parses the UTF-16 file name "wine-mono-<version>-x86.msi" and the 64-digit hex checksums in appwiz.cpl.
     static func expectation(fromAppwiz data: Data) -> Expectation? {
+        expectation(fromAppwiz: data, named: "wine-mono-")
+    }
+
+    /// The same for any add-on Wine names there ("wine-gecko-<version>-x86_64.msi").
+    static func expectation(fromAppwiz data: Data, named label: String) -> Expectation? {
         let bytes = [UInt8](data)
-        let prefix: [UInt8] = Array("wine-mono-".utf8).flatMap { [$0, UInt8(0)] }
+        var prefix: [UInt8] = []
+        for byte in label.utf8 { prefix.append(byte); prefix.append(0) }
         guard let start = firstIndex(of: prefix, in: bytes) else { return nil }
         var name = ""
         var i = start
@@ -139,7 +145,7 @@ public enum WineMono {
             i += 2
         }
         guard name.hasSuffix(".msi") else { return nil }
-        var version = String(name.dropFirst("wine-mono-".count).dropLast(".msi".count))
+        var version = String(name.dropFirst(label.count).dropLast(".msi".count))
         if let dash = version.lastIndex(of: "-") { version = String(version[..<dash]) }
         guard !version.isEmpty, version.allSatisfy({ $0.isNumber || $0 == "." }) else { return nil }
         var checksums: Set<String> = []
@@ -171,7 +177,7 @@ public enum WineMono {
     /// Downloads Wine Mono (unless a verified copy is already in `downloads`) and installs it with Wine's own
     /// msiexec. Throws when the download does not match or the install leaves no Mono behind.
     public static func install(into prefix: WinePrefix, runtime: WineRuntime, backend: WineBackend, downloads: URL,
-                               progress: @escaping @Sendable (String) -> Void) async throws {
+                               progress: @Sendable (String) -> Void) async throws {
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
         guard let expected = expectation(for: runtime) else {
             throw AlloyError.downloadFailed("\(runtime.displayName) does not say which Wine Mono version it needs, so .NET support cannot be installed automatically.")
@@ -197,6 +203,79 @@ public enum WineMono {
         let state = session.waitUntilExit(timeout: 900)
         guard isInstalled(in: prefix) else {
             throw AlloyError.downloadFailed("Wine Mono's installer ended (\(state.summary.lowercased())), but .NET support is not in \(prefix.name).")
+        }
+    }
+}
+
+/// Wine Gecko: the browser engine behind Wine's MSHTML, for programs that draw their window as a web page in
+/// Windows' own HTML control. Alloy's engines ship without it. EA's installer is such a program: without Gecko its
+/// window shows the logo and an empty bar and never goes on (measured 17 Dec: 85 s with no text; with Gecko it says
+/// "Checking for updates…" and reaches its first page within two minutes). Wine itself asks to download Gecko in a
+/// small box that is easy to miss. The engine's Wine names the version it works with and pins its SHA-256 in
+/// appwiz.cpl; Alloy downloads that file from WineHQ and accepts it only if it matches.
+public enum WineGecko {
+    /// Approximate download size of one installer, for confirmation text.
+    public static let approximateMegabytes = 55
+
+    /// What the engine's Wine expects for programs of `machine`, read from that side's appwiz.cpl.
+    public static func expectation(for runtime: WineRuntime, machine: PEMachine) -> WineMono.Expectation? {
+        let folder = machine == .x64 ? "x86_64-windows" : "i386-windows"
+        guard let data = try? Data(contentsOf: runtime.root.appendingPathComponent("lib/wine/\(folder)/appwiz.cpl")) else { return nil }
+        return WineMono.expectation(fromAppwiz: data, named: "wine-gecko-")
+    }
+
+    static func downloadURL(_ expected: WineMono.Expectation) -> URL {
+        URL(string: "https://dl.winehq.org/wine/wine-gecko/\(expected.version)/\(expected.fileName)")!
+    }
+
+    /// Gecko's installer puts it under the Windows folder of its own side: system32 for 64-bit programs, syswow64
+    /// for 32-bit ones in a 64-bit environment.
+    public static func isInstalled(_ expected: WineMono.Expectation, in prefix: WinePrefix, machine: PEMachine,
+                                   fileManager: FileManager = .default) -> Bool {
+        let folder = machine == .x64 || prefix.architecture != "win64" ? "system32" : "syswow64"
+        return fileManager.fileExists(atPath: prefix.path
+            .appendingPathComponent("drive_c/windows/\(folder)/gecko/\(expected.version)/wine_gecko").path)
+    }
+
+    /// Downloads Wine Gecko for `machine` (unless a verified copy is already in `downloads`) and installs it with
+    /// Wine's own msiexec. Does nothing when it is there already, or the engine doesn't say which version it wants
+    /// (Wine then asks by itself). Throws when the download fails or doesn't match.
+    public static func install(for machine: PEMachine, into prefix: WinePrefix, runtime: WineRuntime, backend: WineBackend,
+                               downloads: URL, progress: @Sendable (String) -> Void) async throws {
+        guard prefix.isInitialized(), let expected = expectation(for: runtime, machine: machine),
+              !isInstalled(expected, in: prefix, machine: machine) else { return }
+        let fileManager = FileManager.default
+        var msi = WineMono.cachedInstaller(expected, in: downloads)
+        if msi == nil {
+            progress("Downloading Wine Gecko \(expected.version) from WineHQ (\(approximateMegabytes) MB)…")
+            try fileManager.createDirectory(at: downloads, withIntermediateDirectories: true)
+            let target = downloads.appendingPathComponent(expected.fileName)
+            try? fileManager.removeItem(at: target)
+            let temporary: URL
+            do { temporary = try await Downloader.download(downloadURL(expected)) { _ in } } catch {
+                throw AlloyError.downloadFailed("Could not download Wine Gecko from WineHQ: \(error.localizedDescription) Try again, or on another network.")
+            }
+            guard let actual = RuntimeInstaller.sha256(of: temporary), expected.checksums.contains(actual) else {
+                try? fileManager.removeItem(at: temporary)
+                throw AlloyError.downloadFailed("The downloaded Wine Gecko \(expected.version) does not match the checksum the game engine pins, so it was not used.")
+            }
+            try fileManager.moveItem(at: temporary, to: target)
+            msi = target
+        }
+        guard let msi else { return }
+        progress("Installing Wine Gecko \(expected.version) in \(prefix.name)…")
+        let temp = prefix.path.appendingPathComponent("drive_c/windows/temp")
+        try fileManager.createDirectory(at: temp, withIntermediateDirectories: true)
+        let copy = temp.appendingPathComponent(expected.fileName)
+        try? fileManager.removeItem(at: copy)
+        try fileManager.copyItem(at: msi, to: copy)
+        defer { try? fileManager.removeItem(at: copy) }
+        let session = LaunchSession(command: try backend.wineToolCommand(["msiexec", "/i", #"C:\windows\temp\"# + expected.fileName, "/qn"],
+                                                                       prefix: prefix, runtime: runtime), logFile: nil)
+        try session.start()
+        let state = session.waitUntilExit(timeout: 600)
+        guard isInstalled(expected, in: prefix, machine: machine) else {
+            throw AlloyError.downloadFailed("Wine Gecko's installer ended (\(state.summary.lowercased())), but Gecko is not in \(prefix.name).")
         }
     }
 }

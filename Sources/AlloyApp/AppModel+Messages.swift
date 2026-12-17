@@ -50,6 +50,7 @@ extension AppModel {
         nudges.removeAll { $0.id == nudge.id }
         messages.removeAll { $0.id == nudge.id }
         saveMessages()
+        if nudge.kind == .libraryDamaged { damagedLibraryWasSeen() }
         // Play Anyway: the game that was about to start, starts.
         if nudge.kind == .installEngine, !nudge.isRequiredEngine, let game = game(nudge.gameID) { requestLaunch(game); return }
         if nudge.kind == .oldEngines {
@@ -72,11 +73,25 @@ extension AppModel {
         case .missingGame: "Keep in Library"
         case .directX12, .tryD3DMetal, .videoMemory, .alloyEngineFailed, .useAlloyEngine: "Not Now"
         case .installEngine: "Play Anyway"
-        case .crashing, .done: "Dismiss"
+        case .crashing, .libraryDamaged, .done: "Dismiss"
         }
     }
 
-    /// Drops messages about things that are gone: a removed game or environment, a deleted engine, a folder that's back.
+    /// A library entry started using an environment (a game added, or moved into it): a question about deleting that
+    /// environment, on screen or waiting under Messages, is dropped.
+    func dropQuestionsAboutEnvironmentsInUse() {
+        let inUse: (Nudge) -> Bool = { [games] nudge in
+            nudge.kind == .removeEnvironment && !EnvironmentQuestion.users(of: nudge.prefixID, among: games).isEmpty
+        }
+        nudges.removeAll(where: inUse)
+        if messages.contains(where: inUse) {
+            messages.removeAll(where: inUse)
+            saveMessages()
+        }
+    }
+
+    /// Drops messages about things that are gone: a removed game or environment, a deleted engine. (A game's folder
+    /// that's back: `noteMissingGames`.)
     func pruneMessages() {
         let before = messages.count + waitingQuestions.count
         let fm = FileManager.default
@@ -85,10 +100,11 @@ extension AppModel {
             case .oldEngines:
                 return !runtimes.isEmpty && !message.engineIDs.allSatisfy { id in runtimes.contains { $0.id == id } }
             case .removeEnvironment:
-                return prefix(message.prefixID) == nil
+                // Gone, or in use again (a store installed into it again): no longer one to delete.
+                return prefix(message.prefixID) == nil || !EnvironmentQuestion.users(of: message.prefixID, among: games).isEmpty
             case .missingGame:
-                guard let game = game(message.gameID) else { return true }
-                return fm.fileExists(atPath: game.folder.path)
+                // A folder that's back is seen by the look at the folders, off the main thread (`noteMissingGames`).
+                return game(message.gameID) == nil
             case .crashing:
                 return game(message.gameID) == nil
             case .directX12:
@@ -103,6 +119,9 @@ extension AppModel {
                 return game(message.gameID).map { $0.graphics.backend == .dxmt || !mayOfferAlloyEngine($0) } ?? true
             case .installEngine:
                 return true
+            case .libraryDamaged:
+                // Until answered, or until the kept copy is gone.
+                return message.filePath.map { !fm.fileExists(atPath: $0) } ?? true
             case .done:
                 return true
             }

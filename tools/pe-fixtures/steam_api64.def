@@ -1,0 +1,3 @@
+LIBRARY steam_api64.dll
+EXPORTS
+SteamAPI_Init

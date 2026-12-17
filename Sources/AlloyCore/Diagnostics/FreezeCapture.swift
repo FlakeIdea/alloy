@@ -66,6 +66,56 @@ public enum FreezeCapture {
         }
     }
 
+    /// For a report: the backtraces of the thread that waited and the thread holding its lock, from the last capture
+    /// this log mentions ("Saved thread backtraces to …"), at most `limit` lines each. Only those two threads are
+    /// included; the caller redacts the text. Nil when the log has no stuck lock or the capture can't be read.
+    /// (Need for Speed Heat froze while loading, 17 Dec: the backtraces were saved but stayed on the player's Mac.)
+    public static func stuckThreads(inLog lines: [String], home: String = NSHomeDirectory(), limit: Int = 40) -> String? {
+        let wait = try! NSRegularExpression(pattern: #"wait timed out in thread ([0-9a-fA-F]+), blocked by ([0-9a-fA-F]+)"#)
+        var waiting: Int?, holder: Int?, file: String?
+        for line in lines {
+            let range = NSRange(line.startIndex..., in: line)
+            if let m = wait.firstMatch(in: line, range: range),
+               let a = Range(m.range(at: 1), in: line), let b = Range(m.range(at: 2), in: line) {
+                waiting = Int(line[a], radix: 16); holder = Int(line[b], radix: 16)
+            }
+            if let r = line.range(of: "Saved thread backtraces to ") {
+                var path = String(line[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if path.hasPrefix("~/") { path = home + path.dropFirst(1) }
+                file = path
+            }
+        }
+        guard let waiting, let holder, let file, file.hasSuffix(".txt"), file.contains("-threads-"),
+              let text = try? String(contentsOfFile: file, encoding: .utf8) else { return nil }
+        let blocks = threadBlocks(in: text)
+        var out: [String] = []
+        for (thread, role) in [(waiting, "waiting for the lock"), (holder, "holding the lock")] {
+            guard let block = blocks[thread] else { continue }
+            out.append("Thread \(String(format: "%04x", thread)) (\(role)):")
+            out += block.prefix(limit)
+            if block.count > limit { out.append("[… \(block.count - limit) more frames left out …]") }
+            out.append("")
+        }
+        return out.isEmpty ? nil : out.joined(separator: "\n")
+    }
+
+    /// winedbg's "bt all": each thread starts with "Backtracing for thread 0820 in process 0510 (…):".
+    static func threadBlocks(in text: String) -> [Int: [String]] {
+        let header = try! NSRegularExpression(pattern: #"Backtracing for thread ([0-9a-fA-F]+) in process"#)
+        var blocks: [Int: [String]] = [:]
+        var current: Int?
+        for line in text.components(separatedBy: .newlines) {
+            let range = NSRange(line.startIndex..., in: line)
+            if let m = header.firstMatch(in: line, range: range), let r = Range(m.range(at: 1), in: line) {
+                current = Int(line[r], radix: 16)
+                continue
+            }
+            guard let current, !line.trimmingCharacters(in: .whitespaces).isEmpty, line != "Backtrace:" else { continue }
+            blocks[current, default: []].append(line)
+        }
+        return blocks
+    }
+
     final class Budget: @unchecked Sendable {
         private let lock = NSLock()
         private let limit: Int

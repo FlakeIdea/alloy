@@ -51,6 +51,12 @@ import Testing
         cmd = try backend.launchCommand(for: game, prefix: prefix, runtime: dxmt, options: LaunchOptions())
         #expect(cmd.environment["DXMT_ENABLE_NVEXT"] == "1")
         #expect(cmd.environment["D3DM_ENABLE_METALFX"] == nil)
+        // A game Alloy found ships no DLSS isn't told it has an NVIDIA GPU (Persona 5 Royal crashed so); one with DLSS is.
+        cmd = try backend.launchCommand(for: game, prefix: prefix, runtime: dxmt, options: LaunchOptions(gameShipsDLSS: false))
+        #expect(cmd.environment["DXMT_ENABLE_NVEXT"] == nil)
+        cmd = try backend.launchCommand(for: game, prefix: prefix, runtime: dxmt, options: LaunchOptions(gameShipsDLSS: true))
+        #expect(cmd.environment["DXMT_ENABLE_NVEXT"] == "1")
+        #expect(MetalFXDLSS.shipsDLSS([.frameGeneration]) && !MetalFXDLSS.shipsDLSS([.amdFidelityFX]) && !MetalFXDLSS.shipsDLSS([]))
         // A runtime without an NGX shim never gets the switch.
         game.graphics.backend = .wined3dOpenGL
         cmd = try backend.launchCommand(for: game, prefix: prefix, runtime: makeFakeRuntime(in: dir), options: LaunchOptions())
@@ -151,6 +157,9 @@ import Testing
         #expect(choice.backend == .dxmt && choice.forceDX11 && choice.dlss)
         let plain = GraphicsDefaults.choose(traits: GameTraits(usage: [.d3d11], machine: .x64), runtimes: [dxmt],
                                             preferredRuntime: nil, backend: backend)
+        // The same rule for store games, applied once their files are scanned (Jusant came from Steam with it off).
+        #expect(GraphicsDefaults.forcesDX11(unreal, on: .dxmt) && !GraphicsDefaults.forcesDX11(unreal, on: .d3dMetal))
+        #expect(!GraphicsDefaults.forcesDX11(GameTraits(usage: [.d3d11], machine: .x64, isUnreal: true), on: .dxmt))
         // MetalFX scaling is on by default wherever the path has it, DLSS files or not.
         #expect(plain.backend == .dxmt && !plain.forceDX11 && plain.dlss)
     }
@@ -192,8 +201,9 @@ import Testing
         graphics.dlss = true
         let fg = GameTraits(usage: [.d3d12], machine: .x64, dlss: [.upscaling, .frameGeneration])
         #expect(FrameGeneration.status(traits: fg, graphics: graphics, capabilities: caps, d3dMetal4Installed: true) == .available)
+        // Force DirectX 11 isn't used on D3DMetal, so it doesn't stop frame generation there.
         graphics.forceDX11 = true
-        #expect(FrameGeneration.status(traits: fg, graphics: graphics, capabilities: caps, d3dMetal4Installed: true) == .switchAvailable)
+        #expect(FrameGeneration.status(traits: fg, graphics: graphics, capabilities: caps, d3dMetal4Installed: true) == .available)
         graphics.forceDX11 = false
         graphics.backend = .dxmt
         #expect(FrameGeneration.status(traits: fg, graphics: graphics, capabilities: caps, d3dMetal4Installed: false) == .needsD3DMetal4)

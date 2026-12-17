@@ -85,12 +85,23 @@ import Testing
 @Suite(.serialized) struct PerformanceRecordWatchTests {
     @Test func hudLinesFeedTheRecordAndStayOutOfTheLog() throws {
         let hud = "metal-HUD: 1,0,0" + String(repeating: ",20.0,1.0", count: 50)
-        let script = "for i in 1 2 3 4 5 6; do echo '\(hud)' >&2; echo plain; sleep 0.25; done"
-        let session = LaunchSession(command: LaunchCommand(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script]),
+        // After its lines the program runs on until the test lets it close (a file appears): the record is only
+        // written while the program runs, and on a busy Mac its first sample can come later than the 1.5 seconds the
+        // lines take. A program that had closed by then got no row (about 1 run in 8 beside the other tests).
+        let dir = TempDir()
+        let close = dir.url.appendingPathComponent("close")
+        let script = "for i in 1 2 3 4 5 6; do echo '\(hud)' >&2; echo plain; sleep 0.25; done; while [ ! -e \"$0\" ]; do sleep 0.05; done"
+        let session = LaunchSession(command: LaunchCommand(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script, close.path]),
                                     logFile: nil)
         PerformanceRecord.watch(session, prefix: nil, every: 0.5, rowSpacing: 0.5)
         try session.start()
-        session.waitUntilExit(timeout: 15)
+        func rowWritten() -> Bool {
+            session.lines.contains { $0.text.hasPrefix("[Alloy] Performance ") && $0.text.contains("50 FPS (GPU 1.0 ms, slowest frame 20 ms)") }
+        }
+        let deadline = Date().addingTimeInterval(60)
+        while !rowWritten(), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        FileManager.default.createFile(atPath: close.path, contents: nil)
+        session.waitUntilExit(timeout: 30)
         let text = session.lines.map(\.text)
         // Alloy's own "Starting sh -c …" line quotes the script.
         #expect(!session.lines.contains { $0.stream != .alloy && $0.text.contains("metal-HUD") })

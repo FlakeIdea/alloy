@@ -90,6 +90,11 @@ struct SteamAppInfoTests {
                                           launch("Main.exe", type: "default")])?.executable == "Main.exe")
         #expect(SteamDirectLaunch.choose([launch("Beta.exe", beta: "beta"), launch("Game.app", os: ["macos"])]) == nil)
         #expect(SteamDirectLaunch.choose([launch("bin\\win64\\Game.exe", os: [])])?.executable == "bin\\win64\\Game.exe")
+        // A 32-bit entry listed first gives way to the 64-bit one, as on 64-bit Windows.
+        var old = launch("Game32.exe"); old.osarch = "32"
+        var new = launch("Game64.exe"); new.osarch = "64"
+        #expect(SteamDirectLaunch.choose([old, new])?.executable == "Game64.exe")
+        #expect(SteamDirectLaunch.choose([old])?.executable == "Game32.exe")
     }
 
     @Test func splitsArguments() {
@@ -170,5 +175,107 @@ struct SteamAppInfoTests {
         let direct = try #require(SteamDirectLaunch.directGame(for: entry, steamFolder: steam, apps: apps))
         #expect(direct.game.executableURL.lastPathComponent == "Game.exe")
         #expect(direct.launch.arguments == "-play")
+    }
+
+    /// A Steam library with one game folder and its manifest.
+    private func library(appID: UInt32, folder: String, files: [String], manifestExtra: String = "") throws -> (steam: URL, entry: Game) {
+        let steam = FileManager.default.temporaryDirectory.appendingPathComponent("steam-\(UUID().uuidString)")
+        let game = steam.appendingPathComponent("steamapps/common/\(folder)")
+        for file in files {
+            let url = game.appendingPathComponent(file)
+            // A name ending in "/" is a folder.
+            try FileManager.default.createDirectory(at: file.hasSuffix("/") ? url : url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !file.hasSuffix("/") { try Data().write(to: url) }
+        }
+        try "\"AppState\"\n{\n\t\"appid\"\t\t\"\(appID)\"\n\t\"installdir\"\t\t\"\(folder)\"\n\(manifestExtra)}\n"
+            .write(to: steam.appendingPathComponent("steamapps/appmanifest_\(appID).acf"), atomically: true, encoding: .utf8)
+        return (steam, Game(name: folder, folder: steam, executableRelativePath: "steam.exe", prefixID: UUID(),
+                            arguments: ["steam://rungameid/\(appID)"]))
+    }
+
+    private func entry(_ executable: String, arguments: String = "", type: String = "", workingDirectory: String = "",
+                       betaKey: String = "") -> SteamAppInfo.Launch {
+        SteamAppInfo.Launch(executable: executable, arguments: arguments, type: type, oslist: ["windows"],
+                            workingDirectory: workingDirectory, betaKey: betaKey, needsDLC: false)
+    }
+
+    /// Half-Life 2 in Steam's cache on 17 December: every Windows entry names a branch, the ordinary one as "default".
+    /// Read as a beta, that left the game with no entry, so Steam started it without the game's settings.
+    @Test func theOrdinaryBranchIsNotABeta() throws {
+        let (steam, game) = try library(appID: 220, folder: "Half-Life 2", files: ["hl2.exe", "bin/"])
+        defer { try? FileManager.default.removeItem(at: steam) }
+        let launches = [entry("hl2.exe", arguments: "-steam -game hl2_complete", workingDirectory: "bin", betaKey: "default"),
+                        entry("hl2.exe", arguments: "-steam -game hl2", workingDirectory: "bin", betaKey: "steam_legacy")]
+        let apps: [UInt32: SteamAppInfo] = [220: SteamAppInfo(appID: 220, oslist: ["windows"], installDirectory: "Half-Life 2", launches: launches)]
+        let direct = try #require(SteamDirectLaunch.directGame(for: game, steamFolder: steam, apps: apps))
+        #expect(direct.launch.arguments == "-steam -game hl2_complete")
+        #expect(SteamDirectLaunch.ranked(launches).count == 1)
+        #expect(SteamDirectLaunch.ranked(launches, activeBeta: "public").map(\.arguments) == ["-steam -game hl2_complete"])
+        // A real beta's entry is still left alone, unless the game is installed from that beta.
+        #expect(SteamDirectLaunch.ranked([entry("a.exe", betaKey: "experimental")]).isEmpty)
+        #expect(SteamDirectLaunch.ranked(launches, activeBeta: "steam_legacy").map(\.arguments) == ["-steam -game hl2"])
+    }
+
+    @Test func theBranchTheGameIsInstalledFromIsReadFromItsManifest() throws {
+        let (steam, game) = try library(appID: 220, folder: "Half-Life 2", files: ["hl2.exe"],
+                                        manifestExtra: "\t\"UserConfig\"\n\t{\n\t\t\"BetaKey\"\t\t\"steam_legacy\"\n\t}\n")
+        defer { try? FileManager.default.removeItem(at: steam) }
+        let launches = [entry("hl2.exe", arguments: "-new", betaKey: "default"), entry("hl2.exe", arguments: "-old", betaKey: "steam_legacy")]
+        let apps: [UInt32: SteamAppInfo] = [220: SteamAppInfo(appID: 220, oslist: ["windows"], installDirectory: "Half-Life 2", launches: launches)]
+        #expect(try #require(SteamDirectLaunch.directGame(for: game, steamFolder: steam, apps: apps)).launch.arguments == "-old")
+    }
+
+    /// Portal in Steam's cache: `hl2.exe` started in `bin`. An entry with a folder to start in was refused outright.
+    @Test func aLaunchThatNamesAFolderToStartInIsUsedWhenTheFolderIsThere() throws {
+        let (steam, game) = try library(appID: 400, folder: "Portal", files: ["hl2.exe", "bin/"])
+        defer { try? FileManager.default.removeItem(at: steam) }
+        let folder = steam.appendingPathComponent("steamapps/common/Portal")
+        let launch = entry("hl2.exe", arguments: "-game portal -steam", workingDirectory: "bin")
+        let apps: [UInt32: SteamAppInfo] = [400: SteamAppInfo(appID: 400, oslist: ["windows"], installDirectory: "Portal", launches: [launch])]
+        let direct = try #require(SteamDirectLaunch.directGame(for: game, steamFolder: steam, apps: apps))
+        #expect(direct.game.executableURL.lastPathComponent == "hl2.exe")
+        #expect(SteamDirectLaunch.workingFolder(of: direct.launch, gameFolder: folder)?.standardizedFileURL
+                == folder.appendingPathComponent("bin").standardizedFileURL)
+        // Windows separators, as Steam writes them.
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Binaries/Win32"), withIntermediateDirectories: true)
+        #expect(SteamDirectLaunch.workingFolder(of: entry("a.exe", workingDirectory: "Binaries\\Win32"), gameFolder: folder)?.lastPathComponent == "Win32")
+        // No folder named: the program's own folder is used, as before.
+        #expect(SteamDirectLaunch.workingFolder(of: entry("hl2.exe"), gameFolder: folder) == nil)
+        // A folder that isn't there, one outside the game's folder and a file are not used, and the game is left to Steam.
+        for bad in ["missing", "..", "../..", "bin/../../..", "/tmp", "C:\\Windows", "hl2.exe"] {
+            let named = entry("hl2.exe", workingDirectory: bad)
+            #expect(SteamDirectLaunch.workingFolder(of: named, gameFolder: folder) == nil, "\(bad)")
+            let refused: [UInt32: SteamAppInfo] = [400: SteamAppInfo(appID: 400, oslist: ["windows"], installDirectory: "Portal", launches: [named])]
+            #expect(SteamDirectLaunch.directGame(for: game, steamFolder: steam, apps: refused) == nil, "\(bad)")
+        }
+    }
+
+    @Test func theLogCanSayWhyAlloyLeavesAGameToSteam() throws {
+        let (steam, game) = try library(appID: 400, folder: "Portal", files: ["hl2.exe"])
+        defer { try? FileManager.default.removeItem(at: steam) }
+        func refusal(_ apps: [UInt32: SteamAppInfo], _ entry: Game = game) -> SteamDirectLaunch.Refusal? {
+            if case .failure(let r) = SteamDirectLaunch.directGameOrRefusal(for: entry, steamFolder: steam, apps: apps) { return r }
+            return nil
+        }
+        func app(_ launches: [SteamAppInfo.Launch], id: UInt32 = 400, folder: String = "Portal") -> [UInt32: SteamAppInfo] {
+            [id: SteamAppInfo(appID: id, oslist: ["windows"], installDirectory: folder, launches: launches)]
+        }
+        #expect(refusal(app([entry("hl2.exe")])) == nil)
+        #expect(refusal([:]) == .cacheUnreadable)
+        #expect(refusal(app([entry("x.exe")], id: 7)) == .notInCache)
+        #expect(refusal(app([])) == .noWindowsLaunch)
+        #expect(refusal(app([entry("hl2.exe", type: "vr"), entry("hl2.sh")])) == .noWindowsLaunch)
+        #expect(refusal(app([entry("other.exe")])) == .programNotInstalled)
+        var plain = game
+        plain.arguments = []
+        #expect(refusal(app([entry("hl2.exe")]), plain) == .notASteamGame)
+        // A game Steam's cache knows but whose folder nothing names.
+        var noManifest = game
+        noManifest.arguments = ["steam://rungameid/9"]
+        #expect(refusal(app([entry("hl2.exe")], id: 9, folder: ""), noManifest) == .noFolder)
+        // Each reason finishes the log's sentence in plain words.
+        for r in [SteamDirectLaunch.Refusal.notASteamGame, .cacheUnreadable, .notInCache, .noFolder, .noWindowsLaunch, .programNotInstalled] {
+            #expect(!r.reason.isEmpty && !r.reason.hasSuffix("."))
+        }
     }
 }

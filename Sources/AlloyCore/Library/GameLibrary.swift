@@ -10,9 +10,28 @@ public final class GameLibrary {
     public private(set) var games: [Game]
     private let store: JSONFileStore<Document>
 
+    /// The library file was there but couldn't be read, so the list starts empty. The damaged file is kept as a copy
+    /// beside it (`copy`) and the app tells the person; before, the next change wrote the empty list over it and
+    /// nothing was said.
+    public struct Damage: Equatable, Sendable {
+        public let copy: URL?
+    }
+    public private(set) var damage: Damage?
+    public var fileURL: URL { store.fileURL }
+
     public init(fileURL: URL) {
         store = JSONFileStore(fileURL: fileURL)
-        games = store.load(default: Document()).games
+        let loaded = store.loadNotingDamage(default: Document())
+        games = loaded.value.games
+        damage = loaded.damage.map { Damage(copy: $0.copy) }
+    }
+
+    /// The person has been told about the damaged file: the list as it is now becomes the library file, so the next
+    /// launch reads it and doesn't report the same damage again. The copy of the damaged file stays.
+    public func acknowledgeDamage() throws {
+        guard damage != nil else { return }
+        try persist()
+        damage = nil
     }
 
     public func add(_ game: Game) throws {
@@ -35,7 +54,27 @@ public final class GameLibrary {
     public func game(id: UUID) -> Game? { games.first { $0.id == id } }
 
     private func persist() throws {
+        // A damaged file is only written over once a copy of it exists (the copy made at load can fail: a full disk).
+        if let damage, damage.copy == nil, FileManager.default.fileExists(atPath: store.fileURL.path) {
+            let copy = store.fileURL.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))")
+            do { try FileManager.default.copyItem(at: store.fileURL, to: copy) } catch {
+                throw AlloyError.persistenceFailed("The library file is damaged and Alloy couldn't keep a copy of it, so it was left as it is: \(error.localizedDescription)")
+            }
+            self.damage = Damage(copy: copy)
+        }
         try store.save(Document(games: games))
+    }
+}
+
+extension GameLibrary.Damage {
+    public static let title = "Your game library couldn't be read"
+
+    /// What the person is told, once: what happened, that nothing else was touched, and where the damaged file is.
+    public var message: String {
+        let kept = copy.map { "Alloy kept the damaged file as “\($0.lastPathComponent)”, next to the library file." }
+            ?? "Alloy couldn't keep a copy of the damaged file, so it leaves the file as it is until it can."
+        return "The file that lists your games is damaged, so the library is empty. Nothing else was touched: your "
+            + "games, their environments and their saves are still on this Mac. \(kept) Add your games again to play them."
     }
 }
 
@@ -49,7 +88,10 @@ public enum ExecutableScanner {
 
     static let ignoredNames = ["unins", "uninstall", "setup", "vc_redist", "vcredist", "dxsetup", "dxwebsetup",
                                "crashreport", "unrealcefsubprocess", "ue4prereqsetup", "ueprereqsetup",
-                               "easyanticheat", "dotnet", "redist", "updater", "crashpad", "cefsharp"]
+                               "easyanticheat", "dotnet", "redist", "updater", "crashpad", "cefsharp",
+                               // UnityCrashHandler64.exe tied with the game and won by the alphabet for valheim.exe,
+                               // VRising.exe and every game after "Uni" (17 Dec).
+                               "crashhandler", "crashsender", "bugreport", "install"]
 
     public static func scan(folder: URL, maxDepth: Int = 6, fileManager: FileManager = .default) -> [Candidate] {
         let base = folder.standardizedFileURL.resolvingSymlinksInPath()
@@ -67,7 +109,22 @@ public enum ExecutableScanner {
             results.append(Candidate(relativePath: relative, score: score(relative, depth: depth, machine: machine),
                                      machine: machine))
         }
-        return results.sorted { $0.score != $1.score ? $0.score > $1.score : $0.relativePath < $1.relativePath }
+        return preferringVulkanTwins(results).sorted { $0.score != $1.score ? $0.score > $1.score : $0.relativePath < $1.relativePath }
+    }
+
+    /// A game that ships two programs, "DOOMx64.exe" for OpenGL and "DOOMx64vk.exe" for Vulkan: the Vulkan one goes
+    /// first. macOS stops at OpenGL 4.1, below what such games ask for (DOOM, 17 Dec: closed with code 1 three
+    /// times), while Vulkan runs through MoltenVK. Not tested with the game.
+    static func preferringVulkanTwins(_ candidates: [Candidate]) -> [Candidate] {
+        var out = candidates
+        let byPath = Dictionary(candidates.map { ($0.relativePath.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+        for (index, candidate) in candidates.enumerated() {
+            let lower = candidate.relativePath.lowercased()
+            guard lower.hasSuffix("vk.exe"), let plain = byPath[String(lower.dropLast(6)) + ".exe"],
+                  candidate.score <= plain.score else { continue }
+            out[index].score = plain.score + 1
+        }
+        return out
     }
 
     static func score(_ relativePath: String, depth: Int, machine: PEMachine?) -> Int {

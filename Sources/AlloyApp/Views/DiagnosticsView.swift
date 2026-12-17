@@ -78,6 +78,7 @@ private struct SendDiagnosticsCard: View {
     @State private var note = ""
     @State private var hidden = false
     @State private var preview: String?
+    @State private var confirmingCheckedRun = false
 
     var body: some View {
         if !hidden {
@@ -92,6 +93,30 @@ private struct SendDiagnosticsCard: View {
                             .font(.callout).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
+                }
+                if model.settings.sendAdvancedDiagnostics {
+                    // Said here too: with the switch on, Send carries far more than the lines above describe.
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Advanced diagnostics is on").font(.callout.weight(.semibold))
+                            Text("This report also carries the complete logs of the game's recent runs, the names and sizes of the files in its folder, and every setting. Preview shows all of it. Turn it off in Settings.")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 12)
+                        Button("Run Once With Checks…") { confirmingCheckedRun = true }
+                            .secondaryAction()
+                            .disabled(model.state(of: game.id).isRunning)
+                            .help(AdvancedDiagnostics.checkedRunExplanation)
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.accent.opacity(0.08)))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.accent.opacity(0.25)))
+                    .alert("Run \(game.name) once with checks?", isPresented: $confirmingCheckedRun) {
+                        Button("Run and Send") { model.runWithChecks(game) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(AdvancedDiagnostics.checkedRunExplanation)
+                    }
                 }
                 switch model.diagnosticsSent[game.id] {
                 case .sending?:
@@ -115,7 +140,21 @@ private struct SendDiagnosticsCard: View {
                     HStack {
                         Button("Not Now") { withAnimation(.snappy) { hidden = true } }.secondaryAction()
                         Spacer()
-                        Button("Preview") { preview = model.supportReport(for: game, note: note).body }.secondaryAction()
+                        Button("Preview") {
+                            if model.settings.sendAdvancedDiagnostics {
+                                // Everything that would be sent, read off the main thread.
+                                Task {
+                                    let body = await model.advancedSupportReport(for: game, note: note, checkedRun: false).body
+                                    // A report of this size is too much text for the window to lay out at once.
+                                    let shown = 150_000
+                                    preview = body.count > shown
+                                        ? String(body.prefix(shown)) + "\n\n[… \(body.count - shown) more characters are sent too: the rest of the file list and the complete logs. Export Diagnostic Report… does not include them; they are only in what is sent.]"
+                                        : body
+                                }
+                            } else {
+                                preview = model.supportReport(for: game, note: note).body
+                            }
+                        }.secondaryAction()
                         Button("Send to Alloy") { model.sendDiagnostics(for: game, note: note) }.primaryAction()
                     }
                 }

@@ -49,7 +49,16 @@ public enum StoreGameHome {
 public enum LauncherSkip {
     static let steamArguments: [UInt32: [String]] = [
         1091500: ["--launcher-skip"],   // Cyberpunk 2077
+        292030: ["--launcher-skip"],    // The Witcher 3: Wild Hunt
     ]
+
+    /// CD Projekt's REDprelauncher, when a game is added by that program: it takes the same argument, and starts the
+    /// game it is set up for (The Witcher 3's launcher-configuration.json picks DirectX 11 or 12) without the launcher.
+    public static func arguments(forProgram program: URL, current: [String]) -> [String] {
+        guard program.lastPathComponent.lowercased() == "redprelauncher.exe",
+              !current.contains(where: { $0.lowercased() == "--launcher-skip" }) else { return [] }
+        return ["--launcher-skip"]
+    }
 
     /// Arguments to add when starting the Steam app `appID`.
     public static func arguments(forSteamApp appID: UInt32) -> [String] { steamArguments[appID] ?? [] }

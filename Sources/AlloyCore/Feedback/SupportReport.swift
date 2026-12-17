@@ -15,19 +15,26 @@ public struct SupportReport: Codable, Equatable, Sendable {
     public var body: String
     /// Lets Flake reply under Messages; only this Mac keeps it (`SupportReplies.newKey()`).
     public var replyKey: String?
+    /// True for a report sent with "Send advanced diagnostics" on (`AdvancedDiagnostics`): the service takes a longer
+    /// one. Left out of the usual report, which is sent exactly as before.
+    public var advanced: Bool?
 
-    public init(game: String, alloyVersion: String, note: String, body: String, replyKey: String? = nil) {
+    public init(game: String, alloyVersion: String, note: String, body: String, replyKey: String? = nil, advanced: Bool = false) {
         self.replyKey = replyKey
+        self.advanced = advanced ? true : nil
         self.game = String(game.prefix(200))
         self.alloyVersion = String(alloyVersion.prefix(40))
         self.note = String(LogRedactor.redact(note).prefix(4000))
         var text = body
         // Keeps the start (settings, findings) and the end of the log when a report is very long.
-        if text.utf8.count > Self.maxBytes - 10_000 {
+        let limit = advanced ? AdvancedDiagnostics.maxBytes : Self.maxBytes
+        if text.utf8.count > limit - 10_000 {
             // Cut by bytes, as the limit is: by characters a log with other alphabets came out up to three times over.
+            // An advanced report keeps more of its start: the settings and the file list come before the logs.
             let bytes = Array(text.utf8)
-            let head = String(decoding: bytes.prefix(60_000), as: UTF8.self)
-            let tail = String(decoding: bytes.suffix(Self.maxBytes - 80_000), as: UTF8.self)
+            let start = advanced ? 400_000 : 60_000
+            let head = String(decoding: bytes.prefix(start), as: UTF8.self)
+            let tail = String(decoding: bytes.suffix(limit - start - 20_000), as: UTF8.self)
             text = head + "\n\n[… middle of the log left out …]\n\n" + tail
         }
         self.body = text
@@ -67,8 +74,8 @@ public struct SupportReport: Codable, Equatable, Sendable {
         out += "\n## Mac\n"
         for (k, v) in macDetails().sorted(by: { $0.key < $1.key }) { out += "- \(k): \(v)\n" }
         if let traits {
-            out += "\n## Game files\n- DirectX: \(traits.usage)\n- Architecture: \(traits.machine.rawValue)\n"
-            out += "- Unreal Engine: \(traits.isUnreal ? "yes" : "no")\n- Upscalers found: \(describe(traits.dlss))\n"
+            out += "\n## Game files\n- DirectX: \(traits.vulkanOnly ? "not used (a Vulkan game: runs through MoltenVK)" : "\(traits.usage)")\n- Architecture: \(traits.machine.rawValue)\n"
+            out += "- Unreal Engine: \(traits.isUnreal ? "yes" : "no")\n- Unity: \(traits.isUnity ? "yes" : "no")\n- Upscalers found: \(describe(traits.dlss))\n"
         }
         if let graphics, let data = try? JSONEncoder.sorted.encode(graphics), let json = String(data: data, encoding: .utf8) {
             out += "\n## Graphics settings\n```json\n\(LogRedactor.redact(json))\n```\n"

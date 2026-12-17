@@ -34,9 +34,12 @@ public enum LogLevel: String, Codable, CaseIterable, Sendable {
     /// Value for `WINEDEBUG`. Verbose adds DLL-load tracing, useful for missing-DLL diagnosis but slow.
     public var wineDebug: String {
         switch self {
-        case .errors: return "-all,err+all"
-        case .standard: return "fixme-all"
-        case .verbose: return "fixme-all,+loaddll,+seh"
+        // trace+msgbox: Wine then writes the text of every message box a program shows, which is how a game says
+        // why it won't start ("No compatible graphics device found", "DirectX 12 is not supported on your system").
+        // Before, those words never reached the log and such exits stayed unexplained (`DiagnosticService.gameMessage`).
+        case .errors: return "-all,err+all,trace+msgbox"
+        case .standard: return "fixme-all,trace+msgbox"
+        case .verbose: return "fixme-all,trace+msgbox,+loaddll,+seh"
         }
     }
 
@@ -64,9 +67,23 @@ public struct LaunchOptions: Sendable {
     /// Alloy's frame generation loader, for games that have it on (`AlloyFrameGeneration`) and to name the engine in the
     /// Metal HUD wherever the HUD is loaded (`MetricsHUD.engineName`); nil where there is none.
     public var frameGenerationLibrary: URL?
+    /// cnc-ddraw for DirectDraw games (`CncDDraw`); nil where there is none.
+    public var cncDDrawFolder: URL?
+    /// Whether the game ships NVIDIA DLSS (`DLSSUsage`); nil when Alloy hasn't looked. Only such a game is told it has
+    /// an NVIDIA GPU: games without DLSS then take NVIDIA-only paths (NVAPI calls, vendor checks) that crash on a Mac.
+    public var gameShipsDLSS: Bool?
+    /// Whether this macOS has what the engine's own Direct3D 12 needs (`DirectX12OnAlloy`).
+    public var directX12OnEngine: Bool = DirectX12OnAlloy.systemAllows()
+    /// A test run the person asked for with advanced diagnostics on: Apple's graphics checks and extra error logging
+    /// (`AdvancedDiagnostics.checkedRunEnvironment`). Slower than normal play.
+    public var checkedRun = false
     public init(logLevel: LogLevel = .standard, displayRefreshRate: Int = DisplayInfo.refreshRate(), loadMetricsHUD: Bool = false,
                 shaderCacheDirectory: URL? = nil, metalGuardLibrary: URL? = MetalGuard.bundledLibrary, steamOverlay: Bool = false,
-                frameGenerationLibrary: URL? = AlloyFrameGeneration.bundledLibrary) {
+                frameGenerationLibrary: URL? = AlloyFrameGeneration.bundledLibrary, cncDDrawFolder: URL? = CncDDraw.bundledFolder,
+                gameShipsDLSS: Bool? = nil, checkedRun: Bool = false) {
+        self.checkedRun = checkedRun
+        self.gameShipsDLSS = gameShipsDLSS
+        self.cncDDrawFolder = cncDDrawFolder
         self.frameGenerationLibrary = frameGenerationLibrary
         self.steamOverlay = steamOverlay
         self.logLevel = logLevel

@@ -24,6 +24,15 @@ import Testing
         // The 64-bit launcher wins once it is there.
         dir.write("prefix/drive_c/Program Files (x86)/Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe", PEFixture.make())
         #expect(StoreInstaller.executable(of: .epic, in: prefix)?.path.hasSuffix("Win64/EpicGamesLauncher.exe") == true)
+        // Epic's current installer (20.x) uses Program Files, not Program Files (x86).
+        let current = TempDir()
+        let fresh = makeInitializedPrefix(in: current)
+        current.write("prefix/drive_c/Program Files/Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe", PEFixture.make())
+        #expect(StoreInstaller.executable(of: .epic, in: fresh)?.path.hasSuffix("drive_c/Program Files/Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe") == true)
+        // A download the server cut short is refused.
+        #expect(StoreInstaller.isComplete(size: 264_237_056, expected: 264_237_056))
+        #expect(!StoreInstaller.isComplete(size: 131_160_888, expected: 264_237_056))
+        #expect(StoreInstaller.isComplete(size: 5, expected: -1) && !StoreInstaller.isComplete(size: 0, expected: -1))
 
         let entry = StoreInstaller.libraryEntry(.epic, executable: epic, prefix: prefix, graphics: GraphicsConfiguration(backend: .dxmt))
         #expect(entry.name == "Epic Games" && entry.arguments == ["-SkipBuildPatchPrereq"] && entry.prefixID == prefix.id)

@@ -10,7 +10,8 @@
 #
 # Licence texts must travel with the binaries (LGPL and Apache-2.0 require it). They are collected into licenses/ from:
 #   ALLOY_SOURCES_TARBALL  CrossOver's crossover-sources-<version>.tar.gz the runtime was built from
-#   ALLOY_WINE_WORK        the work folder patch-wine-runtime.sh used (GLib's libffi, pcre2 and proxy-libintl)
+#   ALLOY_WINE_WORK        the work folder patch-wine-runtime.sh used (GLib's libffi, pcre2 and proxy-libintl,
+#                          FFmpeg and gst-libav)
 #   ALLOY_EXTRA_LICENSES   a folder copied as is, for the rest; DXMT's LICENSE (from its source archive) goes here
 set -eu
 [ $# -ge 4 ] || { sed -n 2,14p "$0"; exit 2; }
@@ -69,6 +70,19 @@ for sp in libffi proxy-libintl pcre2; do
   files=("$subprojects/$sp"*/(COPYING*|LICENSE*|LICENCE*)(N-.))
   if [ ${#files} -gt 0 ]; then mkdir -p "$lic/$sp"; cp -L "${files[@]}" "$lic/$sp/"; else missing+=("$sp (set ALLOY_WINE_WORK)"); fi
 done
+# The WMA decoder, when the runtime has it: FFmpeg (LGPL-2.1 or later as build-gstreamer.sh configures it) and
+# GStreamer's gst-libav (LGPL-2.1 or later).
+if [ -f "$src/wine/lib/gstreamer-1.0/libgstlibav.dylib" ]; then
+  ff=("${ALLOY_WINE_WORK:-$HOME/Library/Caches/Alloy/wine-runtime-patch}"/gstreamer/ffmpeg-src/(COPYING.LGPLv2.1|LICENSE.md)(N-.))
+  av=("$subprojects"/gst-libav/COPYING(N-.))
+  if [ ${#ff} -eq 2 ] && [ ${#av} -eq 1 ]; then
+    mkdir -p "$lic/ffmpeg" "$lic/gst-libav"; cp -L "${ff[@]}" "$lic/ffmpeg/"; cp -L "${av[@]}" "$lic/gst-libav/"
+  else missing+=("FFmpeg and gst-libav (set ALLOY_WINE_WORK)"); fi
+fi
+# SDL2 (zlib), which patch-wine-runtime.sh downloads and builds for winebus.
+sdl_licence=("${ALLOY_WINE_WORK:-$HOME/Library/Caches/Alloy/wine-runtime-patch}"/sources/SDL2-*/LICENSE.txt(N-.))
+if [ ${#sdl_licence} -gt 0 ]; then mkdir -p "$lic/sdl2"; cp -L "${sdl_licence[1]}" "$lic/sdl2/"
+elif [ -f "$src/wine/lib/libSDL2-2.0.0.dylib" ]; then missing+=("SDL2 (set ALLOY_WINE_WORK)"); fi
 if [ -n "${ALLOY_EXTRA_LICENSES:-}" ]; then
   cp -R "$ALLOY_EXTRA_LICENSES/" "$lic/"
 else
@@ -96,7 +110,8 @@ archive="$out/$folder.tar.xz"
 echo "Compressing to $archive…"
 installed=$(( $(du -sk "$stage/$folder" | awk '{print $1}') * 1024 ))
 # tar records each file's owner by name; a neutral one keeps the account name out of the package too.
-tar -C "$stage" --uid 0 --gid 0 --uname alloy --gname alloy --options xz:compression-level=6,xz:threads=0 \
+# Level 9 (64 MB dictionary): about 50 MB less to download than level 6 for this folder; unpacking needs 65 MB of memory.
+COPYFILE_DISABLE=1 tar -C "$stage" --uid 0 --gid 0 --uname alloy --gname alloy --options xz:compression-level=9,xz:threads=0 \
   -cJf "$archive" "$folder"
 sha=$(shasum -a 256 "$archive" | awk '{print $1}')
 bytes=$(stat -f %z "$archive")
@@ -110,7 +125,7 @@ except FileNotFoundError:
     manifest = {"formatVersion": 1, "runtimes": []}
 entry = {"id": pid, "name": name, "version": version, "url": file, "sha256": sha,
          "downloadBytes": int(size), "installedBytes": int(installed),
-         "summary": "Wine with DXMT (DirectX 10, 11 and 12 to Metal), MetalFX upscaling, frame generation and video playback."}
+         "summary": "Wine with DXMT (DirectX 10, 11 and 12 to Metal), MetalFX upscaling, frame generation, video playback and controllers through SDL2."}
 manifest["runtimes"] = [entry] + [r for r in manifest["runtimes"] if r["id"] != pid]
 json.dump(manifest, open(path, "w"), indent=2)
 PY

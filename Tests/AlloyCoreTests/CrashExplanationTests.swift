@@ -27,6 +27,10 @@ import Testing
         #expect(lost.map(\.kind) == [.graphicsDeviceLost])
         #expect(DiagnosticService.analyze(log: "err:virtual:allocate_virtual_memory out of memory for allocation, base (nil) size 40000000").first?.kind == .outOfMemory)
         #expect(DiagnosticService.analyze(log: "err:virtual:allocate_virtual_memory out of memory for allocation", exitState: .exited(code: 0)).isEmpty)
+        // Deadlock's start: Wine's probe for ever smaller reservations, then the game plays on for a minute.
+        let probe = (0..<12).map { "0ad8:err:virtual:allocate_virtual_memory out of memory for allocation, base 0x0 size \(String(0x8000_0000 >> $0, radix: 16))" }
+        let played = probe + (0..<40).map { "info:  line \($0) of the game playing" } + ["[Alloy] Stopped (signal 15)"]
+        #expect(!DiagnosticService.analyze(log: played.joined(separator: "\n"), exitState: .terminatedBySignal(15)).contains { $0.kind == .outOfMemory })
         #expect(DiagnosticService.analyze(log: "[S_API FAIL] SteamAPI_Init() failed; no appID found.").first?.kind == .storeRequired)
     }
 
@@ -60,7 +64,8 @@ import Testing
 
     @Test func unrecognisedExitsOfferCompatibilityMode() {
         let findings = DiagnosticService.analyze(log: "nothing useful", exitState: .exited(code: 3))
-        #expect(findings.first?.kind == .nonZeroExit && findings.first?.fixes == [.compatibilityMode])
+        // Let the Game Choose DirectX shows only for a game with Use DirectX 11 on (`applies`).
+        #expect(findings.first?.kind == .nonZeroExit && findings.first?.fixes == [.letGameChooseDirectX, .compatibilityMode])
     }
 }
 

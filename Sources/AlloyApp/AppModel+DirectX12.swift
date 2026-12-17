@@ -40,9 +40,27 @@ extension AppModel {
         return offerDirectX12(for: game, running: false)
     }
 
+    /// Compatibility mode is what keeps the game from DirectX 12: with it off, Alloy puts the game on its own engine,
+    /// which runs DirectX 12 on this macOS. False where Alloy would pick another path (D3DMetal already on this Mac).
+    func compatibilityModeHidesDirectX12(_ game: Game) -> Bool {
+        guard game.graphics.backend.compatibilityModeHidesDirectX12(on: runtime(for: game)) else { return false }
+        // The same choice Turn Off Compatibility Mode makes (`setCompatibilityMode`).
+        let choice = graphicsDefault(for: game, existingPrefixID: nil, traits: traits[game.id])
+        return choice.backend == .dxmt && choice.runtime?.hasDXMTD3D12 == true
+    }
+
     /// Offers D3DMetal for the game: a switch when this Mac has it for the game, otherwise adding it from Apple's toolkit.
+    /// A game held back only by Compatibility mode is offered turning that off first.
     @discardableResult
     func offerDirectX12(for game: Game, running: Bool) -> Bool {
+        if compatibilityModeHidesDirectX12(game) {
+            let start = running ? "It asked for DirectX 12" : "It needs DirectX 12"
+            show(Nudge(id: Self.directX12NudgeID(game), kind: .directX12, title: "\(game.name) needs DirectX 12",
+                       message: "\(start), and Compatibility mode is on for it. With Compatibility mode off, it runs on Alloy's engine, where DirectX 12 is experimental. You can turn it back on from the game's page.",
+                       action: "Turn Off Compatibility Mode", gameID: game.id, turnsOffCompatibilityMode: true),
+                 inFront: !running)
+            return nudges.contains { $0.id == Self.directX12NudgeID(game) }
+        }
         guard let option = backendOptions(for: game).first(where: { $0.kind == .d3dMetal })?.option else { return false }
         let path = game.graphics.backend.shortName
         let adding = option == .addD3DMetal
@@ -52,7 +70,8 @@ extension AppModel {
             ? "\(start) Apple's D3DMetal runs DirectX 12 games. It comes with Apple's free Game Porting Toolkit, which you download from Apple; Alloy then adds it and switches the game."
             : "\(start) D3DMetal, which this Mac has, runs DirectX 12 games."
         show(Nudge(id: Self.directX12NudgeID(game), kind: .directX12, title: "\(game.name) needs DirectX 12",
-                   message: message, action: adding ? "Add D3DMetal…" : "Switch to D3DMetal", gameID: game.id))
+                   message: message, action: adding ? "Add D3DMetal…" : "Switch to D3DMetal", gameID: game.id),
+             inFront: !running)
         return nudges.contains { $0.id == Self.directX12NudgeID(game) }
     }
 
@@ -60,8 +79,12 @@ extension AppModel {
     /// Alloy's engine and for any 64-bit DirectX 11 or 12 game on another path. Switching from this prompt also sends
     /// the game's diagnostic report, unless it went with the answer already; the prompt says which.
     func offerD3DMetalAfterBadRun(_ game: Game, directX12: Bool, review: String?, reportSent: Bool) {
-        guard game.graphics.backend != .d3dMetal, !game.isApp,
-              directX12 || Self.d3dMetalCanRun(traits[game.id] ?? scans.saved(for: game)),
+        // DirectX 9 to 11 on Alloy's engine is its tested part: D3DMetal isn't offered over it.
+        // A Vulkan game runs through MoltenVK whatever is chosen: D3DMetal can't change it (DOOM Eternal).
+        guard game.graphics.backend != .d3dMetal, !game.isApp, !((traits[game.id] ?? scans.saved(for: game))?.vulkanOnly ?? false),
+              directX12 || game.graphics.backend != .dxmt,
+              // Known traits always decide: D3DMetal can't run a 32-bit game, whatever the log said (Age of Mythology EE).
+              (traits[game.id] ?? scans.saved(for: game)).map(Self.d3dMetalCanRun) ?? directX12,
               let option = backendOptions(for: game).first(where: { $0.kind == .d3dMetal })?.option else { return }
         let adding = option == .addD3DMetal
         let id = "tryD3DMetal:\(game.id.uuidString)"
@@ -73,7 +96,12 @@ extension AppModel {
             ? " Your diagnostic report has been sent to Flake; switching adds a note to it that you changed \(game.name) to D3DMetal."
             : " Switching also sends \(game.name)'s diagnostic report to Flake, so the problem can be fixed. To switch without sending it, change Graphics backend on the game's page."
         let from = game.graphics.backend.shortName
-        let switched = "The player changed \(game.name)'s graphics from \(from) to D3DMetal, from Alloy's suggestion."
+        // Adding D3DMetal is a download from Apple first: until it's added the game stays on its path, so the note says
+        // what the player chose, not a switch that hasn't happened (a Red Dead Redemption 2 report said "changed to
+        // D3DMetal" on a Mac without it, and the next run was on Alloy's engine again).
+        let switched = adding
+            ? "The player chose to add D3DMetal for \(game.name) from Alloy's suggestion; it stays on \(from) until D3DMetal is added."
+            : "The player changed \(game.name)'s graphics from \(from) to D3DMetal, from Alloy's suggestion."
         let note = ["The player answered that \(game.name) didn't run well" + (directX12 ? " on DirectX 12 on Alloy's engine." : " on \(from)."),
                     switched, review ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
         show(Nudge(id: id, kind: .tryD3DMetal, title: "Try \(game.name) on D3DMetal?",
@@ -85,8 +113,18 @@ extension AppModel {
 
     /// D3DMetal runs 64-bit DirectX 11 and 12 games. Unknown traits: not offered, rather than claim it works.
     nonisolated static func d3dMetalCanRun(_ traits: GameTraits?) -> Bool {
-        guard let traits else { return false }
+        guard let traits, !traits.vulkanOnly else { return false }
         return !traits.usage.isDisjoint(with: [.d3d11, .d3d12]) && [.x64, .arm64ec].contains(traits.machine)
+    }
+
+    func acceptCompatibilityModeOff(_ gameID: UUID?) {
+        // Only what the button said: a game taken out of Compatibility mode another way is left as it is.
+        guard let game = game(gameID), game.graphics.backend.isCompatibilityMode else { return }
+        setCompatibilityMode(false, for: game)
+        // Said only when it took: `setCompatibilityMode` explains itself when there is no Metal path to go to.
+        guard let now = self.game(gameID), !now.graphics.backend.isCompatibilityMode else { return }
+        showDone("Compatibility mode is off for \(game.name)",
+                 state(of: game.id).isRunning ? "Quit the game, then start it again from Alloy." : "Start it again to play it with DirectX 12.")
     }
 
     func acceptDirectX12(_ gameID: UUID?) {

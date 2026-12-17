@@ -11,6 +11,7 @@ Free software by Flake. You can use, study, change and share it under the GPL; i
 | Component | Licence | Use |
 |---|---|---|
 | [Alloy](https://github.com/FlakeIdea/alloy) | GPL-3.0 | This app and its command-line tool, alloyctl. |
+| [cnc-ddraw](https://github.com/FunkyFr3sh/cnc-ddraw) | MIT | DirectDraw for old 2D games, shown scaled to the screen. Included unchanged (version 7.1.0.0); its licence is in the app's Resources/cnc-ddraw folder. |
 | [Simple Icons](https://simpleicons.org) | CC0-1.0 | Outlines of the game store logos. The logos are trademarks of their owners, shown only to name each store. |
 
 ## The game engine
@@ -24,8 +25,11 @@ A separate download, installed from Setup. Its licences/ folder holds every lice
 | [DXMT](https://github.com/3Shain/dxmt) | MIT | Turns Direct3D 10 and 11 into Metal. |
 | [FidelityFX SDK interface headers](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) | MIT | DirectX 12 test engine only: the FSR interface games call. None of AMD's implementation is included; Apple's MetalFX does the upscaling and makes the frames. |
 | [Streamline interface declarations](https://github.com/NVIDIA-RTX/Streamline) | MIT | DirectX 12 test engine only: the interface games use for DLSS Frame Generation. None of NVIDIA's implementation is included; Apple's MetalFX makes the frames. |
+| [SDL2](https://www.libsdl.org) | zlib | Game controllers: Xbox, PlayStation and other pads reach games as Xbox controllers. |
 | [MoltenVK](https://github.com/KhronosGroup/MoltenVK) | Apache-2.0 | Vulkan on Metal. |
 | [GStreamer](https://gstreamer.freedesktop.org) | LGPL-2.1 or later | Video playback in games. Video is decoded by macOS itself. |
+| [FFmpeg](https://ffmpeg.org) | LGPL-2.1 or later | Windows Media Audio 1 and 2 sound only (xWMA and WMA sound in games). Every other part of FFmpeg is left out. |
+| [gst-libav](https://gstreamer.freedesktop.org/modules/gst-libav.html) | LGPL-2.1 or later | Connects GStreamer to that decoder. |
 | [GLib, proxy-libintl](https://gitlab.gnome.org/GNOME/glib) | LGPL-2.1 or later | Used by GStreamer. |
 | [libffi](https://sourceware.org/libffi/) | MIT | Used by GLib. |
 | [PCRE2](https://github.com/PCRE2Project/pcre2) | BSD-3-Clause | Used by GLib. |

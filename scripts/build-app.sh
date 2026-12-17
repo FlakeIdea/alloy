@@ -55,6 +55,9 @@ for lib in libAlloyFrameGen.dylib libAlloyFrameGenCore.dylib; do
   strip -S -x "$APP/Contents/Frameworks/$lib"
   codesign --force --sign - "$APP/Contents/Frameworks/$lib"
 done
+# cnc-ddraw (MIT, CncDDraw.swift): DirectDraw for old 2D games, the release's ddraw.dll unchanged, with its licence and
+# Alloy's settings file (fullscreen=true, shader=Bicubic). A Windows DLL, copied into a game's environment when it runs.
+cp -R Resources/cnc-ddraw "$APP/Contents/Resources/cnc-ddraw"
 # App icon: Resources/AppIcon.png is drawn by scripts/make-icon.swift.
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$ICONSET"

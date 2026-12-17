@@ -22,6 +22,7 @@ public enum OpenSourceNotices {
     public static let groups: [Group] = [
         Group(title: "Alloy", note: "Free software by Flake. You can use, study, change and share it under the GPL; its source code is on GitHub.", components: [
             Component(name: "Alloy", licence: "GPL-3.0", use: "This app and its command-line tool, alloyctl.", url: "https://github.com/FlakeIdea/alloy"),
+            Component(name: "cnc-ddraw", licence: "MIT", use: "DirectDraw for old 2D games, shown scaled to the screen. Included unchanged (version 7.1.0.0); its licence is in the app's Resources/cnc-ddraw folder.", url: "https://github.com/FunkyFr3sh/cnc-ddraw"),
             Component(name: "Simple Icons", licence: "CC0-1.0", use: "Outlines of the game store logos. The logos are trademarks of their owners, shown only to name each store.", url: "https://simpleicons.org"),
         ]),
         Group(title: "The game engine", note: "A separate download, installed from Setup. Its licences/ folder holds every licence text, and its source is published with each release.", components: [
@@ -34,8 +35,11 @@ public enum OpenSourceNotices {
             Component(name: "Streamline interface declarations", licence: "MIT",
                       use: "DirectX 12 test engine only: the interface games use for DLSS Frame Generation. None of NVIDIA's implementation is included; Apple's MetalFX makes the frames.",
                       url: "https://github.com/NVIDIA-RTX/Streamline"),
+            Component(name: "SDL2", licence: "zlib", use: "Game controllers: Xbox, PlayStation and other pads reach games as Xbox controllers.", url: "https://www.libsdl.org"),
             Component(name: "MoltenVK", licence: "Apache-2.0", use: "Vulkan on Metal.", url: "https://github.com/KhronosGroup/MoltenVK"),
             Component(name: "GStreamer", licence: "LGPL-2.1 or later", use: "Video playback in games. Video is decoded by macOS itself.", url: "https://gstreamer.freedesktop.org"),
+            Component(name: "FFmpeg", licence: "LGPL-2.1 or later", use: "Windows Media Audio 1 and 2 sound only (xWMA and WMA sound in games). Every other part of FFmpeg is left out.", url: "https://ffmpeg.org"),
+            Component(name: "gst-libav", licence: "LGPL-2.1 or later", use: "Connects GStreamer to that decoder.", url: "https://gstreamer.freedesktop.org/modules/gst-libav.html"),
             Component(name: "GLib, proxy-libintl", licence: "LGPL-2.1 or later", use: "Used by GStreamer.", url: "https://gitlab.gnome.org/GNOME/glib"),
             Component(name: "libffi", licence: "MIT", use: "Used by GLib.", url: "https://sourceware.org/libffi/"),
             Component(name: "PCRE2", licence: "BSD-3-Clause", use: "Used by GLib.", url: "https://github.com/PCRE2Project/pcre2"),

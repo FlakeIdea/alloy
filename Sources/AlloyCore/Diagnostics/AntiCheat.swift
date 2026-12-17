@@ -8,9 +8,13 @@ public enum AntiCheat {
                              "start_protected_game.exe"]),
         ("BattlEye", ["battleye", "beservice.exe", "beservice_x64.exe"]),
         ("Riot Vanguard", ["vgc.exe", "vgk.sys"]),
+        ("EA anticheat", ["eaanticheat.gameservicelauncher.exe", "eaanticheat.installer.exe", "eaanticheat.gameservice.dll"]),
+        ("nProtect GameGuard", ["gameguard.des", "gameguard"]),
+        ("XIGNCODE3", ["xigncode", "x3.xem"]),
+        ("Tencent ACE", ["anticheatexpert", "ace-base.sys", "ace-base64.dll"]),
     ]
 
-    /// Names of the anti-cheat systems found within three levels of the game folder. Stops after a few thousand
+    /// Names of the anti-cheat systems found within five levels of the game folder. Stops after some thousand
     /// entries so a huge folder stays quick.
     public static func detect(in folder: URL, fileManager: FileManager = .default) -> [String] {
         guard let walker = fileManager.enumerator(at: folder, includingPropertiesForKeys: nil,
@@ -19,8 +23,13 @@ public enum AntiCheat {
         var seen = 0
         for case let url as URL in walker {
             seen += 1
-            if seen > 4000 { break }
-            if walker.level >= 3 { walker.skipDescendants() }
+            if seen > 12000 { break }
+            // Unreal games keep it under <Project>/Binaries/Win64, five levels down.
+            if walker.level >= 5 { walker.skipDescendants() }
+            // Game data is never where anti-cheat lives, and is most of the files.
+            if ["content", "paks", "data", "assets", "movies", "localization", "shadercache", "streamingassets"].contains(url.lastPathComponent.lowercased()) {
+                walker.skipDescendants(); continue
+            }
             let name = url.lastPathComponent.lowercased()
             for marker in markers where !found.contains(marker.name) && marker.entries.contains(name) {
                 found.append(marker.name)

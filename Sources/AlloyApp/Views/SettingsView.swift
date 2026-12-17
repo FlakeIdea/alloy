@@ -4,6 +4,8 @@ import AlloyCore
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var draft = AppSettings()
+    /// The saved settings the draft was taken from, so a change made elsewhere can be told from an edit made here.
+    @State private var base = AppSettings()
     @State private var loaded = false
     @Environment(\.openWindow) private var openWindow
 
@@ -48,11 +50,14 @@ struct SettingsView: View {
                     Toggle("Show the Alloy Ray Tracing tag when a game with ray tracing starts", isOn: $draft.rayTracingOverlay)
                     Text("For a few seconds after such a game starts, the tag appears in the top left corner over the game. It only shows for DirectX 12 games that use this Mac's ray tracing hardware, and never takes clicks or keys from the game.")
                         .caption()
+                    Toggle("Keep the mouse inside full-screen games", isOn: $draft.keepMouseInGame)
+                    Text("With a second display connected, the pointer stays on the game’s display while a full-screen game is in front, so it can’t slide off onto the other display in the middle of play. Command-Tab still lets it go. Used from a game’s next start, on Alloy’s game engine; the Game Porting Toolkit’s own engine doesn’t have it.")
+                        .caption()
                     Toggle("Keep Steam in the background while you play", isOn: $draft.steamInBackground)
                     Text("While a game runs, Steam in the same environment gets the lowest priority and the Mac's efficiency cores, so it can't take processor time from the game. Steam keeps working, only slower to respond. It gets its normal priority back when you quit the game.")
                         .caption()
                     Toggle("Steam overlay in games (Shift-Tab)", isOn: $draft.steamOverlay)
-                    Text("Off by default. Under Wine, Steam's overlay hooks every frame and causes lag spikes, mostly in the first minutes of play. Turn it on only if you need Steam chat or the web browser while playing. Takes effect the next time Steam opens.")
+                    Text("Off by default. Under Wine, Steam's overlay hooks every frame and causes lag spikes, mostly in the first minutes of play. Turn it on only if you need Steam chat, a game's in-game store or Steam's controller settings while playing. With it on, Steam starts your Steam games itself (it adds the overlay only to games it starts), so they run with the settings Steam was opened with. On Alloy's engine the overlay is kept out of DirectX 12 games, because Hogwarts Legacy stayed on a black screen with it: those games run without the overlay. If a game still stays black, turn this off again. Takes effect the next time Steam opens: quit Steam first.")
                         .caption()
                 }
                 Panel("Game saves") {
@@ -71,6 +76,8 @@ struct SettingsView: View {
                     Toggle("Send diagnostics when a game doesn't run well", isOn: $draft.sendDiagnosticsWhenGamesRunBadly)
                         .disabled(!draft.askHowGamesRan)
                     Text(AppSettings.autoDiagnosticsHelp).caption()
+                    Divider()
+                    AdvancedDiagnosticsSetting(isOn: $draft.sendAdvancedDiagnostics)
                 }
                 Panel("Artwork") {
                     Toggle("Find game artwork online", isOn: $draft.findArtworkOnline)
@@ -106,13 +113,20 @@ struct SettingsView: View {
                             draft.libraryLocation = dir.appendingPathComponent("library.json")
                         }
                     }
-                    locationRow("Environment storage", draft.prefixStorageLocation.path) {
-                        if let dir = AppModel.chooseFolder(prompt: "Store Environments Here") { draft.prefixStorageLocation = dir }
+                    locationRow("Environment storage", model.settings.prefixStorageLocation.path) {
+                        if let dir = AppModel.chooseFolder(prompt: "Move Environments Here") { model.planEnvironmentMove(to: dir) }
+                    }
+                    if let move = model.environmentMove, let copied = move.copied {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(value: Double(min(copied, move.needed)), total: Double(max(move.needed, 1)))
+                            Text("Moving environments to \(move.diskName): \(ByteCountFormatter.string(fromByteCount: copied, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: move.needed, countStyle: .file)). Keep the drive connected and don't start games until it's done.")
+                                .caption()
+                        }
                     }
                     locationRow("DXVK-macOS build (optional)", draft.dxvkLocation?.path ?? "Not set") {
                         if let dir = AppModel.chooseFolder(prompt: "Use This DXVK Folder") { draft.dxvkLocation = dir }
                     }
-                    Text("Library file: the list of your games. Environment storage: where each game's Windows files and saves are kept. Changing either doesn't move what's already there. DXVK is an optional Vulkan graphics path for a few older games; point this at a DXVK-macOS build you downloaded and Alloy adds it to a game when you choose DXVK on its page.")
+                    Text("Library file: the list of your games; changing it doesn't move the list. Environment storage: where each game's Windows files and saves are kept, along with the games Steam or Epic installed. Choosing another folder, such as one on an external SSD, moves them all there: Alloy copies them, checks the copy, then removes them from here. The drive needs to be APFS or Mac OS Extended, and connected while you play. DXVK is an optional Vulkan graphics path for a few older games; point this at a DXVK-macOS build you downloaded and Alloy adds it to a game when you choose DXVK on its page.")
                         .caption()
                 }
                 Panel("Custom Wine installs") {
@@ -145,20 +159,70 @@ struct SettingsView: View {
                 }
                 HStack {
                     Spacer()
-                    Button("Revert") { draft = model.settings }.disabled(draft == model.settings)
-                    Button("Save Settings") {
-                        model.settings = draft
-                        model.saveSettings()
-                    }
-                    .primaryAction(Theme.accent).disabled(draft == model.settings)
+                    Button("Revert") { revert() }.disabled(!hasChanges)
+                    Button("Save Settings") { save() }
+                        .primaryAction(Theme.accent).disabled(!hasChanges)
                 }
             }
             .padding(28)
         }
+        // The page is long and its Save button is at the end, so a change made near the top was easy to leave unsaved
+        // (a player set Locations and found new environments still in Application Support). While anything is
+        // changed, Save and Revert also stay pinned at the top of the page.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if hasChanges {
+                HStack(spacing: 10) {
+                    Icon("exclamationmark.circle").foregroundStyle(.secondary)
+                    Text("You have unsaved changes").font(.callout)
+                    Spacer()
+                    Button("Revert") { revert() }.secondaryAction()
+                    Button("Save Settings") { save() }.primaryAction(Theme.accent)
+                }
+                .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
+                .liquidGlass(Capsule())
+                // Below the soft edge the Advanced page fades its top 18 points into (AdvancedView's mask).
+                .padding(.horizontal, 28).padding(.top, 20).padding(.bottom, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: hasChanges)
         .defaultScrollAnchor(GameDetailView.snapshotAdvanced ? .bottom : .top)
         .onAppear {
-            if !loaded { draft = model.settings; loaded = true }
+            if !loaded { draft = model.settings; base = model.settings; loaded = true }
         }
+        // The page stays alive once opened. Settings also change elsewhere (Setup's auto-install switch, Keep It and
+        // Delete Old for engines, the save-backup answer): fields not edited here follow, edits made here stay.
+        .onChange(of: model.settings) { _, live in
+            guard loaded else { return }
+            draft = draft.following(live, from: base)
+            base = live
+        }
+        .confirmationDialog(model.environmentMove.map { "Move \($0.count == 1 ? "1 environment" : "\($0.count) environments") (\(ByteCountFormatter.string(fromByteCount: $0.needed, countStyle: .file))) to \($0.diskName)?" } ?? "",
+                            isPresented: Binding(get: { model.environmentMove != nil && model.environmentMove?.copied == nil },
+                                                 set: { if !$0, model.environmentMove?.copied == nil { model.environmentMove = nil } }),
+                            titleVisibility: .visible) {
+            Button("Move") { model.moveEnvironments() }
+            Button("Cancel", role: .cancel) { model.environmentMove = nil }
+        } message: {
+            Text("Each game's Windows files, saves and the games Steam or Epic installed go to “\(LogRedactor.redact(model.environmentMove?.destination.path ?? ""))”. Alloy copies everything, checks it, then removes the originals from here. Quit games and Steam first, and keep the drive connected while you play.")
+        }
+    }
+
+    /// The draft with everything not edited here brought up to the live settings (also before `onChange` has run).
+    private var current: AppSettings { loaded ? draft.following(model.settings, from: base) : draft }
+
+    private var hasChanges: Bool { loaded && current != model.settings }
+
+    private func revert() { draft = model.settings; base = model.settings }
+
+    private func save() {
+        var saved = current
+        // Moved by "Change…" in Locations, never by this button.
+        saved.prefixStorageLocation = model.settings.prefixStorageLocation
+        model.settings = saved
+        model.saveSettings()
+        draft = model.settings
+        base = model.settings
     }
 
     func locationRow(_ title: String, _ path: String, choose: @escaping () -> Void) -> some View {
@@ -170,5 +234,83 @@ struct SettingsView: View {
             Spacer()
             Button("Change…", action: choose)
         }
+    }
+}
+
+/// "Send advanced diagnostics" in Settings: off unless the person turns it on, and never by accident. Turning it on
+/// takes four deliberate steps: the switch, a tick beside "I have read this", the Turn On button (which has no
+/// keyboard shortcut and stays disabled until the tick), and Save Settings. Return and Escape both cancel. A view of
+/// its own: the page's body was already at the limit of what the compiler checks in one piece.
+private struct AdvancedDiagnosticsSetting: View {
+    @Binding var isOn: Bool
+    @State private var confirming = false
+    @State private var understood = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(AdvancedDiagnostics.title, isOn: Binding(
+                get: { isOn },
+                // Switching it on only opens the question; switching it off needs no question.
+                set: { if $0 { understood = false; confirming = true } else { isOn = false } }))
+            Text(AdvancedDiagnostics.summary).caption()
+            if isOn {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(AdvancedDiagnostics.whatItSends, id: \.self) { Text("• " + $0).caption() }
+                    Text(AdvancedDiagnostics.whatItLeavesOut).caption().padding(.top, 2)
+                }
+            }
+        }
+        .sheet(isPresented: $confirming) { question }
+    }
+
+    private var question: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(AdvancedDiagnostics.confirmTitle).font(.title3.bold())
+            // The warning first, where it can't be missed.
+            HStack(alignment: .top, spacing: 10) {
+                Icon("exclamationmark.triangle.fill").foregroundStyle(Theme.warning).frame(width: 18)
+                Text(AdvancedDiagnostics.warning).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.warning.opacity(0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.warning.opacity(0.45)))
+            Text("How it works").font(.headline)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(AdvancedDiagnostics.howItWorks.enumerated()), id: \.offset) { index, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(index + 1).").monospacedDigit()
+                        Text(line).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            Text("What a report then carries, on top of the usual").font(.headline).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(AdvancedDiagnostics.whatItSends, id: \.self) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•")
+                        Text(line).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            Text(AdvancedDiagnostics.whatItLeavesOut).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle(AdvancedDiagnostics.confirmTick, isOn: $understood).toggleStyle(.checkbox)
+                .padding(.top, 4)
+            HStack {
+                Text("It takes effect when you save the settings. You can turn it off here at any time.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 16)
+                // Return and Escape both leave it off: only a click on Turn On, after the tick, turns it on.
+                Button("Keep It Off") { confirming = false }
+                    .keyboardShortcut(.defaultAction).primaryAction()
+                Button("Turn On") { isOn = true; confirming = false }
+                    .secondaryAction().disabled(!understood)
+            }
+            .padding(.top, 4)
+        }
+        .padding(26)
+        .frame(width: 640)
+        .onExitCommand { confirming = false }
     }
 }

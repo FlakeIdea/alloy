@@ -25,6 +25,10 @@ public final class PrefixManager {
         let id = UUID()
         let slug = Self.slug(trimmed.isEmpty ? "prefix" : trimmed)
         let path = storageRoot.appendingPathComponent("Prefixes/\(slug)-\(id.uuidString.prefix(8))")
+        // On a disk that isn't connected, creating the folder would put it on the Mac's own disk under /Volumes.
+        if let disk = EnvironmentStorage.missingDisk(for: storageRoot) {
+            throw AlloyError.persistenceFailed("Alloy keeps environments on “\(disk)”, which isn't connected. Connect it and try again.")
+        }
         do {
             try fileManager.createDirectory(at: path, withIntermediateDirectories: true)
         } catch {

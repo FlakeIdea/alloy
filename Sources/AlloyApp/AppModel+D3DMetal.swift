@@ -93,7 +93,6 @@ extension AppModel {
 
     /// Asks for Apple's toolkit (its D3DMetal 4 runs frame generation), then puts the game on D3DMetal.
     func addD3DMetalForFrameGeneration(_ game: Game) {
-        pendingBackendSwitch = (game.id, .d3dMetal)
-        importD3DMetal()
+        importD3DMetal(for: (game.id, .d3dMetal))
     }
 }

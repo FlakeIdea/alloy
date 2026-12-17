@@ -7,6 +7,12 @@ struct StoreGameSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var confirmStore: GameStore?
+    /// Steam libraries found in CrossOver's bottles, once the person asked (nil before).
+    @State private var crossOver: [CrossOverSteam.Library]?
+    @State private var crossOverResult: (ok: Bool, message: String)?
+    @State private var searchingCrossOver = false
+    /// Where the libraries listed came from: "CrossOver", or the name of a folder the person chose.
+    @State private var crossOverSource = "CrossOver"
 
     var body: some View {
         let link = StoreGameLink.parse(text)
@@ -69,6 +75,10 @@ struct StoreGameSheet: View {
                     .disabled(link.map { !stores.contains($0.store) } ?? true)
                 }
             }
+            if stores.contains(.steam) {
+                Divider()
+                crossOverSection
+            }
             if !model.storeDownloads.isEmpty {
                 Divider()
                 Text("Downloading").font(.headline)
@@ -85,6 +95,55 @@ struct StoreGameSheet: View {
             Text(store.installMessage)
         }
         .onAppear { model.refreshStoreDownloads() }
+    }
+
+    /// Steam games already downloaded in CrossOver or another Wine wrapper (NotProton, Whisky, a Wine prefix): Steam
+    /// in Alloy can use the same files.
+    @ViewBuilder var crossOverSection: some View {
+        Text("Already downloaded on this Mac?").font(.headline)
+        Text("Steam games you downloaded in CrossOver or another Wine app (such as NotProton or Whisky) can start through Steam in Alloy without downloading them again. Alloy only reads those folders and changes nothing there.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if let crossOver {
+            if crossOver.isEmpty {
+                Text(crossOverSource == "CrossOver"
+                     ? "No installed Steam games found in CrossOver on this Mac's disk."
+                     : "No installed Steam games found in “\(crossOverSource)”. Choose the folder that holds the other app's Steam, its steamapps folder, or its bottle or prefix.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(crossOver, id: \.folder) { library in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(library.bottle): \(library.games.count) game\(library.games.count == 1 ? "" : "s")").font(.callout.weight(.semibold))
+                        Text(library.games.joined(separator: ", ")).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+                    }
+                }
+                if let result = crossOverResult {
+                    Label { Text(result.message).fixedSize(horizontal: false, vertical: true) }
+                        icon: { Icon(result.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill") }
+                        .font(.callout).foregroundStyle(result.ok ? Theme.accentAlt : .orange)
+                }
+            }
+        }
+        HStack {
+            Spacer()
+            if searchingCrossOver { ProgressView().controlSize(.small) }
+            Button("Find Steam Games in CrossOver") {
+                searchingCrossOver = true
+                crossOverResult = nil
+                Task { crossOver = await model.findCrossOverSteamGames(); crossOverSource = "CrossOver"; searchingCrossOver = false }
+            }
+            .secondaryAction().disabled(searchingCrossOver)
+            Button("Choose a Folder…") {
+                guard let folder = AppModel.chooseFolder(prompt: "Look for Steam Games Here") else { return }
+                searchingCrossOver = true
+                crossOverResult = nil
+                Task { crossOver = await model.findSteamGames(in: folder); crossOverSource = folder.lastPathComponent; searchingCrossOver = false }
+            }
+            .secondaryAction().disabled(searchingCrossOver)
+            if let crossOver, !crossOver.isEmpty {
+                Button("Add to Steam in Alloy") { crossOverResult = model.addCrossOverSteamGames(crossOver, from: crossOverSource) }
+                    .primaryAction(Theme.accent)
+            }
+        }
     }
 
     func install(_ link: StoreGameLink) {

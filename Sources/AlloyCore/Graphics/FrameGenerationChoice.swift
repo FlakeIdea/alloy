@@ -28,7 +28,7 @@ public enum FrameGenerationChoice: String, CaseIterable, Identifiable, Sendable 
     /// own generator (`AlloyFrameGeneration`), which measures motion in the pictures and works with any game.
     public static func usesGameData(_ graphics: GraphicsConfiguration, capabilities: BackendCapabilities?,
                                     traits: GameTraits?) -> Bool {
-        capabilities?.fsrOnMetalFX.contains(graphics.backend) == true && !graphics.forceDX11
+        capabilities?.fsrOnMetalFX.contains(graphics.backend) == true && !graphics.forceDX11Applies
             && traits?.dlss.contains(.amdFidelityFX) == true
     }
 
@@ -42,10 +42,33 @@ public enum FrameGenerationChoice: String, CaseIterable, Identifiable, Sendable 
     /// What the game's settings amount to on this engine. A switch the engine can't do counts as off.
     public static func current(of graphics: GraphicsConfiguration, capabilities: BackendCapabilities?) -> FrameGenerationChoice {
         guard available(for: graphics, capabilities: capabilities).count > 1 else { return .off }
-        let engineFrames = graphics.metalFXFrameGeneration && !graphics.forceDX11
+        let engineFrames = graphics.metalFXFrameGeneration && !graphics.forceDX11Applies
             && capabilities?.fsrOnMetalFX.contains(graphics.backend) == true
         guard engineFrames || graphics.generatedFrames else { return .off }
         return graphics.generatedFramesLowDelay ? .lowDelay : .smooth
+    }
+
+    /// A game set to Alloy Frame Generation that gets nothing from Alloy's generator, because DLSS → MetalFX is on
+    /// where D3DMetal turns DLSS Frame Generation into MetalFX frames (`AlloyFrameGeneration.isActive`: two generators
+    /// would add frames to added frames). Whether anything adds frames then depends on the game.
+    public enum LeftToDLSS: Equatable, Sendable {
+        /// The game's files contain DLSS Frame Generation the Mac can run: the game makes the extra pictures, when
+        /// its own Frame Generation setting is on.
+        case gameHasIt
+        /// Alloy found no DLSS Frame Generation the game can use in its files (or hasn't read them): nothing adds
+        /// frames. Saying "this game's DLSS Frame Generation is already adding extra pictures" here was untrue.
+        case gameHasNone
+    }
+
+    /// Nil when Alloy's own generator, or the engine's, makes the frames, and when the setting is off.
+    public static func leftToDLSS(_ graphics: GraphicsConfiguration, capabilities: BackendCapabilities?,
+                                  traits: GameTraits?) -> LeftToDLSS? {
+        guard graphics.generatedFrames, AlloyFrameGeneration.applies(to: graphics.backend),
+              graphics.dlss, !graphics.forceDX11Applies,
+              capabilities?.metalFXFrameGeneration.contains(graphics.backend) == true else { return nil }
+        // A Streamline game won't load the Mac's DLSS files (`DLSSUsage.streamlineNote`), so it has none to use.
+        let has = traits.map { $0.dlss.contains(.frameGeneration) && !$0.dlss.contains(.streamline) } ?? false
+        return has ? .gameHasIt : .gameHasNone
     }
 
     public func apply(to graphics: inout GraphicsConfiguration, capabilities: BackendCapabilities?, traits: GameTraits?) {
@@ -120,11 +143,18 @@ public enum FrameGenerationChoice: String, CaseIterable, Identifiable, Sendable 
                     + "the extra picture has no motion to follow: it can look doubled or smeared for a moment."]
     }
 
-    public func explanation(usesGameData: Bool, dlssFramesActive: Bool,
+    /// `dlssFramesActive`: the game's own DLSS Frame Generation makes the frames (`LeftToDLSS.gameHasIt`).
+    /// `unavailableWithDLSS`: nothing makes them in this setup (`LeftToDLSS.gameHasNone`).
+    public func explanation(usesGameData: Bool, dlssFramesActive: Bool, unavailableWithDLSS: Bool = false,
                             displayRefreshRate: Int = DisplayInfo.refreshRate()) -> Explanation {
         if self != .off && dlssFramesActive {
-            return Explanation(summary: "Off for now: this game's DLSS Frame Generation is already adding extra "
-                + "pictures, and two at once would look worse.")
+            return Explanation(summary: "Off for now: with DLSS on, this game's own DLSS Frame Generation makes the "
+                + "extra pictures (turn Frame Generation on in the game's settings), and two at once would look worse.")
+        }
+        if self != .off && unavailableWithDLSS {
+            return Explanation(summary: "Not adding pictures in this setup: with DLSS on, a D3DMetal game gets its "
+                + "extra pictures from its own DLSS Frame Generation, and Alloy has found none in this game's files. "
+                + "To use Alloy Frame Generation, turn DLSS off above.")
         }
         let source = usesGameData
             ? "In this game the extra pictures are made from the game's own information about how things move "
@@ -174,6 +204,10 @@ public enum FrameGenerationChoice: String, CaseIterable, Identifiable, Sendable 
         public var whenItStops: [String] = []
     }
 
+    /// The advice for a game too slow for added frames (also given when the generator paused itself,
+    /// `AlloyFrameGeneration.pauseFinding`).
+    public static let aimFor40 = "Aim for 40 FPS or more before the extra pictures: lower the game's graphics settings if it runs slower."
+
     public static func guide(usesGameData: Bool, displayRefreshRate: Int = DisplayInfo.refreshRate()) -> Guide {
         Guide(
             howItWorks: usesGameData
@@ -190,7 +224,7 @@ public enum FrameGenerationChoice: String, CaseIterable, Identifiable, Sendable 
                 : ["Start the game: there is nothing to set in the game itself."])
                 + ["Back here, choose how the pictures are shown: Smooth for story and exploration games, Low delay "
                     + "for shooters and fast action games.",
-                   "Aim for 40 FPS or more before the extra pictures: lower the game's graphics settings if it runs slower."],
+                   aimFor40],
             pros: ["Much smoother movement and camera turns.",
                    "The frame counter goes up to about double.",
                    "Costs far less than drawing real pictures at that rate."],
@@ -205,8 +239,9 @@ public enum FrameGenerationChoice: String, CaseIterable, Identifiable, Sendable 
     }
 
     /// The explanation as one paragraph, for places that show a single line of help.
-    public func help(usesGameData: Bool, dlssFramesActive: Bool) -> String {
-        let text = explanation(usesGameData: usesGameData, dlssFramesActive: dlssFramesActive)
+    public func help(usesGameData: Bool, dlssFramesActive: Bool, unavailableWithDLSS: Bool = false) -> String {
+        let text = explanation(usesGameData: usesGameData, dlssFramesActive: dlssFramesActive,
+                               unavailableWithDLSS: unavailableWithDLSS)
         var parts = [text.summary] + text.choices
         if !text.gameSteps.isEmpty { parts.append(Explanation.gameStepsTitle + " " + text.gameSteps.joined(separator: " ")) }
         if let source = text.source { parts.append(source) }

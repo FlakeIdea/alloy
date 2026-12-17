@@ -13,7 +13,12 @@ public enum AlloyEngineFailures {
     public static func failed(after state: LaunchState, ranFor seconds: TimeInterval, findings: [DiagnosticFinding]) -> Bool {
         if CrashStreak.didNotOpen(after: state, ranFor: seconds) { return true }
         if case .terminatedBySignal(let signal) = state, [4, 6, 10, 11].contains(signal) { return true }
-        return findings.contains { crashKinds.contains($0.kind) && $0.severity == .error }
+        return showsCrash(findings)
+    }
+
+    /// The run's log shows a crash or a lost graphics device.
+    public static func showsCrash(_ findings: [DiagnosticFinding]) -> Bool {
+        findings.contains { crashKinds.contains($0.kind) && $0.severity == .error }
     }
 
     /// The new count after a run on Alloy Engine, and whether to offer D3DMetal now (from `offerAt` on).

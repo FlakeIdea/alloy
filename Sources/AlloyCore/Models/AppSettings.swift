@@ -26,6 +26,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var steamInBackground: Bool
     /// When a game that is given ray tracing hardware starts, Alloy's ray tracing tag shows over it for a few seconds.
     public var rayTracingOverlay: Bool
+    /// With more than one display, the pointer stays on the game's display while a fullscreen game is in front
+    /// (`MouseInFullscreen`).
+    public var keepMouseInGame: Bool
     /// Copy each environment's game saves before Alloy changes it (`SaveBackups`). Nil until the person has been asked;
     /// backups are made meanwhile.
     public var backupSaves: Bool?
@@ -46,6 +49,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Let Steam put its overlay (Shift-Tab) into games. Off by default: under Wine it hooks every frame and causes
     /// stutter, mostly in the first minutes of play.
     public var steamOverlay: Bool
+    /// Reports sent to Flake carry everything that helps find a fault (`AdvancedDiagnostics`): the complete logs of
+    /// the game's recent runs, its folder's file list, every setting, and what a checked test run reported. Off
+    /// unless the person turns it on, in Settings, after reading what it sends.
+    public var sendAdvancedDiagnostics: Bool
+    /// The update whose testers have been thanked on this Mac (`TestersThanks.version`); nil until then.
+    public var thankedForVersion: String?
     public var backsUpSaves: Bool { backupSaves ?? true }
 
     /// The components manifest: the override, else the address the release was built with (Info.plist).
@@ -82,6 +91,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         installUpdatesAutomatically = true
         steamInBackground = true
         rayTracingOverlay = true
+        keepMouseInGame = true
         backupSaves = nil
         askHowGamesRan = true
         sendDiagnosticsWhenGamesRunBadly = true
@@ -89,6 +99,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         countActiveUse = true
         keptEngines = []
         steamOverlay = false
+        sendAdvancedDiagnostics = false
+        thankedForVersion = nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -108,6 +120,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         installUpdatesAutomatically = try c.decodeIfPresent(Bool.self, forKey: .installUpdatesAutomatically) ?? true
         steamInBackground = try c.decodeIfPresent(Bool.self, forKey: .steamInBackground) ?? true
         rayTracingOverlay = try c.decodeIfPresent(Bool.self, forKey: .rayTracingOverlay) ?? true
+        keepMouseInGame = try c.decodeIfPresent(Bool.self, forKey: .keepMouseInGame) ?? true
         backupSaves = try c.decodeIfPresent(Bool.self, forKey: .backupSaves)
         askHowGamesRan = try c.decodeIfPresent(Bool.self, forKey: .askHowGamesRan) ?? true
         sendDiagnosticsWhenGamesRunBadly = try c.decodeIfPresent(Bool.self, forKey: .sendDiagnosticsWhenGamesRunBadly) ?? true
@@ -115,6 +128,30 @@ public struct AppSettings: Codable, Equatable, Sendable {
         countActiveUse = try c.decodeIfPresent(Bool.self, forKey: .countActiveUse) ?? true
         keptEngines = try c.decodeIfPresent([String].self, forKey: .keptEngines) ?? []
         steamOverlay = try c.decodeIfPresent(Bool.self, forKey: .steamOverlay) ?? false
+        sendAdvancedDiagnostics = try c.decodeIfPresent(Bool.self, forKey: .sendAdvancedDiagnostics) ?? false
+        thankedForVersion = try c.decodeIfPresent(String.self, forKey: .thankedForVersion)
+    }
+}
+
+extension AppSettings {
+    /// The Settings page's draft, after the settings changed somewhere else in the app (Setup, a message, a prompt
+    /// at Play). `base` is what the page took its draft from. A field the person hasn't edited on the page follows
+    /// the live value; one they edited keeps the edit. The page used to keep its first copy for the whole session:
+    /// Save lit up by itself after any change elsewhere, and saving put the old values back.
+    public func following(_ live: AppSettings, from base: AppSettings) -> AppSettings {
+        var draft = self
+        func follow<Value: Equatable>(_ field: WritableKeyPath<AppSettings, Value>) {
+            if draft[keyPath: field] == base[keyPath: field] { draft[keyPath: field] = live[keyPath: field] }
+        }
+        // Every stored field (`ReviewFixes1217Tests.unEditedSettingsFollowTheLiveOnes` fails when one is missing).
+        follow(\.defaultRuntimeID); follow(\.libraryLocation); follow(\.prefixStorageLocation); follow(\.logLevel)
+        follow(\.customRuntimeRoots); follow(\.dxvkLocation); follow(\.autoInstallComponents)
+        follow(\.componentsURLOverride); follow(\.acceptedTermsVersion); follow(\.metricsShortcut)
+        follow(\.checkForUpdates); follow(\.installUpdatesAutomatically); follow(\.steamInBackground)
+        follow(\.rayTracingOverlay); follow(\.keepMouseInGame); follow(\.backupSaves); follow(\.askHowGamesRan)
+        follow(\.sendDiagnosticsWhenGamesRunBadly); follow(\.findArtworkOnline); follow(\.countActiveUse)
+        follow(\.keptEngines); follow(\.steamOverlay); follow(\.sendAdvancedDiagnostics); follow(\.thankedForVersion)
+        return draft
     }
 }
 

@@ -48,6 +48,7 @@ struct GameDetailView: View {
                 }
                 if model.setupStepsLeft > 0 || model.runningSetup { WelcomeCard(onGamePage: true) }
                 GettingReadyBanner(game: game, state: state)
+                SteamUpdateBanner(game: game)
                 if let prefix = model.prefix(game.prefixID), let newest = model.engineUpdate(for: prefix) {
                     EngineUpdateBanner(prefix: prefix, newest: newest)
                 } else if let package = model.engineDownloadUpdate {
@@ -107,9 +108,13 @@ struct GameDetailView: View {
                             }
                         }
                         ExtraDLLsPanel(game: game)
-                        // Rebuilt when settings change outside the editor (graphics card, faster-graphics switch).
+                        // One editor per game. Settings changed outside it (graphics card, faster-graphics switch)
+                        // are taken into its draft (`Game.following`); it used to be made anew on each such change,
+                        // and what was typed under Launch arguments or Environment variables was lost.
                         GameEditor(game: game, traits: traits, actions: editorActions)
-                            .id("\(game.id)-\(game.prefixID?.uuidString ?? "")-\(game.graphics.hashValue)")
+                            .id(game.id)
+                        // Again under the editor, so a change there has Save Changes in sight.
+                        EditorSaveBar(actions: editorActions)
                         Panel("Output") {
                             GameLogConsole(store: model.logStore, gameID: game.id).frame(height: 260)
                         }
@@ -127,9 +132,18 @@ struct GameDetailView: View {
             let g = game, scans = model.scans, prefix = model.prefix(game.prefixID)
             let scanned = await Task.detached { scans.traits(forEntry: g, in: prefix) }.value
             model.traits[g.id] = scanned
-            // Store apps' folders hold no game; their games are checked by their logs.
+            // A store's own folder holds no game; a game a store starts is looked at in its own folder, so anti-cheat
+            // shows before the player waits for it to start (reports: REMATCH, CS2).
+            if GameStore.store(for: g) != nil, let folder = await Task.detached(operation: { GameScanCache.scanned(g, in: prefix)?.folder }).value,
+               folder.standardizedFileURL != g.folder.standardizedFileURL {
+                model.antiCheat[g.id] = await Task.detached { AntiCheat.detect(in: folder) }.value
+            }
             if GameStore.store(for: g) == nil {
                 model.antiCheat[g.id] = await Task.detached { AntiCheat.detect(in: g.folder) }.value
+                // Shown before the first start too: a launcher often just stops at its first picture (SWAT 4).
+                if let program = await Task.detached(operation: { GameLauncherStub.realProgram(for: g) }).value {
+                    model.showLauncherFinding(GameLauncherStub.finding(for: g, program: program), for: g.id)
+                }
             }
         }
         .task {
@@ -167,7 +181,7 @@ struct GameDetailView: View {
                 Button { model.restart(game) } label: { Label { Text("Restart") } icon: { GlyphView(glyph: .restart, size: 12) } }
                     .buttonStyle(GhostCapsule())
             } else if model.preparing.contains(game.id) {
-                Button {} label: { Label { Text("Getting Ready…") } icon: { GlyphView(glyph: .wait, size: 12) } }
+                Button {} label: { Label { Text(model.steamUpdate(for: game)?.buttonLabel ?? "Getting Ready…") } icon: { GlyphView(glyph: .wait, size: 12) } }
                     .buttonStyle(PrimaryCapsule()).disabled(true)
             } else {
                 Button { model.requestLaunch(game) } label: {
@@ -371,6 +385,41 @@ struct GettingReadyBanner: View {
     }
 }
 
+/// Steam updating itself, for Steam's page and its games' pages: how far its download is, so a long first start
+/// doesn't look stuck.
+struct SteamUpdateBanner: View {
+    @EnvironmentObject var model: AppModel
+    let game: Game
+
+    var body: some View {
+        if let update = model.steamUpdate(for: game) { SteamUpdateNotice(update: update) }
+    }
+}
+
+struct SteamUpdateNotice: View {
+    let update: SteamSelfUpdate
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if update.isWorking {
+                ProgressView().controlSize(.small)
+            } else {
+                Icon("wifi.exclamationmark").font(.title3).foregroundStyle(Theme.warning)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(update.summary)
+                if update.isWorking {
+                    Text("A new Steam installs two updates in a row, about \(SteamSelfUpdate.firstStartMegabytes) MB in all, before it asks you to sign in. Leave it open; games start once it has finished.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 18)
+    }
+}
+
 /// Problems from the last start, each with a one-click fix where Alloy has one.
 struct ProblemsCard: View {
     @EnvironmentObject var model: AppModel
@@ -460,6 +509,7 @@ struct GraphicsCard: View {
                 // is not WineD3D there: it runs the game without Alloy's additions. Said as it is.
                 let plainEngine = caps.status(of: .dxmt).isUsable
                 EngineHeader(game: game)
+                AlloyEngineTrialNote(game: game)
                 SettingRow(title: "Compatibility mode",
                            summary: game.isApp ? "Turn on if the app's window is blank or draws incorrectly."
                                : plainEngine ? "Turn on if the game won't start or draws incorrectly. Runs it with the engine's plain settings: no upscaling, frame generation, frame rate cap or DLSS."
@@ -499,10 +549,12 @@ struct GraphicsCard: View {
                 if caps.metalFXUpscaling.contains(game.graphics.backend),
                    GameStore.store(for: game) == nil || StoreLibraryScanner.startsAGame(game) {
                     let sharp = current == .sharp
-                    SettingRow(title: "DLSS",
+                    // "DLSS upscaling", not "DLSS": on Alloy's engine a game's DLSS Frame Generation works with this
+                    // off, and a player took the switch to mean all of DLSS.
+                    SettingRow(title: "DLSS upscaling",
                                summary: sharp ? "Off while Sharp is chosen: Sharp already sharpens every picture."
-                                              : "Lets the game's own DLSS setting work on your Mac.") {
-                        Toggle("DLSS", isOn: Binding(get: { game.graphics.dlss && !sharp },
+                                              : "Lets the game's own DLSS upscaling work on your Mac.") {
+                        Toggle("DLSS upscaling", isOn: Binding(get: { game.graphics.dlss && !sharp },
                                                      set: { model.setMetalFXScaling($0, for: game) }))
                             .toggleStyle(.switch).labelsHidden().disabled(sharp)
                     } details: {
@@ -531,15 +583,25 @@ struct GraphicsCard: View {
                 let frameChoices = FrameGenerationChoice.available(for: game.graphics, capabilities: caps)
                 if frameChoices.count > 1 {
                     let frameChoice = FrameGenerationChoice.current(of: game.graphics, capabilities: caps)
+                    // With DLSS on, D3DMetal leaves added frames to the game's own DLSS Frame Generation: said only
+                    // of a game whose files have it, and otherwise that nothing adds frames in this setup.
+                    let leftToDLSS = FrameGenerationChoice.leftToDLSS(game.graphics, capabilities: caps,
+                                                                     traits: model.traits[game.id])
                     let frameText = frameChoice.explanation(
                         usesGameData: FrameGenerationChoice.usesGameData(game.graphics, capabilities: caps,
                                                                          traits: model.traits[game.id]),
-                        dlssFramesActive: game.graphics.generatedFrames
-                            && !AlloyFrameGeneration.isActive(game.graphics, capabilities: caps))
+                        dlssFramesActive: leftToDLSS == .gameHasIt,
+                        unavailableWithDLSS: leftToDLSS == .gameHasNone)
                     FrameGenerationBlock(choices: frameChoices, current: frameChoice, text: frameText) { choice in
                         model.setFrameGeneration(choice, for: game)
-                        // Every time it is switched on: what it does, how to use it, and when to turn it off.
-                        if frameChoice == .off, choice != .off { frameGenerationIntro = true }
+                        // Every time it is switched on: what it does, how to use it, and when to turn it off. Not when
+                        // Alloy's generator stays out of it (the row says why): "Frame Generation is on" would be untrue.
+                        var chosen = game.graphics
+                        choice.apply(to: &chosen, capabilities: caps, traits: model.traits[game.id])
+                        if frameChoice == .off, choice != .off,
+                           FrameGenerationChoice.leftToDLSS(chosen, capabilities: caps, traits: model.traits[game.id]) == nil {
+                            frameGenerationIntro = true
+                        }
                     }
                     .sheet(isPresented: $frameGenerationIntro) {
                         FrameGenerationIntro(gameName: game.name, guide: FrameGenerationChoice.guide(
@@ -865,12 +927,16 @@ extension GraphicsCard {
 
     func metalFXScalingNote(sharp: Bool) -> String {
         if sharp { return "Off while Sharp is on: Sharp already upscales every frame with MetalFX." }
+        let caps = model.capabilities(for: game)
+        let byEngine = caps?.dlssFrameGenerationByEngine.contains(game.graphics.backend) == true
         if let traits = model.traits[game.id], traits.dlss.contains(.streamline) {
-            return DLSSUsage.streamlineNote
+            return byEngine ? DLSSUsage.streamlineNoteOnAlloyEngine : DLSSUsage.streamlineNote
         }
         var note = "Games that support NVIDIA DLSS use Apple MetalFX upscaling instead: turn on DLSS in the game's graphics settings. Turn this off if the game looks scaled or blurry."
-        if let caps = model.capabilities(for: game), caps.metalFXFrameGeneration.contains(game.graphics.backend) {
+        if let caps, caps.metalFXFrameGeneration.contains(game.graphics.backend) {
             note += " DLSS Frame Generation runs as MetalFX frame interpolation (DirectX 12 games)."
+        } else if byEngine {
+            note += " DLSS Frame Generation in a DirectX 12 game works on Alloy's engine with this switch on or off."
         }
         if let traits = model.traits[game.id], !traits.dlss.contains(.upscaling) {
             note += " No DLSS files were found in this game's folder, so it may make no difference here."
@@ -1242,6 +1308,8 @@ struct GameEditor: View {
     @EnvironmentObject var model: AppModel
     let traits: GameTraits?
     @State private var draft: Game
+    /// The saved game the draft was taken from, so a change made outside the editor can be told from an edit in it.
+    @State private var base: Game
     @State private var argumentText: String
     @State private var newEnvKey = ""
     @State private var newEnvValue = ""
@@ -1256,6 +1324,7 @@ struct GameEditor: View {
         self.traits = traits
         self.actions = actions
         _draft = State(initialValue: game)
+        _base = State(initialValue: game)
         // A store game's address (steam://…) is not shown: it is not the person's to edit, and a save always keeps it.
         _argumentText = State(initialValue: ArgumentParser.join(StoreLibraryScanner.editableArguments(of: game)))
     }
@@ -1315,10 +1384,14 @@ struct GameEditor: View {
                     Form {
                         let options = model.backendOptions(for: draft)
                         GlassPicker("Graphics backend", selection: Binding(get: { draft.graphics.backend }, set: { kind in
-                            // Switches straight away: one in another engine gets the game its own environment there,
-                            // set up when the game next starts; D3DMetal is added from Apple's toolkit first.
+                            // Saved straight away, as the caption says (3.0.1 kept a choice in this engine as an unsaved
+                            // edit, with Save Changes far up the page, so players thought it had switched): one in
+                            // another engine gets the game its own environment there, set up when the game next
+                            // starts; D3DMetal is added from Apple's toolkit first.
                             switch options.first(where: { $0.kind == kind })?.option {
-                            case .here, nil: draft.graphics.backend = kind
+                            case nil: draft.graphics.backend = kind
+                            case .here?:
+                                if let saved = model.chooseBackend(kind, for: merged ?? draft) { draft = saved }
                             default:
                                 if let saved = model.chooseBackend(kind, for: merged ?? draft) { draft = saved; switched = kind }
                             }
@@ -1361,9 +1434,11 @@ struct GameEditor: View {
                             Text("The highest frame rate the game runs at. A game that renders faster than the display shows its frames unevenly, which looks like stutter. The display maximum is the smoothest; the in-game limit can stay on Unlimited.")
                                 .caption()
                         }
-                        Toggle("Force DirectX 11 (-dx11, Unreal Engine)", isOn: $draft.graphics.forceDX11)
-                        Text("Asks the game to use DirectX 11 instead of 12. Many Unreal Engine games then run on Alloy's engine with DirectX 11, which is often faster and steadier than DirectX 12.")
-                            .caption()
+                        if draft.graphics.backend != .d3dMetal {
+                            Toggle("Force DirectX 11 (-dx11, Unreal Engine)", isOn: $draft.graphics.forceDX11)
+                            Text("Asks the game to use DirectX 11 instead of 12. Many Unreal Engine games then run on Alloy's engine with DirectX 11, which is often faster and steadier than DirectX 12. Not used on D3DMetal, which runs DirectX 12.")
+                                .caption()
+                        }
                         if caps.frameQueue.contains(draft.graphics.backend) {
                             GlassPicker("Frames prepared ahead", selection: $draft.graphics.frameQueue) {
                                 ForEach(FrameQueue.allCases) { Text($0.displayName).tag($0) }
@@ -1386,6 +1461,12 @@ struct GameEditor: View {
                         if caps.largeAddressSpace && (traits.map { $0.machine == .x86 } ?? true) {
                             Toggle("More memory for 32-bit games", isOn: $draft.largeAddressSpace)
                             Text(LargeAddressSpace.help).caption()
+                        }
+                        if CncDDraw.bundledFolder != nil && (traits.map { $0.machine == .x86 } ?? true) {
+                            GlassPicker("DirectDraw", selection: $draft.directDraw) {
+                                ForEach(DirectDrawMode.allCases) { Text($0.displayName).tag($0) }
+                            }
+                            Text(CncDDraw.help).caption()
                         }
                         if !caps.rayTracing.contains(draft.graphics.backend), RayTracing.thisMacHasHardwareRayTracing,
                            draft.graphics.backend == .dxmt {
@@ -1440,6 +1521,14 @@ struct GameEditor: View {
         }
         .onAppear { connect() }
         .onChange(of: hasChanges) { _, changed in actions?.hasChanges = changed }
+        // Saved outside the editor: what wasn't edited here follows, what was typed here stays.
+        .onChange(of: original) { _, saved in
+            guard let saved, saved != base else { return }
+            let shown = ArgumentParser.join(StoreLibraryScanner.editableArguments(of: base))
+            if argumentText == shown { argumentText = ArgumentParser.join(StoreLibraryScanner.editableArguments(of: saved)) }
+            draft = draft.following(saved, from: base)
+            base = saved
+        }
         .task(id: draft.id) {
             let folder = draft.folder
             candidates = await Task.detached { ExecutableScanner.scan(folder: folder) }.value
@@ -1470,6 +1559,7 @@ struct GameEditor: View {
         g.environment = draft.environment
         g.graphics = draft.graphics
         g.largeAddressSpace = draft.largeAddressSpace
+        g.directDraw = draft.directDraw
         g.artwork = draft.artwork
         g.notes = draft.notes
         return g
@@ -1484,11 +1574,11 @@ struct GameEditor: View {
     func revert() {
         guard let original else { return }
         draft = original
+        base = original
         argumentText = ArgumentParser.join(StoreLibraryScanner.editableArguments(of: original))
     }
 
-    /// Hands Save and Revert to the page's bar. Done each time the editor appears: it is made anew when the game's
-    /// settings change elsewhere, and its state with it.
+    /// Hands Save and Revert to the page's bar, each time the editor appears.
     func connect() {
         guard let actions else { return }
         actions.save = { save() }

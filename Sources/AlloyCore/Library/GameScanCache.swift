@@ -2,10 +2,11 @@ import Foundation
 
 /// Remembers what scanning each game's files found (`GameTraits`), so a game is scanned once per version of its
 /// program instead of each time its page opens or it starts. A scan reads every DLL beside the program and can take
-/// a second or more on a large game. An entry is used only while the program's size, date and path are unchanged.
+/// a second or more on a large game. An entry is used only while the program's size, date and path are unchanged,
+/// and the DLLs and programs beside it are the same files (`fingerprint`).
 public final class GameScanCache: @unchecked Sendable {
     /// Raised whenever scanning finds something new (a new kind in `DLSSUsage`, say), so older results are redone.
-    static let version = 4  // 3: DLSSUsage.streamline. 4: store games read from their own program; DirectX 12-only programs
+    static let version = 7  // 3: DLSSUsage.streamline. 4: store games read from their own program; DirectX 12-only programs. 5: Vulkan-only programs (PEImports). 6: Unreal behind a launcher at the top (Marvel Rivals). 7: Unity; helper DLLs no longer counted as the game's DirectX; known Vulkan games
 
     struct Entry: Codable { var fingerprint: String; var traits: GameTraits }
     struct File: Codable { var version: Int; var entries: [UUID: Entry] }
@@ -22,7 +23,7 @@ public final class GameScanCache: @unchecked Sendable {
 
     /// The saved result, if the game's program is unchanged since it was scanned.
     public func saved(for game: Game) -> GameTraits? {
-        guard let fingerprint = ExecutableValidator.fingerprint(of: game.executableURL) else { return nil }
+        guard let fingerprint = Self.fingerprint(of: game) else { return nil }
         return lock.withLock { entries[game.id].flatMap { $0.fingerprint == fingerprint ? $0.traits : nil } }
     }
 
@@ -30,11 +31,31 @@ public final class GameScanCache: @unchecked Sendable {
     public func traits(for game: Game, fileManager: FileManager = .default) -> GameTraits {
         if let saved = saved(for: game) { return saved }
         let traits = GameTraits.inspect(game, fileManager: fileManager)
-        if let fingerprint = ExecutableValidator.fingerprint(of: game.executableURL) {
+        if let fingerprint = Self.fingerprint(of: game, fileManager: fileManager) {
             lock.withLock { entries[game.id] = Entry(fingerprint: fingerprint, traits: traits) }
             save()
         }
         return traits
+    }
+
+    /// What a saved scan was made from: the program (path, size, date) and the DLLs and programs beside it (name, size,
+    /// date). The scan reads those DLLs too: a game update that replaced only them (a DLSS library added, the renderer
+    /// DLL changed) used to leave the old result in place until the program itself changed. One folder listing.
+    static func fingerprint(of game: Game, fileManager: FileManager = .default) -> String? {
+        guard let program = ExecutableValidator.fingerprint(of: game.executableURL, fileManager: fileManager) else { return nil }
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        let beside = ((try? fileManager.contentsOfDirectory(at: game.executableURL.deletingLastPathComponent(),
+                                                            includingPropertiesForKeys: keys)) ?? [])
+            .filter { ["dll", "exe"].contains($0.pathExtension.lowercased()) }
+            .map { url -> String in
+                let values = try? url.resourceValues(forKeys: Set(keys))
+                return "\(url.lastPathComponent.lowercased())|\(values?.fileSize ?? 0)|\(Int(values?.contentModificationDate?.timeIntervalSince1970 ?? 0))"
+            }
+            .sorted()
+        // FNV-1a over the list: the same on every start (Swift's own hashes change per process).
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in beside.joined(separator: "\n").utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        return "\(program)|\(beside.count)|\(String(hash, radix: 16))"
     }
 
     /// For a library entry, which may start its game through a store: the store app's files say nothing about the

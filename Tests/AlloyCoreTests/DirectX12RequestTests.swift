@@ -64,9 +64,30 @@ import Testing
 
     @Test func aStillRunningGameThatAskedIsReportedOnceAfterTheWait() throws {
         let r = DirectX12RequestTests.request
-        let result = try run("echo '\(r)'; echo '\(r)'; sleep 2", settle: 0.5)
-        #expect(result.found)
-        #expect(result.lines.contains { $0.contains("asked for DirectX 12") })
+        // The game runs until the test lets it close (a file appears), so it is still running when the wait ends
+        // however busy the Mac is. With a fixed "sleep 2" the wait's timer sometimes came after the game had closed,
+        // and nothing was reported (about 1 run in 8 beside the other tests).
+        let dir = TempDir()
+        let close = dir.url.appendingPathComponent("close")
+        let script = "echo '\(r)'; echo '\(r)'; while [ ! -e \"$0\" ]; do sleep 0.05; done"
+        let command = LaunchCommand(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script, close.path])
+        let session = LaunchSession(command: command, logFile: nil)
+        let hits = Counter(), reported = DispatchSemaphore(value: 0)
+        let settle = 0.5
+        DirectX12Request.watch(session, settle: settle) { hits.add(); reported.signal() }
+        let started = DispatchTime.now()
+        try session.start()
+        let inTime = reported.wait(timeout: .now() + 60) == .success
+        let waited = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
+        // Still running for as long again as the test used to give it: a second report would come here.
+        if inTime { Thread.sleep(forTimeInterval: 1.5) }
+        FileManager.default.createFile(atPath: close.path, contents: nil)
+        session.waitUntilExit(timeout: 30)
+        #expect(inTime)
+        // After the wait, not at the request.
+        #expect(waited >= settle)
+        #expect(hits.value == 1)
+        #expect(session.lines.map(\.text).contains { $0.contains("asked for DirectX 12") })
     }
 
     @Test func aGameThatFallsBackToDirectX11IsNotReported() throws {

@@ -261,8 +261,10 @@ public struct WineBackend: CompatibilityBackend {
             : .unavailable("This engine doesn't include D3DMetal (D3DMetal.framework). D3DMetal is Apple's and can't come with Alloy: add it in Setup with Add D3DMetal, from Apple's Game Porting Toolkit.")
         graphics[.dxmt] = !SystemCheck.isAppleSilicon
             ? .unavailable("Alloy's engine needs a Mac with Apple silicon. On Intel Macs, games use OpenGL or Vulkan.")
-            : runtime.hasDXMTD3D12
+            : runtime.hasDXMTD3D12 && DirectX12OnAlloy.systemAllows()
             ? .experimental("DirectX 10 and 11 to Metal, with DirectX 12 as an experimental feature.")
+            : runtime.hasDXMTD3D12
+            ? .experimental("DirectX 10 and 11 to Metal. \(DirectX12OnAlloy.needsNewerMacOS).")
             : runtime.hasDXMT
             ? .experimental("DirectX 10 and 11 to Metal.")
             : .unavailable("Needs Alloy's game engine. Install it from Setup.")
@@ -289,6 +291,7 @@ public struct WineBackend: CompatibilityBackend {
                                    largeAddressSpace: runtime.hasLargeAddressOption)
         if runtime.hasD3DMetal && RayTracing.thisMacHasHardwareRayTracing { caps.rayTracing = [.d3dMetal] }
         if SystemCheck.isAppleSilicon, runtime.hasFidelityFXStandIn { caps.fsrOnMetalFX = [.dxmt] }
+        if SystemCheck.isAppleSilicon, runtime.hasStreamlineStandIn { caps.dlssFrameGenerationByEngine = [.dxmt] }
         return caps
     }
 
@@ -322,6 +325,18 @@ public struct WineBackend: CompatibilityBackend {
     public func updatePrefixCommand(prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
         try wineboot("--update", prefix: prefix, runtime: runtime)
     }
+
+    /// Fills in an environment whose setup was cut short (`WinePrefix.isIncomplete`). Wine loads its own DLLs
+    /// without their files in the environment only while it thinks the environment is being made, which this
+    /// variable says; the refresh can then start its 32-bit half and copy everything. Measured on a cut-short
+    /// environment: plain `--update` left the 32-bit folder empty, this filled it (843 files) and 32-bit programs ran.
+    public func repairPrefixCommand(prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
+        var command = try wineboot("--update", prefix: prefix, runtime: runtime)
+        command.environment[Self.bootstrapVariable] = "1"
+        return command
+    }
+
+    static let bootstrapVariable = "WINEBOOTSTRAPMODE"
 
     private func wineboot(_ mode: String, prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
         if let problem = EnginePath.problem(with: runtime.root) { throw AlloyError.runtimeUnavailable(problem) }
@@ -396,7 +411,9 @@ public struct WineBackend: CompatibilityBackend {
         }
 
         // Other disks (an external drive) are not shown to the game: see `DriveLinks`.
-        DriveLinks.removeOtherVolumes(in: prefix.path, keeping: game.folder)
+        // A drive letter one of Steam's library folders uses stays, or Steam would lose the games there.
+        let steamLetters = StoreInstaller.executable(of: .steam, in: prefix).map { SteamLibraryFolders.driveLetters(steamFolder: $0.deletingLastPathComponent()) } ?? []
+        DriveLinks.removeOtherVolumes(in: prefix.path, keeping: game.folder, keepingLetters: steamLetters)
         var env = baseEnvironment(prefix: prefix, runtime: runtime, logLevel: options.logLevel)
         var overrides: [String] = []
         // DXMT reads its options from one variable, separated by semicolons.
@@ -483,7 +500,8 @@ public struct WineBackend: CompatibilityBackend {
         // Loaded for the metrics shortcut, the HUD starts hidden; it starts shown when the game is set to show it.
         if (g.metalHUD || options.loadMetricsHUD) && caps.supportsMetalHUD { env.merge(MetricsHUD.environment(shown: g.metalHUD)) { $1 } }
         // The game then sees an NVIDIA GPU and offers DLSS; the NGX shim runs MetalFX (MetalFXDLSS sets it up).
-        if g.dlss && caps.metalFXUpscaling.contains(g.backend), let key = MetalFXDLSS.environmentKey(for: g.backend) {
+        // Not for a game known to ship no DLSS: it would gain nothing and only see an NVIDIA GPU.
+        if g.dlss && options.gameShipsDLSS != false && caps.metalFXUpscaling.contains(g.backend), let key = MetalFXDLSS.environmentKey(for: g.backend) {
             env[key] = "1"
             if g.backend == .d3dMetal { env.merge(MetalFXDLSS.d3dMetalAdapter) { _, new in new } }
         }
@@ -498,13 +516,55 @@ public struct WineBackend: CompatibilityBackend {
         var notes: [String] = []
         applySync(caps.syncModes.contains(sync) ? sync : .off, runtime: runtime, prefix: prefix, to: &env, notes: &notes)
         if let added = CustomDLLs.overrides(game.customDLLs) { overrides.append(added) }
+        // Started through Steam or Epic, the game is Steam's child and inherits this environment: its own program
+        // decides (the store's program is never DirectDraw). Other DirectDraw games started from that store session get
+        // it too, which is what cnc-ddraw is for.
+        let directDrawProgram: (url: URL, machine: PEMachine)? = GameStore.store(for: game) == nil
+            ? (game.executableURL, info.machine)
+            : StoreGameProgram.game(for: game, in: prefix).flatMap { own in
+                (try? PEInspector.inspect(own.executableURL).machine).map { (own.executableURL, $0) }
+            }
+        if let program = directDrawProgram,
+           CncDDraw.applies(mode: game.directDraw, program: program.url, machine: program.machine,
+                            customDLLs: game.customDLLs, folder: options.cncDDrawFolder), let folder = options.cncDDrawFolder {
+            switch Result(catching: { try CncDDraw.install(from: folder, into: prefix) }) {
+            case .success(.installed):
+                overrides.append(CncDDraw.override)
+                notes.append(CncDDraw.note(gameName: game.name))
+            case .success(.otherDDrawPresent):
+                notes.append("\(game.name) is a DirectDraw game, but another ddraw.dll was added to this environment, so Alloy left it in place of cnc-ddraw.")
+            case .failure(let error):
+                notes.append("cnc-ddraw couldn't be set up for \(game.name) (\(error.localizedDescription)); it uses Wine's DirectDraw.")
+            }
+        }
+        // A mod loader in the game's folder under a Windows file's name (`ModLoaderDLLs`).
+        // Not for a store's own program (steam.exe starting a game): the game isn't in that folder.
+        let modLoaders = StoreLibraryScanner.startsAGame(game) ? [] : ModLoaderDLLs.found(beside: game.executableURL, machine: info.machine)
+        if let override = ModLoaderDLLs.override(for: modLoaders) {
+            overrides.append(override)
+            notes.append(ModLoaderDLLs.note(gameName: game.name, found: modLoaders))
+        }
         // Steam's overlay hooks every frame a game presents; under Wine that shows up as stutter, worst while it loads
         // in the first minutes. Steam and the games it starts inherit this, so the overlay never loads.
         if !options.steamOverlay { overrides.append(SteamOverlay.disabled) }
+        // macOS 14: the engine's Direct3D 12 would end the game as it starts (`DirectX12OnAlloy`). Without it a game
+        // that also has DirectX 11 uses that. D3DMetal brings its own Direct3D 12 and is left alone.
+        if runtime.hasDXMTD3D12, g.backend != .d3dMetal, !options.directX12OnEngine { overrides.append(DirectX12OnAlloy.offOverride) }
+        // A checked test run (advanced diagnostics, asked for by the person): before the game's own variables, which
+        // still win.
+        if options.checkedRun {
+            env.merge(AdvancedDiagnostics.checkedRunEnvironment) { _, new in new }
+            env["WINEDEBUG"] = AdvancedDiagnostics.wineDebug(adding: env["WINEDEBUG"] ?? options.logLevel.wineDebug)
+        }
         for (key, value) in game.environment {
             if key == "WINEDLLOVERRIDES" { overrides.append(value) } else { env[key] = value }
         }
         if !overrides.isEmpty { env["WINEDLLOVERRIDES"] = overrides.joined(separator: ";") }
+        // With the overlay on, it stays out of DirectX 12 on Alloy's engine (`SteamOverlay.noDirectX12Variable`).
+        // After the game's own variables: "0" there turns this off.
+        if options.steamOverlay, g.backend == .dxmt, env[SteamOverlay.noDirectX12Variable] == nil {
+            env[SteamOverlay.noDirectX12Variable] = "1"
+        }
         // MoltenVK prints ~150 lines each time Steam's web views start Vulkan; Alloy reads every line, so keep it to errors.
         if options.logLevel != .verbose, env["MVK_CONFIG_LOG_LEVEL"] == nil { env["MVK_CONFIG_LOG_LEVEL"] = "1" }
         // After the game's own variables, which can't set DYLD_* (EnvironmentValidator) but can turn the guard off.
@@ -523,7 +583,9 @@ public struct WineBackend: CompatibilityBackend {
         }
 
         var args = [game.executableURL.path] + game.arguments
-        if g.forceDX11 && !game.arguments.contains(where: { $0.lowercased() == "-dx11" }) { args.append("-dx11") }
+        if g.forceDX11Applies && !game.arguments.contains(where: { $0.lowercased() == "-dx11" }) { args.append("-dx11") }
+        // CD Projekt's launcher (a web view) crashes under Wine; the game added by its REDprelauncher skips it.
+        args += LauncherSkip.arguments(forProgram: game.executableURL, current: game.arguments)
         // Chromium games (NW.js, Electron) otherwise draw from another process, which never reaches the window, and
         // old ones through DirectComposition, which Wine doesn't have.
         if let chromium = ChromiumGame.extraArguments(for: game.executableURL, arguments: game.arguments) {

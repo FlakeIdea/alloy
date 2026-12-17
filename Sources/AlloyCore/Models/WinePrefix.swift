@@ -56,6 +56,87 @@ public struct WinePrefix: Codable, Identifiable, Hashable, Sendable {
 
     public var system32: URL { path.appendingPathComponent("drive_c/windows/system32") }
 
+    /// How many of the engine's Windows DLLs may be absent from a finished environment: a few are never copied
+    /// (measured on eight environments made by engine 3.0.2: 15 to 17 of about 600, in each folder).
+    public static let missingSystemFilesAllowed = 60
+
+    /// The environment's Windows folders lack many of the engine's DLLs: its first setup was cut short (Alloy quit,
+    /// Stop, the Mac slept). Wine then loads none of the missing ones, so programs stop with "Library bcrypt.dll not
+    /// found" or "could not load kernel32.dll, status c0000135" (BeamNG.drive, 16 Dec: the 32-bit folder was partly
+    /// filled). `system.reg` is there all the same, so `isInitialized` can't tell, and Wine's own refresh
+    /// (`wineboot --update`) doesn't fill the folders in: it starts the 32-bit installer from the very folder that is
+    /// empty. Counted against the engine's own DLL folders; nil when the engine isn't laid out that way.
+    public func missingSystemFiles(for runtime: WineRuntime, fileManager: FileManager = .default) -> Int? {
+        guard isInitialized(fileManager: fileManager) else { return nil }
+        let lib = runtime.wineBinary.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/wine")
+        var pairs = [("x86_64-windows", "system32")]
+        if architecture == "win64" { pairs.append(("i386-windows", "syswow64")) } else { pairs = [("i386-windows", "system32")] }
+        var worst: Int?
+        for (engineFolder, windowsFolder) in pairs {
+            guard let shipped = try? fileManager.contentsOfDirectory(atPath: lib.appendingPathComponent(engineFolder).path),
+                  shipped.count > 100 else { continue }
+            let present = Set(((try? fileManager.contentsOfDirectory(
+                atPath: path.appendingPathComponent("drive_c/windows/\(windowsFolder)").path)) ?? []).map { $0.lowercased() })
+            let missing = shipped.filter { $0.lowercased().hasSuffix(".dll") && !present.contains($0.lowercased()) }.count
+            worst = max(worst ?? 0, missing)
+        }
+        return worst
+    }
+
+    public func isIncomplete(for runtime: WineRuntime, fileManager: FileManager = .default) -> Bool {
+        if (missingSystemFiles(for: runtime, fileManager: fileManager) ?? 0) > Self.missingSystemFilesAllowed { return true }
+        return setupReachedItsEnd(for: runtime, fileManager: fileManager) == false
+            && !repairWasTried(for: runtime, fileManager: fileManager)
+    }
+
+    /// The last thing Wine's setup does is add its root devices (wineboot.c, `install_root_pnp_devices`, after the
+    /// 64-bit and 32-bit halves of wine.inf), which leaves `Enum\ROOT\WINE\WINEBUS` in the registry. A setup cut
+    /// short late has every file and still lacks what comes last. Measured on engine 3.0.2 (a setup takes 49 s):
+    /// stopped at 44 s, 15 files missing like a good environment, but no winebus, winehid or winebth service (no
+    /// controllers) and 749 registry keys short, among them the 32-bit certificate providers Steam checks its
+    /// downloads with. Stopped at 24 s, no `nsiproxy` service either: `GetAdaptersAddresses` fails for every program
+    /// (ipconfig exits 1), which is Steam's "Unexpected Transport Error (0x3008)": its web helper can't reach
+    /// steam.exe. `.update-timestamp` can't tell: Wine writes it first. nil when the engine's wineboot doesn't add
+    /// that device, or the registry can't be read.
+    public func setupReachedItsEnd(for runtime: WineRuntime, fileManager: FileManager = .default) -> Bool? {
+        guard isInitialized(fileManager: fileManager) else { return nil }
+        let lib = runtime.wineBinary.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/wine")
+        let machine = architecture == "win64" ? "x86_64-windows" : "i386-windows"
+        guard let wineboot = try? Data(contentsOf: lib.appendingPathComponent(machine).appendingPathComponent("wineboot.exe"), options: .mappedIfSafe),
+              wineboot.range(of: Data(#"root\wine\winebus"#.utf8)) != nil,
+              let registry = try? Data(contentsOf: path.appendingPathComponent("system.reg"), options: .mappedIfSafe) else { return nil }
+        return String(decoding: registry, as: UTF8.self)
+            .range(of: #"\\Enum\\ROOT\\WINE\\WINEBUS]"#, options: .caseInsensitive) != nil
+    }
+
+    /// Wine writes the registry when its server closes, a few seconds after a repair's own program is done. Waits
+    /// for the last step to show there, so the next check doesn't read the old file.
+    @discardableResult
+    public func waitUntilSetupIsWritten(for runtime: WineRuntime, timeout: TimeInterval = 40, fileManager: FileManager = .default) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while setupReachedItsEnd(for: runtime, fileManager: fileManager) == false {
+            if Date() >= end { return false }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return true
+    }
+
+    /// A repair that didn't bring the last step is not tried again at every start: the engine is noted here.
+    private var repairNote: URL { path.appendingPathComponent(".alloy-setup-repair") }
+
+    public func repairWasTried(for runtime: WineRuntime, fileManager: FileManager = .default) -> Bool {
+        (try? String(contentsOf: repairNote, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) == runtime.id
+    }
+
+    /// After a repair: keeps the note while the environment still looks unfinished, removes it once it is whole.
+    public func noteRepair(for runtime: WineRuntime, fileManager: FileManager = .default) {
+        if setupReachedItsEnd(for: runtime, fileManager: fileManager) == false {
+            try? Data(runtime.id.utf8).write(to: repairNote, options: .atomic)
+        } else {
+            try? fileManager.removeItem(at: repairNote)
+        }
+    }
+
     /// Wine refreshes a prefix on the next start when `.update-timestamp` doesn't hold the modification time of the
     /// engine's wine.inf, as after moving the prefix to another engine. Started by a game, that refresh asks to
     /// download Wine Mono; Alloy runs it first itself, without that prompt.

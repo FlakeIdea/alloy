@@ -1,0 +1,42 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] ntdll: pass a datagram's TOS and TTL on to Windows programs on macOS.
+
+With IP_RECVTOS or IP_RECVTTL set, macOS labels the control message it adds to a
+received datagram IP_RECVTOS / IP_RECVTTL (one byte of data each), not IP_TOS /
+IP_TTL as Linux does. convert_control_headers only knew the Linux labels, so the
+message was dropped ("Unhandled IPPROTO_IP message header type") and a program
+that asked for the TOS got none (Valve's networking logs "No control data
+returned even though we asked for TOS").
+
+--- a/dlls/ntdll/unix/socket.c
++++ b/dlls/ntdll/unix/socket.c
+@@ -448,6 +448,29 @@
+                     }
+ #endif /* IP_TTL */
+ 
++#if defined(__APPLE__) && defined(IP_RECVTOS)
++                    /* macOS labels the control message with the option that asked for it, and its data is one byte */
++                    case IP_RECVTOS:
++                    {
++                        INT tos = *(unsigned char *)CMSG_DATA(cmsg_unix);
++                        ptr = fill_control_message( WS_IPPROTO_IP, WS_IP_TOS, ptr, &ctlsize,
++                                                    &tos, sizeof(INT) );
++                        if (!ptr) goto error;
++                        break;
++                    }
++#endif /* IP_RECVTOS */
++
++#if defined(__APPLE__) && defined(IP_RECVTTL)
++                    case IP_RECVTTL:
++                    {
++                        INT ttl = *(unsigned char *)CMSG_DATA(cmsg_unix);
++                        ptr = fill_control_message( WS_IPPROTO_IP, WS_IP_TTL, ptr, &ctlsize,
++                                                    &ttl, sizeof(INT) );
++                        if (!ptr) goto error;
++                        break;
++                    }
++#endif /* IP_RECVTTL */
++
+                     default:
+                         FIXME("Unhandled IPPROTO_IP message header type %d\n", cmsg_unix->cmsg_type);
+                         break;

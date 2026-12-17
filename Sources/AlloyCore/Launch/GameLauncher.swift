@@ -21,6 +21,10 @@ public enum LaunchState: Equatable, Sendable {
     case exited(code: Int32)
     case terminatedBySignal(Int32)
     case failed(String)
+    /// The game closed after its starter had already exited with code 0. Wine doesn't pass on the exit code of a
+    /// program started that way, so how the game itself ended isn't known from the code: the log says (a crash shows
+    /// there). Before, the starter's "code 0" was shown as the game's: "Exited normally" for a game that crashed.
+    case closed
 
     public var isRunning: Bool { if case .running = self { return true }; return false }
 
@@ -31,6 +35,7 @@ public enum LaunchState: Equatable, Sendable {
         case .exited(let code): return code == 0 ? "Exited normally (code 0)" : "Exited with code \(code)"
         case .terminatedBySignal(let s): return "Stopped (signal \(s))"
         case .failed(let message): return "Failed to start: \(message)"
+        case .closed: return "Closed"
         }
     }
 }
@@ -142,7 +147,14 @@ public final class LaunchSession: @unchecked Sendable {
             // that is the game itself, so the session runs on until they exit; for anything else, Wine's helpers.
             if self.readers.wait(timeout: .now() + 2) == .timedOut && self.command.waitsForChildProcesses {
                 self.append(.alloy, "[Alloy] Launcher exited (\(state.summary.lowercased())); the game is still running")
-                self.readers.notify(queue: .global()) { self.finish(state) }
+                // The starter's "code 0" says nothing about the game it started: not reported as the game's.
+                let final: LaunchState = state == .exited(code: 0) ? .closed : state
+                self.readers.notify(queue: .global()) {
+                    if final == .closed {
+                        self.append(.alloy, "[Alloy] The game closed. Its starter had exited earlier, so the game's own exit code isn't known.")
+                    }
+                    self.finish(final)
+                }
             } else {
                 self.finish(state)
             }
@@ -183,10 +195,14 @@ public final class LaunchSession: @unchecked Sendable {
     public func stop(grace: TimeInterval = 3) -> Bool {
         guard process.isRunning else { return false }
         append(.alloy, "[Alloy] Stop requested")
-        process.terminate()
         let pid = process.processIdentifier
+        // Read before the starter is told to stop: once it has gone, what it started no longer hangs under it.
+        let family = WineProcesses.gameFamily(of: pid, command: command)
+        process.terminate()
+        for member in family { kill(member, SIGTERM) }
         DispatchQueue.global().asyncAfter(deadline: .now() + grace) { [weak self] in
             if self?.process.isRunning == true { kill(pid, SIGKILL) }
+            for member in family where kill(member, 0) == 0 { kill(member, SIGKILL) }
         }
         return true
     }

@@ -54,4 +54,22 @@ import Testing
         #expect(f?.title == "Another program in this environment uses a different setting")
         #expect(f?.fixes == [.stopEnvironment])
     }
+
+    @Test func readsEnvironmentFromProcArgs() {
+        func bytes(_ s: String) -> [UInt8] { Array(s.utf8) + [0] }
+        var data: [UInt8] = []
+        withUnsafeBytes(of: Int32(2)) { data += $0 }
+        data += bytes("/path/wineserver") + [0, 0, 0]
+        data += bytes("wineserver") + bytes("--foreground")
+        data += bytes("HOME=/Users/x") + bytes("WINEMSYNC=1") + [0, 0]
+        #expect(WineServer.environment(fromProcArgs: data) == ["HOME=/Users/x", "WINEMSYNC=1"])
+    }
+
+    @Test func readsARunningProcessEnvironment() throws {
+        // The test runner itself: what it was started with is what KERN_PROCARGS2 shows.
+        let env = try #require(WineServer.environment(of: getpid()))
+        let path = try #require(ProcessInfo.processInfo.environment["PATH"])
+        #expect(env.contains("PATH=" + path))
+        #expect(WineServer.environmentHasMSync(pid: getpid()) == (ProcessInfo.processInfo.environment["WINEMSYNC"].map { !$0.isEmpty && $0 != "0" } ?? false))
+    }
 }

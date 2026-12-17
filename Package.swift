@@ -13,7 +13,8 @@ let package = Package(
         .target(name: "AlloyCore"),
         .executableTarget(name: "AlloyApp", dependencies: ["AlloyCore"]),
         .executableTarget(name: "AlloyCLI", dependencies: ["AlloyCore"]),
-        .testTarget(name: "AlloyCoreTests", dependencies: ["AlloyCore"]),
+        // PEFixtures: tiny Windows programs the tests read (tools/pe-fixtures builds them).
+        .testTarget(name: "AlloyCoreTests", dependencies: ["AlloyCore"], exclude: ["PEFixtures"]),
     ],
     swiftLanguageModes: [.v5]
 )

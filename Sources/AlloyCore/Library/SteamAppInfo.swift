@@ -12,6 +12,9 @@ public struct SteamAppInfo: Equatable, Sendable {
         public var workingDirectory: String
         public var betaKey: String
         public var needsDLC: Bool
+        /// "64", "32" or empty: which Windows the entry is for. Steam on 64-bit Windows passes over "32" entries when
+        /// the game has another; listed first, one used to win here and start the game's 32-bit program.
+        public var osarch: String = ""
     }
 
     public var appID: UInt32
@@ -88,7 +91,8 @@ public enum SteamAppInfoReader {
                     oslist: list(settings["oslist"]?.text),
                     workingDirectory: entry["workingdir"]?.text ?? "",
                     betaKey: settings["betakey"]?.text ?? "",
-                    needsDLC: settings["ownsdlc"] != nil))
+                    needsDLC: settings["ownsdlc"] != nil,
+                    osarch: settings["osarch"]?.text ?? ""))
             }
             .sorted { $0.0 < $1.0 }.map(\.1)
         return SteamAppInfo(appID: appID, oslist: list(common["oslist"]?.text),
@@ -173,35 +177,90 @@ public enum SteamAppInfoReader {
 /// used, and Alloy saw the game as closed after a fraction of a second. Starting the program Steam would start,
 /// with the app id Steam gives it, keeps the game signed in to that running Steam and uses the game's own settings.
 public enum SteamDirectLaunch {
+    /// Why Alloy can't start a Steam game's own program, for the run's log: before, the log only said it "couldn't
+    /// find how Steam starts this game", and 21 of 135 reports on 17 December had that line with no way to tell which
+    /// of these it was.
+    public enum Refusal: Error, Equatable, Sendable {
+        case notASteamGame, cacheUnreadable, notInCache, noFolder, noWindowsLaunch, programNotInstalled
+
+        /// Finishes "Alloy couldn't find how Steam starts this game in Steam's files: …".
+        public var reason: String {
+            switch self {
+            case .notASteamGame: return "the entry has no Steam game number"
+            case .cacheUnreadable: return "Steam's saved list of games is missing or Alloy can't read it"
+            case .notInCache: return "the game isn't in Steam's saved list of games yet"
+            case .noFolder: return "Steam's files don't say which folder the game is in"
+            case .noWindowsLaunch: return "Steam's list has no plain Windows way to start it"
+            case .programNotInstalled: return "the program Steam's list names isn't in the game's folder"
+            }
+        }
+    }
+
     /// The launch Steam offers for playing on a Windows desktop: no VR, server, editor, beta or DLC-only entry.
     public static func choose(_ launches: [SteamAppInfo.Launch]) -> SteamAppInfo.Launch? { ranked(launches).first }
+
+    /// Whether a launch entry is for the branch the game is installed from. Most entries name none and are for every
+    /// branch. Steam writes the ordinary branch as "default" (Half-Life 2 lists `betakey default` beside
+    /// `betakey steam_legacy`); "public" is the same branch by its other name. Read as a beta, "default" left such a
+    /// game with no entry at all.
+    static func isForBranch(_ launch: SteamAppInfo.Launch, activeBeta: String) -> Bool {
+        let keys = launch.betaKey.lowercased().split(whereSeparator: { $0 == " " || $0 == "," || $0 == ";" }).map(String.init)
+        if keys.isEmpty { return true }
+        let active = activeBeta.lowercased()
+        return ["", "default", "public"].contains(active) ? keys.contains("default") || keys.contains("public") : keys.contains(active)
+    }
+
+    /// The folder Steam starts a launch entry in, when the entry names one (`workingdir`, inside the game's folder):
+    /// Portal and the other Source games start in `bin`. Nil when the entry names none, where the program's own
+    /// folder is used, or names one that isn't a folder inside the game's.
+    public static func workingFolder(of launch: SteamAppInfo.Launch, gameFolder: URL, fileManager: FileManager = .default) -> URL? {
+        let relative = launch.workingDirectory.replacingOccurrences(of: "\\", with: "/")
+        let parts = relative.split(separator: "/").map(String.init)
+        guard !parts.isEmpty, !relative.hasPrefix("/"), parts.allSatisfy(isPlainName),
+              !parts.contains(where: { $0.contains(":") }) else { return nil }
+        let folder = gameFolder.appendingPathComponent(parts.joined(separator: "/"), isDirectory: true)
+        var isFolder: ObjCBool = false
+        return fileManager.fileExists(atPath: folder.path, isDirectory: &isFolder) && isFolder.boolValue ? folder : nil
+    }
 
     /// Every launch that could be the one for playing on a Windows desktop, the likeliest first. Steam's list can
     /// hold entries for programs only the developer's own branches have (Hogwarts Legacy lists a test program before
     /// the game), so the caller takes the first one whose program is installed.
-    public static func ranked(_ launches: [SteamAppInfo.Launch]) -> [SteamAppInfo.Launch] {
+    public static func ranked(_ launches: [SteamAppInfo.Launch], activeBeta: String = "") -> [SteamAppInfo.Launch] {
         let usable = launches.filter { launch in
             (launch.oslist.isEmpty || launch.oslist.contains("windows"))
-                && launch.betaKey.isEmpty && !launch.needsDLC
+                && isForBranch(launch, activeBeta: activeBeta) && !launch.needsDLC
                 && !["vr", "server", "editor", "manual"].contains(launch.type)
                 && launch.executable.lowercased().hasSuffix(".exe")
         }
         let rank = ["default": 0, "": 0, "option1": 1, "option2": 2, "option3": 3, "none": 4]
         return usable.enumerated().sorted { a, b in
-            (rank[a.element.type] ?? 5, a.offset) < (rank[b.element.type] ?? 5, b.offset)
+            (rank[a.element.type] ?? 5, a.element.osarch == "32" ? 1 : 0, a.offset)
+                < (rank[b.element.type] ?? 5, b.element.osarch == "32" ? 1 : 0, b.offset)
         }.map(\.element)
     }
 
     /// A copy of a library entry that starts its game through Steam, set to start the game's program directly.
     /// Nil when Steam's cache doesn't say how, or the path it gives would leave the game's folder.
     public static func directGame(for game: Game, steamFolder: URL, apps: [UInt32: SteamAppInfo],
-                                  fileManager: FileManager = .default) -> (game: Game, launch: SteamAppInfo.Launch)? {
-        guard let appID = CoverArt.steamAppID(of: game).flatMap(UInt32.init), let info = apps[appID] else { return nil }
-        let manifest = steamFolder.appendingPathComponent("steamapps/appmanifest_\(appID).acf")
-        let fromManifest = (try? String(contentsOf: manifest, encoding: .utf8)).flatMap { StoreLibraryScanner.vdfValues($0)["installdir"] }
-        guard let installDirectory = fromManifest ?? (info.installDirectory.isEmpty ? nil : info.installDirectory),
-              isPlainName(installDirectory) else { return nil }
-        let folder = steamFolder.appendingPathComponent("steamapps/common/\(installDirectory)", isDirectory: true)
+                                  prefix: URL? = nil, fileManager: FileManager = .default) -> (game: Game, launch: SteamAppInfo.Launch)? {
+        try? directGameOrRefusal(for: game, steamFolder: steamFolder, apps: apps, prefix: prefix, fileManager: fileManager).get()
+    }
+
+    /// `directGame`, with the reason when there is none.
+    public static func directGameOrRefusal(for game: Game, steamFolder: URL, apps: [UInt32: SteamAppInfo], prefix: URL? = nil,
+                                           fileManager: FileManager = .default) -> Result<(game: Game, launch: SteamAppInfo.Launch), Refusal> {
+        guard let appID = CoverArt.steamAppID(of: game).flatMap(UInt32.init) else { return .failure(.notASteamGame) }
+        guard let info = apps[appID] else { return .failure(apps.isEmpty ? .cacheUnreadable : .notInCache) }
+        // The game may be in another of Steam's library folders, such as one on an external drive.
+        let library = prefix.map { SteamLibraryFolders.folder(holding: appID, steamFolder: steamFolder, prefix: $0, fileManager: fileManager) } ?? steamFolder
+        let manifest = library.appendingPathComponent("steamapps/appmanifest_\(appID).acf")
+        let manifestValues = (try? String(contentsOf: manifest, encoding: .utf8)).map { StoreLibraryScanner.vdfValues($0) } ?? [:]
+        // The branch the game is installed from: empty for the ordinary one.
+        let activeBeta = manifestValues.first { $0.key.lowercased() == "betakey" }?.value ?? ""
+        guard let installDirectory = manifestValues["installdir"] ?? (info.installDirectory.isEmpty ? nil : info.installDirectory),
+              isPlainName(installDirectory) else { return .failure(.noFolder) }
+        let folder = library.appendingPathComponent("steamapps/common/\(installDirectory)", isDirectory: true)
         // The likeliest launch whose program is installed: an entry for a program this copy doesn't have is passed over.
         func path(of launch: SteamAppInfo.Launch) -> String? {
             let relative = launch.executable.replacingOccurrences(of: "\\", with: "/")
@@ -210,8 +269,13 @@ public enum SteamDirectLaunch {
                   fileManager.fileExists(atPath: folder.appendingPathComponent(relative).path) else { return nil }
             return relative
         }
-        guard let launch = ranked(info.launches).first(where: { path(of: $0) != nil }), let relative = path(of: launch),
-              launch.workingDirectory.isEmpty else { return nil }
+        let candidates = ranked(info.launches, activeBeta: activeBeta)
+        guard !candidates.isEmpty else { return .failure(.noWindowsLaunch) }
+        // An entry that names a folder to start in is used when that folder is there (`workingFolder`); one whose
+        // folder isn't was refused before and still is.
+        guard let launch = candidates.first(where: { path(of: $0) != nil }), let relative = path(of: launch),
+              launch.workingDirectory.isEmpty || workingFolder(of: launch, gameFolder: folder, fileManager: fileManager) != nil
+        else { return .failure(.programNotInstalled) }
 
         var direct = game
         direct.folder = folder
@@ -220,7 +284,11 @@ public enum SteamDirectLaunch {
         // What Steam sets for a game it starts; steam_api then joins the running Steam instead of restarting the game through it.
         direct.environment["SteamAppId"] = String(appID)
         direct.environment["SteamGameId"] = String(appID)
-        return (direct, launch)
+        // Also set by Steam for a game it starts: the overlay and Steam Input read which game is running from these.
+        direct.environment["SteamOverlayGameId"] = String(appID)
+        direct.environment["SteamClientLaunch"] = "1"
+        direct.environment["SteamEnv"] = "1"
+        return .success((direct, launch))
     }
 
     static func isPlainName(_ name: String) -> Bool {

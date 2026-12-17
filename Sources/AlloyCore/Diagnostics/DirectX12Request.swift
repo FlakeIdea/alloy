@@ -30,6 +30,11 @@ public enum DirectX12Request {
     public static let dxmtMadeD3D12Device = "D3D12CreateDevice: Created a Direct3D 12 device"
     public static let dxmtD3D12DeviceFailed = "D3D12CreateDevice: Failed to create a device"
 
+    /// The game made a Direct3D 12 device on Alloy's engine during this run. Being on the engine isn't enough: it runs
+    /// DirectX 9 to 11 games too, and those were asked about "DirectX 12" and offered D3DMetal (Ori and the Blind
+    /// Forest, a 32-bit DirectX 11 game D3DMetal can't run; Trailmakers).
+    public static func ranOnAlloyEngine(log: String) -> Bool { log.contains(dxmtMadeD3D12Device) }
+
     /// Over a whole log: DirectX 12 was asked for and no Direct3D 11 device was made after the last request.
     public static func unmet<S: Sequence>(in lines: S) -> Bool where S.Element: StringProtocol {
         var asked = false
@@ -93,7 +98,7 @@ extension GraphicsBackendKind {
 
     /// The same on a given engine: DXMT also runs Direct3D 12 on an engine with DXMT's own d3d12 (`hasDXMTD3D12`).
     public func runsDirectX12(on runtime: WineRuntime?) -> Bool {
-        runsDirectX12 || (self == .dxmt && runtime?.hasDXMTD3D12 == true)
+        runsDirectX12 || (self == .dxmt && runtime?.hasDXMTD3D12 == true && DirectX12OnAlloy.systemAllows())
     }
 
     /// The name shown for this graphics path on a given engine. DXMT on an engine with DXMT's own Direct3D 12 is
@@ -117,12 +122,23 @@ extension GraphicsBackendKind {
         self == .wined3dOpenGL && runtime?.hasDXMT == true
     }
 
+    /// Compatibility mode on an engine with its own Direct3D 12, on a macOS where that runs (`DirectX12OnAlloy`):
+    /// with Compatibility mode off, a DirectX 12 game runs on Alloy's engine, so that is offered before D3DMetal,
+    /// which has to be added from Apple's toolkit. On macOS 14 the engine has no DirectX 12, and D3DMetal it is.
+    public func compatibilityModeHidesDirectX12(on runtime: WineRuntime?,
+                                                system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
+        isPlainDXMT(on: runtime) && runtime?.hasDXMTD3D12 == true && DirectX12OnAlloy.systemAllows(system)
+    }
+
     /// The DirectX versions this graphics path runs on a given engine.
     public func directXVersions(on runtime: WineRuntime?) -> String {
         if isPlainDXMT(on: runtime) {
             return "Alloy's engine for DirectX 10–11\(runtime?.hasDXMTD3D12 == true ? " and experimental 12" : ""), WineD3D for DirectX 1–9"
         }
         // DirectX 12 on Alloy's engine is still experimental; 10 and 11 are the tested part.
+        if self == .dxmt, runtime?.hasDXMTD3D12 == true, !DirectX12OnAlloy.systemAllows() {
+            return "DirectX 10–11 (DirectX 12 needs macOS \(DirectX12OnAlloy.minimumMacOS))"
+        }
         return self == .dxmt && runtime?.hasDXMTD3D12 == true ? "DirectX 10–11, DirectX 12 experimental" : directXVersions
     }
 }

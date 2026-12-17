@@ -25,7 +25,10 @@ public enum GameOwnLog {
                   since.map({ date >= $0.addingTimeInterval(-60) }) ?? true else { return nil }
             return (kind, url, date)
         }
-        guard let (kind, url, date) = dated.max(by: { $0.2 < $1.2 }) else { return nil }
+        // Unreal's crash reporter writes its own log after the game's (Silent Hill 2, Gothic): the game's log says why.
+        func ownLog(_ url: URL) -> Bool { !url.lastPathComponent.lowercased().hasPrefix("crashreportclient") }
+        guard let (kind, url, date) = dated.max(by: { (ownLog($0.1) ? 1 : 0, $0.2) < (ownLog($1.1) ? 1 : 0, $1.2) })
+        else { return nil }
         return Found(kind: kind, url: url, modified: date, lines: tail(of: url, lines: tailLines))
     }
 

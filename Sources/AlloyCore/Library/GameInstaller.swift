@@ -31,6 +31,10 @@ public enum GameInstaller {
     /// "Program Files/Some Game" or "GOG Games/Some Game"), or one level for setups that install to C:\SomeGame.
     public static func installFolder(newExecutables: Set<String>) -> String? {
         let installers = ExecutableScanner.ignoredNames
+        // What a setup unpacks to work with is not what it installed: a web installer that only got as far as its
+        // temporary folder left "users/…/AppData/Local/Temp/is-2CGA0.tmp/7za.exe" as the game, and the file was gone
+        // by the next start (World of Warships, 17 Dec).
+        let newExecutables = newExecutables.filter { !isTemporary($0) }
         let useful = newExecutables.filter { path in
             let name = (path as NSString).lastPathComponent.lowercased()
             return !installers.contains { name.contains($0) }
@@ -44,6 +48,14 @@ public enum GameInstaller {
             counts[parts.prefix(depth).joined(separator: "/"), default: 0] += 1
         }
         return counts.max { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }?.key
+    }
+
+    /// True for a path inside a temporary folder: "Temp", "tmp", or an installer's own "is-XXXXX.tmp".
+    static func isTemporary(_ relativePath: String) -> Bool {
+        relativePath.split(separator: "/").dropLast().contains { part in
+            let name = part.lowercased()
+            return name == "temp" || name == "tmp" || name.hasSuffix(".tmp")
+        }
     }
 
     /// A library entry for what the setup installed, or nil when it added no program Alloy can start.

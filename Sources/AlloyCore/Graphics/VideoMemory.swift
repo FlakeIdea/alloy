@@ -68,10 +68,27 @@ public enum VideoMemory {
                   let size = StoreLibraryScanner.vdfValues(text)["SizeOnDisk"].flatMap(Int64.init) else { return false }
             return size >= largeGameBytes
         }
+        guard let folder = folderToMeasure(for: game) else { return false }
+        return isLargeGame(folder: folder, fileManager: fileManager)
+    }
+
+    /// The folder whose files `isLargeGame(_:)` counts for this game, or nil when it answers without counting any.
+    static func folderToMeasure(for game: Game) -> URL? {
+        if game.isApp || game.isCustomStore || game.arguments.contains(where: { $0.contains("://") }) { return nil }
         // A launcher on its own (Steam, a store) is not a game.
         let executable = (game.executableRelativePath as NSString).lastPathComponent.lowercased()
-        if GameStore.allCases.contains(where: { $0.executableNames.contains(executable) }) { return false }
-        return isLargeGame(folder: game.folder, fileManager: fileManager)
+        if GameStore.allCases.contains(where: { $0.executableNames.contains(executable) }) { return nil }
+        return game.folder
+    }
+
+    /// Whether `isLargeGame(_:)` would have to go through the game's folder now: its files are counted for the
+    /// answer and haven't been yet this session. Play asks this first and counts off the main thread, so a large
+    /// folder (or a slow disk) doesn't hold the window still.
+    public static func needsMeasuring(_ game: Game) -> Bool {
+        guard let folder = folderToMeasure(for: game) else { return false }
+        sizeLock.lock()
+        defer { sizeLock.unlock() }
+        return largeByFolder[folder.standardizedFileURL.path] == nil
     }
 
     private static let sizeLock = NSLock()
@@ -119,6 +136,13 @@ public enum VideoMemory {
                                   largeGame: Bool = false) -> Int? {
         let now = effectiveMB(chosen, physicalMemoryBytes: physicalMemoryBytes, largeGame: largeGame)
         return choicesMB(physicalMemoryBytes: physicalMemoryBytes).first { $0 > now }
+    }
+
+    /// What accepting "Raise to X" sets: exactly the size the button named, or nil when the game was given that much
+    /// or more in the meantime (on its page), so the prompt never raises further than it said and never lowers.
+    public static func raiseTarget(promised: Int, chosen: Int?) -> Int? {
+        if let chosen, chosen >= promised { return nil }
+        return promised
     }
 
     public static func displayName(_ megabytes: Int) -> String {

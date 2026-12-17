@@ -5,6 +5,21 @@ import Foundation
 public enum SteamOverlay {
     /// The WINEDLLOVERRIDES entry that keeps the overlay out of a process and everything it starts.
     public static let disabled = "gameoverlayrenderer,gameoverlayrenderer64="
+    /// Steam's own switch (read by GameOverlayRenderer64.dll): with "1" the overlay doesn't hook Direct3D 12. On
+    /// Alloy's engine a DirectX 12 game with the overlay hooked drew a few seconds, then stayed black (Hogwarts
+    /// Legacy, 17 Dec: the overlay's last log line is its switch to HDR drawing). DirectX 9-11 games keep the overlay.
+    public static let noDirectX12Variable = "SteamOverlayDisableDX12"
+}
+
+/// How a session that started `steam.exe` ended.
+public enum SteamExit {
+    /// The exit code steam.exe uses when it restarts itself.
+    public static let restartCode: Int32 = 42
+
+    public static func normalised(_ state: LaunchState, launcherIsSteam: Bool) -> LaunchState {
+        if launcherIsSteam, state == .exited(code: restartCode) { return .exited(code: 0) }
+        return state
+    }
 }
 
 /// A process of this user, as the system reports it: the program it runs, its arguments and its environment.
@@ -42,6 +57,11 @@ public enum WineProcesses {
     /// Steam's helper programs, which can keep running after `steam.exe` itself has gone.
     static let steamHelpers: Set<String> = ["steamwebhelper.exe", "steamservice.exe", "steamerrorreporter.exe",
                                              "steamerrorreporter64.exe", "gameoverlayui.exe", "gameoverlayui64.exe"]
+    /// Programs Steam itself runs around a game's start.
+    static let steamFirstRunTools: Set<String> = ["gldriverquery.exe", "gldriverquery64.exe", "vulkandriverquery.exe",
+                                                  "vulkandriverquery64.exe", "steamsysinfo.exe", "steam_monitor.exe",
+                                                  "x64launcher.exe", "x86launcher.exe", "html5app_steam.exe",
+                                                  "ndp48-x86-x64-allos-enu.exe", "dotnetfx35.exe", "oalinst.exe", "physx.exe"]
     /// Wine's own programs, running in every environment that has anything open.
     static let wineSystem: Set<String> = ["wineserver", "services.exe", "winedevice.exe", "explorer.exe", "plugplay.exe",
                                           "svchost.exe", "rpcss.exe", "conhost.exe", "start.exe", "winemenubuilder.exe",
@@ -81,7 +101,93 @@ public enum WineProcesses {
             let name = process.programName
             return name.hasSuffix(".exe") && name != "steam.exe" && !steamHelpers.contains(name)
                 && !wineSystem.contains(name) && !name.hasPrefix("wine")
+                // What Steam runs before a game's first start (Visual C++ and DirectX installers, its driver checks)
+                // isn't the game: followed instead, its end was taken for the game closing while the game went on.
+                && !steamFirstRunTools.contains(name) && !DirectXUsage.isNotTheGame(String(name.dropLast(4)))
         }?.pid
+    }
+
+    /// Every process started, directly or not, by `root` and still running, nearest first.
+    public static func descendants(of root: pid_t) -> [pid_t] {
+        var count = proc_listallpids(nil, 0)
+        guard count > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 32)
+        count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        var children: [pid_t: [pid_t]] = [:]
+        for pid in pids.prefix(Int(max(count, 0))) where pid > 1 {
+            var info = proc_bsdshortinfo()
+            guard proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdshortinfo>.size)) > 0 else { continue }
+            children[pid_t(info.pbsi_ppid), default: []].append(pid)
+        }
+        var out: [pid_t] = [], queue = [root], seen: Set<pid_t> = [root]
+        while !queue.isEmpty {
+            let next = queue.removeFirst()
+            for child in children[next] ?? [] where seen.insert(child).inserted {
+                out.append(child)
+                queue.append(child)
+            }
+        }
+        return out
+    }
+
+    /// A Windows program's path as a path on the Mac: `Z:` is the Mac's own disk, other letters are the environment's
+    /// `drive_c` (only C: is looked for). Wine also shows paths that mix both kinds of slash.
+    static func macPath(ofWindowsPath windows: String, prefix: URL) -> String? {
+        let path = windows.replacingOccurrences(of: "\\", with: "/")
+        if path.hasPrefix("/") { return path }
+        guard path.count > 2, path[path.index(after: path.startIndex)] == ":" else { return nil }
+        let rest = String(path.dropFirst(2))
+        switch path.prefix(1).lowercased() {
+        case "z": return rest
+        case "c": return prefix.appendingPathComponent("drive_c").path + rest
+        default: return nil
+        }
+    }
+
+    /// The Windows programs running in `prefix` from inside `folder` (a game's folder), without Wine's own programs.
+    /// Wine starts every program detached from the one that asked for it, so what a game's starter started can't be
+    /// found under the starter; it is found by where its file is.
+    public static func programs(in prefix: URL, under folder: URL, among processes: [ProcessCommandLine]) -> [pid_t] {
+        let wanted = prefix.standardizedFileURL.path
+        let base = folder.standardizedFileURL.path.lowercased() + "/"
+        return processes.filter { process in
+            guard let home = process.environment["WINEPREFIX"], URL(fileURLWithPath: home).standardizedFileURL.path == wanted,
+                  !wineSystem.contains(process.programName), process.programName != "wineserver",
+                  let program = process.arguments.first,
+                  let path = macPath(ofWindowsPath: program, prefix: prefix) else { return false }
+            return URL(fileURLWithPath: path).standardizedFileURL.path.lowercased().hasPrefix(base)
+        }.map(\.pid)
+    }
+
+    /// Ends the Windows programs running from `folder` (a game's own folder) in `prefix`: asked to quit, then ended
+    /// after `grace` seconds if still there. Everything else in the environment stays (Steam, other games). Returns
+    /// the processes it found; empty when the game isn't running there.
+    @discardableResult
+    public static func endPrograms(in prefix: URL, under folder: URL, grace: TimeInterval = 3) -> [pid_t] {
+        let found = programs(in: prefix, under: folder, among: processes())
+        for pid in found { kill(pid, SIGTERM) }
+        if !found.isEmpty {
+            DispatchQueue.global().asyncAfter(deadline: .now() + grace) {
+                for pid in found where kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+            }
+        }
+        return found
+    }
+
+    /// The processes that are the game a session started: the Windows programs running from the game's folder in
+    /// its environment (an Unreal game's small starter starts the real game from a folder below and waits), and
+    /// anything else still under the starter. Stop ends these along with the starter; ending only the starter left
+    /// Hogwarts Legacy and Hello Neighbor running full screen behind "Launcher exited… the game is still running"
+    /// (17 Dec). Steam and Wine's shared programs are in other folders, so they stay.
+    public static func gameFamily(of root: pid_t, command: LaunchCommand) -> [pid_t] {
+        var family = Set(descendants(of: root))
+        if let home = command.environment["WINEPREFIX"],
+           let program = command.arguments.first(where: { $0.hasPrefix("/") && $0.lowercased().hasSuffix(".exe") }) {
+            let folder = URL(fileURLWithPath: program).deletingLastPathComponent()
+            family.formUnion(programs(in: URL(fileURLWithPath: home), under: folder, among: self.processes()))
+        }
+        family.remove(root)
+        return family.sorted()
     }
 
     /// The processes of this user running in Wine environments (those with `WINEPREFIX` set).

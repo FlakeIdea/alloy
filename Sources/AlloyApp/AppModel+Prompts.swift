@@ -4,7 +4,7 @@ import AlloyCore
 
 /// A quiet question along the bottom of the window. Nothing happens unless the person clicks its button.
 struct Nudge: Identifiable, Equatable, Codable {
-    enum Kind: String, Codable { case oldEngines, removeEnvironment, missingGame, crashing, directX12, tryD3DMetal, videoMemory, alloyEngineFailed, useAlloyEngine, installEngine, done }
+    enum Kind: String, Codable { case oldEngines, removeEnvironment, missingGame, crashing, directX12, tryD3DMetal, videoMemory, alloyEngineFailed, useAlloyEngine, installEngine, libraryDamaged, done }
     /// Stable per question, so a dismissed one isn't asked again this session.
     let id: String
     let kind: Kind
@@ -18,6 +18,15 @@ struct Nudge: Identifiable, Equatable, Codable {
     var reportNote: String? = nil
     /// Accepting tells Flake this, after the report already went with the player's answer (the message says so).
     var followUpNote: String? = nil
+    /// Play is waiting for the answer: shown in front of every other question, "Did the game work well?" included.
+    /// (New fields are optional, so messages saved by an older Alloy still load.)
+    var beforePlay: Bool? = nil
+    /// "Raise to X": the size the button names, which accepting applies as it is (`VideoMemory.raiseTarget`).
+    var videoMemoryMB: Int? = nil
+    /// A DirectX 12 question whose button turns Compatibility mode off instead of switching to D3DMetal.
+    var turnsOffCompatibilityMode: Bool? = nil
+    /// The file the action shows in the Finder (the copy kept of a damaged library file).
+    var filePath: String? = nil
     /// The new game engine, which Alloy 3.0 needs: no Play Anyway, only Install Engine or Not Now.
     var isRequiredEngine: Bool { id.hasPrefix("requireEngine:") }
 }
@@ -71,7 +80,7 @@ extension AppModel {
         show(Nudge(id: id, kind: .installEngine, title: "Install the new game engine to play",
                    message: "Alloy 3.0 runs games only on \(package.name), with DirectX 12 and frame generation. "
                        + "\(RuntimeInstaller.megabytes(package.downloadBytes)) download; your games move to it with their saves and settings.",
-                   action: "Install Engine", gameID: gameID))
+                   action: "Install Engine", gameID: gameID), inFront: always)
     }
 
     /// Play on the old engine. With the new engine installed, the environment moves to it (saves backed up first)
@@ -144,14 +153,17 @@ extension AppModel {
         show(Nudge(id: id, kind: .installEngine, title: "Install the new game engine first",
                    message: "This Alloy is made for \(package.name), with DirectX 12 and frame generation. "
                        + "\(RuntimeInstaller.megabytes(package.downloadBytes)) download; your games, saves and settings stay as they are.",
-                   action: "Install Engine", gameID: game.id))
+                   action: "Install Engine", gameID: game.id), inFront: true)
         return nudges.contains { $0.id == id }
     }
 
-    func show(_ nudge: Nudge) {
-        guard !answeredNudges.contains(nudge.id), !nudges.contains(where: { $0.id == nudge.id }),
-              !messages.contains(where: { $0.id == nudge.id }) else { return }
-        nudges.append(nudge)
+    /// `inFront`: a question Play is waiting on, shown at once instead of behind the one on screen (`PromptQueue`).
+    func show(_ nudge: Nudge, inFront: Bool = false) {
+        guard !answeredNudges.contains(nudge.id), !messages.contains(where: { $0.id == nudge.id }),
+              inFront || !nudges.contains(where: { $0.id == nudge.id }) else { return }
+        var nudge = nudge
+        if inFront { nudge.beforePlay = true }
+        nudges = PromptQueue.adding(nudge, inFront: inFront, to: nudges)
     }
 
     /// Not Now: the question leaves the bottom of the window and waits under Messages from Alloy.
@@ -173,7 +185,14 @@ extension AppModel {
         case .oldEngines:
             removeOldEngines(nudge.engineIDs)
         case .removeEnvironment:
-            if let prefix = prefix(nudge.prefixID) { trashPrefix(prefix) }
+            guard let prefix = prefix(nudge.prefixID) else { return }
+            // Asked when its game was removed; a store put back into the environment since then uses it again.
+            if let user = EnvironmentQuestion.users(of: prefix.id, among: games).first {
+                alert = AlertItem(title: "“\(prefix.name)” is in use again",
+                                  message: "\(user.name) runs in this environment now, so Alloy left it where it is. To delete it, remove what uses it first, or use the Environments page.")
+                return
+            }
+            trashPrefix(prefix)
         case .missingGame:
             guard let game = game(nudge.gameID) else { return }
             let environment = unsharedEnvironment(of: game)
@@ -184,19 +203,26 @@ extension AppModel {
             let count = failedStarts[game.id] ?? CrashStreak.threshold
             sendDiagnostics(for: game, note: "Sent from Alloy's suggestion after \(game.name) didn't open \(count) times in a row.",
                             emailIfOffline: true)
+        case .directX12 where nudge.turnsOffCompatibilityMode == true:
+            acceptCompatibilityModeOff(nudge.gameID)
         case .directX12, .tryD3DMetal:
             // The report is about the setup that ran badly, so it is made before the switch.
             if let note = nudge.reportNote, let game = game(nudge.gameID) { sendDiagnostics(for: game, note: note) }
             if let note = nudge.followUpNote, let game = game(nudge.gameID) { tellFlake(about: game, note) }
             acceptDirectX12(nudge.gameID)
         case .videoMemory:
-            raiseVideoMemory(nudge.gameID)
+            raiseVideoMemory(nudge.gameID, to: nudge.videoMemoryMB)
         case .alloyEngineFailed:
             acceptD3DMetalAfterAlloyEngineFailures(nudge.gameID)
         case .useAlloyEngine:
             acceptAlloyEngine(nudge.gameID)
         case .installEngine:
             if let package = engineDownloadUpdate { installEngine(package) }
+        case .libraryDamaged:
+            if let path = nudge.filePath, FileManager.default.fileExists(atPath: path) {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            }
+            damagedLibraryWasSeen()
         case .done:
             break
         }
@@ -204,8 +230,8 @@ extension AppModel {
 
     // MARK: A game that keeps crashing
 
-    func recordRun(of gameID: UUID, ended state: LaunchState, ranFor seconds: TimeInterval) {
-        let result = CrashStreak.record(state, ranFor: seconds, count: failedStarts[gameID] ?? 0)
+    func recordRun(of gameID: UUID, ended state: LaunchState, ranFor seconds: TimeInterval, crashInLog: Bool = false) {
+        let result = CrashStreak.record(state, ranFor: seconds, count: failedStarts[gameID] ?? 0, crashInLog: crashInLog)
         failedStarts[gameID] = result.count
         guard result.suggest, let game = game(gameID) else { return }
         // Asked again on the next streak, not twice for the same one.
@@ -227,10 +253,11 @@ extension AppModel {
     /// After a session: when the game's log says it stopped for lack of video memory and there is a larger size to
     /// give it, asks whether to raise it. Nothing changes unless the person agrees.
     func offerMoreVideoMemory(for gameID: UUID, log: String) {
-        guard let game = game(gameID), hasVideoMemorySetting(game), VideoMemory.ranOutOfVideoMemory(log: log),
-              let next = VideoMemory.nextStepMB(after: game.graphics.videoMemoryMB,
-                                                largeGame: VideoMemory.isLargeGame(game)) else { return }
-        let now = VideoMemory.effectiveMB(game.graphics.videoMemoryMB, largeGame: VideoMemory.isLargeGame(game))
+        guard let game = game(gameID), hasVideoMemorySetting(game), VideoMemory.ranOutOfVideoMemory(log: log) else { return }
+        // The game's size only matters on Automatic, where the game's start has already measured it.
+        let large = game.graphics.videoMemoryMB == nil && VideoMemory.isLargeGame(game)
+        guard let next = VideoMemory.nextStepMB(after: game.graphics.videoMemoryMB, largeGame: large) else { return }
+        let now = VideoMemory.effectiveMB(game.graphics.videoMemoryMB, largeGame: large)
         let id = Self.videoMemoryNudgeID(gameID)
         // Asked again each time it happens, with the next size up.
         answeredNudges.remove(id)
@@ -241,13 +268,28 @@ extension AppModel {
                        + "it was given. Alloy can raise that to \(VideoMemory.displayName(next)) for this game. "
                        + (VideoMemory.needsWarning(next) ? VideoMemory.warning(next) + " " : "")
                        + "You can change it any time on the game's page, under More settings.",
-                   action: "Raise to \(VideoMemory.displayName(next))", gameID: gameID))
+                   action: "Raise to \(VideoMemory.displayName(next))", gameID: gameID, videoMemoryMB: next))
     }
 
-    func raiseVideoMemory(_ gameID: UUID?) {
-        guard let game = game(gameID), let next = VideoMemory.nextStepMB(after: game.graphics.videoMemoryMB, largeGame: VideoMemory.isLargeGame(game)) else { return }
-        setVideoMemory(next, for: game)
-        showDone("Video memory raised", "\(game.name) gets \(VideoMemory.displayName(next)) the next time it starts.")
+    /// Accepting "Raise to X" gives the game X, the size the button named. It used to work the size out again from
+    /// the game's setting at that moment, so after a change on the game's page it raised one step further than it said.
+    func raiseVideoMemory(_ gameID: UUID?, to promised: Int?) {
+        guard let game = game(gameID) else { return }
+        // A message saved by an older Alloy carries no size: the next step from what the game has now, as before.
+        guard let promised else {
+            let large = game.graphics.videoMemoryMB == nil && VideoMemory.isLargeGame(game)
+            guard let next = VideoMemory.nextStepMB(after: game.graphics.videoMemoryMB, largeGame: large) else { return }
+            setVideoMemory(next, for: game)
+            showDone("Video memory raised", "\(game.name) gets \(VideoMemory.displayName(next)) the next time it starts.")
+            return
+        }
+        guard let target = VideoMemory.raiseTarget(promised: promised, chosen: game.graphics.videoMemoryMB) else {
+            showDone("Video memory left as it is",
+                     "\(game.name) already gets \(VideoMemory.displayName(game.graphics.videoMemoryMB ?? promised)).")
+            return
+        }
+        setVideoMemory(target, for: game)
+        showDone("Video memory raised", "\(game.name) gets \(VideoMemory.displayName(target)) the next time it starts.")
     }
 
     func setVideoMemory(_ megabytes: Int?, for game: Game) {
@@ -255,6 +297,17 @@ extension AppModel {
         var g = game
         g.graphics.videoMemoryMB = megabytes
         save(g)
+        // A waiting "Raise to X" is answered once the game has X or more.
+        let id = Self.videoMemoryNudgeID(game.id)
+        let answered: (Nudge) -> Bool = { nudge in
+            guard nudge.id == id, let promised = nudge.videoMemoryMB else { return false }
+            return VideoMemory.raiseTarget(promised: promised, chosen: megabytes) == nil
+        }
+        nudges.removeAll(where: answered)
+        if messages.contains(where: answered) {
+            messages.removeAll(where: answered)
+            saveMessages()
+        }
     }
 
     func setFrameGenerator(_ generator: FrameGenerator, for game: Game) {
@@ -323,21 +376,40 @@ extension AppModel {
     func offerToRemoveOldEngines() {
         let old = supersededEngines
         guard !old.isEmpty, engineProgress == nil,
-              let newest = EngineUpdate.newer(than: old[0], among: runtimes, managedDirectory: runtimesDirectory) else { return }
+              EngineUpdate.newer(than: old[0], among: runtimes, managedDirectory: runtimesDirectory) != nil else { return }
         let ids = old.map(\.id).sorted()
         // A message about an earlier set of old builds is out of date now.
         if messages.contains(where: { $0.kind == .oldEngines && $0.engineIDs != ids }) {
             messages.removeAll { $0.kind == .oldEngines && $0.engineIDs != ids }
             saveMessages()
         }
-        let bytes = old.reduce(Int64(0)) { $0 + Self.folderSize($1.root.deletingLastPathComponent()) }
+        let id = "engines:" + ids.joined(separator: ",")
+        // Offered once for this set of old builds, under Messages from Alloy: not as a question over every page.
+        guard !answeredNudges.contains(id), !messages.contains(where: { $0.id == id }), measuringOldEngines != id else { return }
+        // The old builds' files are counted off the main thread, and only when the question is still to be put.
+        // They used to be counted here on every look for engines (a settings save, a rescan, an engine install),
+        // before the check above, which held the window still each time until the question was answered.
+        measuringOldEngines = id
+        let folders = old.map { $0.root.deletingLastPathComponent() }
+        Task { @MainActor [weak self] in
+            let bytes = await Task.detached { folders.reduce(Int64(0)) { $0 + AppModel.folderSize($1) } }.value
+            guard let self else { return }
+            if self.measuringOldEngines == id { self.measuringOldEngines = nil }
+            self.offerToRemoveOldEngines(ids: ids, bytes: bytes)
+        }
+    }
+
+    /// Puts the question once the old builds' sizes are known, if they are still the builds to ask about.
+    private func offerToRemoveOldEngines(ids: [String], bytes: Int64) {
+        let old = supersededEngines
+        guard old.map(\.id).sorted() == ids, engineProgress == nil,
+              let newest = EngineUpdate.newer(than: old[0], among: runtimes, managedDirectory: runtimesDirectory) else { return }
         let size = bytes > 0 ? " (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))" : ""
         let using = ownPrefixes.filter { p in ids.contains(p.runtimeID ?? "") }.count
         let name = Self.shortEngineName(newest)
         let moves = using == 0 ? "" : using == 1 ? " The environment on an older build moves to \(name) with its games and saves."
             : " The \(using) environments on older builds move to \(name) with their games and saves."
         let id = "engines:" + ids.joined(separator: ",")
-        // Offered once for this set of old builds, under Messages from Alloy: not as a question over every page.
         guard !answeredNudges.contains(id), !messages.contains(where: { $0.id == id }) else { return }
         nudges.removeAll { $0.kind == .oldEngines }
         keepForLater(Nudge(id: id, kind: .oldEngines,
@@ -427,12 +499,38 @@ extension AppModel {
     }
 
     /// Games whose folder is gone (deleted or moved). A folder on a disk that isn't plugged in doesn't count.
+    /// The folders are looked at off the main thread (`GameFolderCheck`): macOS can hold that look behind a question
+    /// to the person. At start the first look at the folders does it (`readGameFoldersAtStart`).
     func checkMissingGames() {
+        guard gameFoldersRead, !checkingGameFolders else { return }
+        checkingGameFolders = true
+        let checked = games, storage = settings.prefixStorageLocation
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = GameFolderCheck.run(games: checked, environmentStorage: storage)
+            Task { @MainActor in
+                self?.checkingGameFolders = false
+                self?.noteMissingGames(result, checked: checked)
+            }
+        }
+    }
+
+    /// What a look at the games' folders found, for the games whose folder is still the one that was looked at.
+    func noteMissingGames(_ result: GameFolderCheck.Result, checked: [Game]) {
         pruneMessages()
-        let fm = FileManager.default
-        for game in games where !fm.fileExists(atPath: game.folder.path) {
-            let parts = game.folder.standardizedFileURL.pathComponents
-            if parts.count > 2, parts[1] == "Volumes", !fm.fileExists(atPath: "/Volumes/\(parts[2])") { continue }
+        let same = Set(checked.filter { game($0.id)?.folder == $0.folder }.map(\.id))
+        // A folder that's back: the message about it goes.
+        let before = messages.count
+        messages.removeAll { message in
+            message.kind == .missingGame && message.gameID.map { same.contains($0) && result.present.contains($0) } == true
+        }
+        if messages.count != before { saveMessages() }
+        // Environments on an external drive that isn't connected: say so instead of offering to remove games.
+        if let disk = result.missingDisk {
+            alert = AlertItem(title: "Connect “\(disk)” to play",
+                              message: "Alloy keeps your games' environments on “\(disk)”. Connect it, then quit and reopen Alloy.")
+            return
+        }
+        for game in games where same.contains(game.id) && result.gone.contains(game.id) {
             let environment = unsharedEnvironment(of: game)
             show(Nudge(id: "missing:\(game.id.uuidString)", kind: .missingGame,
                        title: "\(game.name)'s folder is gone",
@@ -503,7 +601,7 @@ extension AppModel {
                let kept = D3DMetalImporter.keptCopy(supportDirectory: AppSettings.supportDirectory) {
                 addD3DMetal(kept, to: [engine], alreadyKept: true)
             } else {
-                importD3DMetal()
+                importD3DMetal(for: (game.id, kind))
             }
             return nil
         }
@@ -531,28 +629,36 @@ extension AppModel {
         let runtime = runtime(for: game)
         let prefix = prefix(game.prefixID)
         let report = DiagnosticReport(game: game, runtime: runtime, prefix: prefix, state: states[game.id],
-                                      findings: findings[game.id] ?? DiagnosticService.preflight(game: game, runtime: runtime, prefix: prefix),
+                                      findings: reportFindings(for: game),
                                       log: fullLog(for: game.id))
         let gameLog = GameOwnLog.find(executable: game.executableURL, prefix: prefix?.path, since: game.lastPlayed)
+        var extra: [String: String] = [:]
+        if let stuck = FreezeCapture.stuckThreads(inLog: (logs[game.id] ?? []).map(\.text)) {
+            extra["Where the game was stuck (thread backtraces)"] = "```\n\(stuck)\n```"
+        }
         let body = SupportReport.compose(report: report, alloyVersion: Flake.displayVersion, traits: traits[game.id] ?? scans.saved(for: game),
-                                         runtime: runtime, prefix: prefix, graphics: game.graphics, gameLog: gameLog)
+                                         runtime: runtime, prefix: prefix, graphics: game.graphics, gameLog: gameLog, extra: extra)
         return SupportReport(game: game.name, alloyVersion: Flake.displayVersion, note: note, body: body)
     }
 
-    func sendDiagnostics(for game: Game, note: String, emailIfOffline: Bool = false) {
-        var report = supportReport(for: game, note: note)
+    func sendDiagnostics(for game: Game, note: String, emailIfOffline: Bool = false, checkedRun: Bool = false) {
         let key = SupportReplies.newKey()
-        report.replyKey = key
         diagnosticsSent[game.id] = .sending
+        let advanced = settings.sendAdvancedDiagnostics
         Task { [weak self] in
+            guard let self else { return }
+            // With "Send advanced diagnostics" on, everything `AdvancedDiagnostics` adds goes with it.
+            var report = advanced ? await self.advancedSupportReport(for: game, note: note, checkedRun: checkedRun)
+                                  : self.supportReport(for: game, note: note)
+            report.replyKey = key
             do {
                 let receipt = try await report.send(to: SupportReport.endpoint(from: FeedbackClient.builtInEndpoint))
-                if let id = receipt.id, receipt.replies == true { self?.startConversation(id: id, key: key, game: game) }
-                self?.diagnosticsSent[game.id] = .sent
-                if emailIfOffline { self?.showDone("Thank you", "\(game.name)'s diagnostics reached Flake. If Flake replies, you'll find it under Messages.") }
+                if let id = receipt.id, receipt.replies == true { self.startConversation(id: id, key: key, game: game) }
+                self.diagnosticsSent[game.id] = .sent
+                if emailIfOffline { self.showDone("Thank you", "\(game.name)'s diagnostics reached Flake. If Flake replies, you'll find it under Messages.") }
             } catch {
-                if emailIfOffline { self?.emailDiagnostics(for: game, note: note) }
-                self?.diagnosticsSent[game.id] = .failed(error as? SupportReport.SendError == .noAddress
+                if emailIfOffline { self.emailDiagnostics(for: game, note: note) }
+                self.diagnosticsSent[game.id] = .failed(error as? SupportReport.SendError == .noAddress
                     ? "This copy of Alloy has no address to send to."
                     : "Alloy couldn't reach flake.co.in. You can send it by email instead.")
             }

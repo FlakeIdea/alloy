@@ -25,6 +25,11 @@ public struct DLSSUsage: OptionSet, Hashable, Codable, Sendable {
     /// Said wherever Alloy would otherwise tell people to turn DLSS on in a Streamline game.
     public static let streamlineNote = "This game loads DLSS through NVIDIA Streamline, which only accepts DLSS files signed by NVIDIA. The Mac's DLSS → MetalFX file is Apple's, so the game won't offer DLSS or DLSS Frame Generation; use its FSR or XeSS settings instead."
 
+    /// The same game on Alloy's own engine, where the engine's stand-in for Streamline is what loads: the game's
+    /// menu offers DLSS Frame Generation with Alloy's DLSS switch on or off (Cyberpunk 2077, 17 December: a player
+    /// asked why the game offered DLSS with the switch off, while this row said it wouldn't).
+    public static let streamlineNoteOnAlloyEngine = "DLSS Frame Generation works in this game on Alloy's engine, with this switch on or off: turn it on in the game's graphics settings, and Alloy makes the frames in between from the game's own motion data. This switch is only for DLSS upscaling, which this game doesn't offer on a Mac (it loads it through NVIDIA Streamline); use its FSR or XeSS upscaling instead."
+
     static func kind(of fileName: String) -> DLSSUsage? {
         switch fileName {
         case "nvngx_dlss.dll": return .upscaling
@@ -57,6 +62,10 @@ public struct DLSSUsage: OptionSet, Hashable, Codable, Sendable {
 /// the graphics layer reports an NVIDIA GPU, the game finds an NGX "core" (`nvngx.dll`) through the registry,
 /// and that shim runs MetalFX upscaling (and, in D3DMetal 4, MetalFX frame interpolation for DLSS Frame Generation).
 public enum MetalFXDLSS {
+    /// The game ships NVIDIA's DLSS (upscaling or frame generation), so telling it the Mac has an NVIDIA GPU helps.
+    public static func shipsDLSS(_ usage: DLSSUsage) -> Bool {
+        usage.contains(.upscaling) || usage.contains(.frameGeneration)
+    }
     /// Where games look for the NGX core. The value is the folder that holds `nvngx.dll`.
     public static let registryKey = #"HKLM\Software\NVIDIA Corporation\Global\NGXCore"#
     public static let registryPath = #"C:\windows\system32"#
@@ -175,7 +184,7 @@ public enum FrameGeneration: Equatable, Sendable {
             return traits.dlss.contains(.amdFidelityFX) ? .gameRuns : .nvidiaSignedOnly
         }
         if traits.dlss.contains(.frameGeneration) {
-            if capabilities?.metalFXFrameGeneration.contains(graphics.backend) == true && !graphics.forceDX11 && graphics.dlss {
+            if capabilities?.metalFXFrameGeneration.contains(graphics.backend) == true && !graphics.forceDX11Applies && graphics.dlss {
                 return .available
             }
             return d3dMetal4Installed ? .switchAvailable : .needsD3DMetal4
