@@ -38,6 +38,7 @@ import Testing
         s.steamInBackground = false
         s.rayTracingOverlay = false
         s.keepMouseInGame = false
+        s.retinaDisplay = .retina200
         s.backupSaves = false
         s.askHowGamesRan = false
         s.sendDiagnosticsWhenGamesRunBadly = false
