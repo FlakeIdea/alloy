@@ -143,6 +143,7 @@ public struct WineBackend: CompatibilityBackend {
                            hasGameModeBundles: ntdll.range(of: Data("public.app-category.games".utf8)) != nil,
                            hasFrameLatencyOption: hasLatency,
                            hasScrollSpeedOption: winemac.range(of: Data(ScrollSpeed.variable.utf8)) != nil,
+                           hasNativeGameWindowOption: winemac.range(of: Data(NativeGameWindow.valueName.utf16.flatMap { [UInt8($0 & 0xff), UInt8($0 >> 8)] })) != nil,
                            hasLargeAddressOption: ntdll.range(of: Data(LargeAddressSpace.variable.utf8)) != nil)
         runtime.d3dMetalCompanion = companion
         // DXMT's d3d12 imports DXMT's winemetal.dll; Wine's (vkd3d) never names it.
@@ -288,6 +289,7 @@ public struct WineBackend: CompatibilityBackend {
                                    metalFXSpatialUpscaling: runtime.hasDXMT ? [.dxmt] : [],
                                    frameQueue: runtime.hasDXMT && runtime.hasFrameLatencyOption ? [.dxmt] : [],
                                    scrollSpeed: runtime.hasScrollSpeedOption,
+                                   nativeGameWindow: runtime.hasNativeGameWindowOption,
                                    largeAddressSpace: runtime.hasLargeAddressOption)
         if runtime.hasD3DMetal && RayTracing.thisMacHasHardwareRayTracing { caps.rayTracing = [.d3dMetal] }
         if SystemCheck.isAppleSilicon, runtime.hasFidelityFXStandIn { caps.fsrOnMetalFX = [.dxmt] }

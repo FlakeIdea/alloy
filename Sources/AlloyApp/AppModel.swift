@@ -1146,6 +1146,13 @@ final class AppModel: ObservableObject {
         save(g)
     }
 
+    func setNativeGameWindow(_ mode: NativeGameWindowMode, for game: Game) {
+        guard mode != game.nativeGameWindow else { return }
+        var g = game
+        g.nativeGameWindow = mode
+        save(g)
+    }
+
     /// DLSS → MetalFX: games that support DLSS get Apple MetalFX upscaling instead.
     func setMetalFXScaling(_ on: Bool, for game: Game) {
         var g = game
@@ -2242,11 +2249,14 @@ final class AppModel: ObservableObject {
         // When the setting and the environment differ: the pointer stays on a fullscreen game's display.
         let keepMouse = settings.keepMouseInGame
         let needsMouseSwitch = !MouseInFullscreen.isSet(keepMouse, in: prefix)
+        let nativeWindowExe = NativeGameWindow.targetExecutableName(for: game, in: prefix)
+        let needsNativeWindow = backend.capabilities(of: runtime).nativeGameWindow &&
+            !NativeGameWindow.isSet(game.nativeGameWindow, for: nativeWindowExe, in: prefix)
         let autoInstall = settings.autoInstallComponents
         let knownTraits = traits[game.id]
         let backend = self.backend, downloads = componentDownloads, scans = self.scans
         let hasSteam = StoreInstaller.executable(of: .steam, in: prefix) != nil
-        guard needsDLSS || needsVideo || needsQuietCrashes || needsScaledFullscreen || autoInstall || hasSteam else { beginSession(game, command: command); return }
+        guard needsDLSS || needsVideo || needsQuietCrashes || needsScaledFullscreen || needsMouseSwitch || needsNativeWindow || autoInstall || hasSteam else { beginSession(game, command: command); return }
         // Set up once per environment: Windows components the game needs, video decoders for environments made before
         // their runtime had them, and for DLSS → MetalFX the NGX shim and its registry entry.
         let managed = runtime.root.standardizedFileURL.path.hasPrefix(runtimesDirectory.standardizedFileURL.path + "/")
@@ -2301,6 +2311,10 @@ final class AppModel: ObservableObject {
                 }
                 if needsMouseSwitch {
                     let session = LaunchSession(command: MouseInFullscreen.command(on: keepMouse, like: command), logFile: nil)
+                    if (try? session.start()) != nil { _ = session.waitUntilExit(timeout: 30) }
+                }
+                if needsNativeWindow {
+                    let session = LaunchSession(command: NativeGameWindow.command(mode: game.nativeGameWindow, for: nativeWindowExe, like: command), logFile: nil)
                     if (try? session.start()) != nil { _ = session.waitUntilExit(timeout: 30) }
                 }
                 if needsDLSS {

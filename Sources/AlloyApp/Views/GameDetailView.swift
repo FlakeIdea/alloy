@@ -98,6 +98,7 @@ struct GameDetailView: View {
                 Disclosure(title: "More settings", isExpanded: $showAdvanced) {
                     VStack(spacing: 18) {
                         EditorSaveBar(actions: editorActions).id("editor-save-bar")
+                        if !game.isApp { NativeWindowCard(game: game) }
                         ScrollingCard(game: game)
                         if !game.isApp { ControllersCard(game: game) }
                         if let prefix = model.prefix(game.prefixID) {
@@ -840,6 +841,34 @@ struct FrameGenerationBlock: View {
 }
 
 /// The game's scroll speed, under More settings.
+struct NativeWindowCard: View {
+    @EnvironmentObject var model: AppModel
+    let game: Game
+
+    var body: some View {
+        if let caps = model.capabilities(for: game) {
+            Panel("Window") {
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("macOS window mode")
+                        Text(caps.nativeGameWindow ? game.nativeGameWindow.shortDescription
+                             : "Needs an engine with native macOS window support.")
+                            .caption().fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    GlassPicker("macOS window mode", selection: Binding(get: { game.nativeGameWindow },
+                                                                        set: { model.setNativeGameWindow($0, for: game) })) {
+                        ForEach(NativeGameWindowMode.allCases, id: \.self) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .labelsHidden().fixedSize().disabled(!caps.nativeGameWindow)
+                }
+            }
+        }
+    }
+}
+
 struct ScrollingCard: View {
     @EnvironmentObject var model: AppModel
     let game: Game

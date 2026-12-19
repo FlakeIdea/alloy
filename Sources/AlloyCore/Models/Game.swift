@@ -35,6 +35,8 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
     /// How far scrolling goes while the game holds the mouse, in percent (`ScrollSpeed`). 100 is one wheel step per
     /// wheel click, like Windows.
     public var scrollSpeedPercent = ScrollSpeed.standard
+    /// Per-game native macOS window frame and optional free windowed cursor (`NativeGameWindow`).
+    public var nativeGameWindow = NativeGameWindowMode.standard
     /// A 32-bit game may use 4 GB of memory instead of 2 GB (`LargeAddressSpace`). On unless the person turns it off.
     public var largeAddressSpace = true
     /// DirectX 12 games are offered the Mac's ray tracing hardware where the graphics path has it (`RayTracing`).
@@ -97,6 +99,7 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
         isApp = try c.decodeIfPresent(Bool.self, forKey: .isApp) ?? false
         customDLLs = try c.decodeIfPresent([CustomDLL].self, forKey: .customDLLs) ?? []
         scrollSpeedPercent = try c.decodeIfPresent(Int.self, forKey: .scrollSpeedPercent) ?? ScrollSpeed.standard
+        nativeGameWindow = try c.decodeIfPresent(NativeGameWindowMode.self, forKey: .nativeGameWindow) ?? .standard
         largeAddressSpace = try c.decodeIfPresent(Bool.self, forKey: .largeAddressSpace) ?? true
         rayTracing = try c.decodeIfPresent(Bool.self, forKey: .rayTracing) ?? true
         directDraw = try c.decodeIfPresent(DirectDrawMode.self, forKey: .directDraw) ?? .automatic
