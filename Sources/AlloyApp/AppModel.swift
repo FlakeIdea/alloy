@@ -2242,11 +2242,13 @@ final class AppModel: ObservableObject {
         // When the setting and the environment differ: the pointer stays on a fullscreen game's display.
         let keepMouse = settings.keepMouseInGame
         let needsMouseSwitch = !MouseInFullscreen.isSet(keepMouse, in: prefix)
+        let retinaDisplay = settings.retinaDisplay
+        let needsRetinaDisplay = !RetinaDisplay.isSet(retinaDisplay, in: prefix)
         let autoInstall = settings.autoInstallComponents
         let knownTraits = traits[game.id]
         let backend = self.backend, downloads = componentDownloads, scans = self.scans
         let hasSteam = StoreInstaller.executable(of: .steam, in: prefix) != nil
-        guard needsDLSS || needsVideo || needsQuietCrashes || needsScaledFullscreen || autoInstall || hasSteam else { beginSession(game, command: command); return }
+        guard needsDLSS || needsVideo || needsQuietCrashes || needsScaledFullscreen || needsMouseSwitch || needsRetinaDisplay || autoInstall || hasSteam else { beginSession(game, command: command); return }
         // Set up once per environment: Windows components the game needs, video decoders for environments made before
         // their runtime had them, and for DLSS → MetalFX the NGX shim and its registry entry.
         let managed = runtime.root.standardizedFileURL.path.hasPrefix(runtimesDirectory.standardizedFileURL.path + "/")
@@ -2302,6 +2304,12 @@ final class AppModel: ObservableObject {
                 if needsMouseSwitch {
                     let session = LaunchSession(command: MouseInFullscreen.command(on: keepMouse, like: command), logFile: nil)
                     if (try? session.start()) != nil { _ = session.waitUntilExit(timeout: 30) }
+                }
+                if needsRetinaDisplay {
+                    for reg in RetinaDisplay.commands(mode: retinaDisplay, like: command) {
+                        let session = LaunchSession(command: reg, logFile: nil)
+                        if (try? session.start()) != nil { _ = session.waitUntilExit(timeout: 30) }
+                    }
                 }
                 if needsDLSS {
                     let files = game.graphics.backend == .d3dMetal ? runtime.filesForD3DMetal : runtime

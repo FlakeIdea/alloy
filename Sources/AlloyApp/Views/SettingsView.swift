@@ -53,6 +53,13 @@ struct SettingsView: View {
                     Toggle("Keep the mouse inside full-screen games", isOn: $draft.keepMouseInGame)
                     Text("With a second display connected, the pointer stays on the game’s display while a full-screen game is in front, so it can’t slide off onto the other display in the middle of play. Command-Tab still lets it go. Used from a game’s next start, on Alloy’s game engine; the Game Porting Toolkit’s own engine doesn’t have it.")
                         .caption()
+                    Form {
+                        GlassPicker("Retina display mode", selection: $draft.retinaDisplay) {
+                            ForEach(RetinaDisplayMode.allCases, id: \.self) { Text($0.label).tag($0) }
+                        }
+                    }
+                    Text("Off lets Wine render at 1× logical points, which keeps games fast but makes Steam and Windows menus look soft on Retina screens. Retina (200% UI scale) turns on Wine’s Retina mode with crisp 200% Windows scaling; Retina (100% UI scale) exposes native Retina pixels without UI scaling. Takes effect on the next launch (quit Steam first for Steam and its games).")
+                        .caption()
                     Toggle("Keep Steam in the background while you play", isOn: $draft.steamInBackground)
                     Text("While a game runs, Steam in the same environment gets the lowest priority and the Mac's efficiency cores, so it can't take processor time from the game. Steam keeps working, only slower to respond. It gets its normal priority back when you quit the game.")
                         .caption()

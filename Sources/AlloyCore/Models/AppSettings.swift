@@ -29,6 +29,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// With more than one display, the pointer stays on the game's display while a fullscreen game is in front
     /// (`MouseInFullscreen`).
     public var keepMouseInGame: Bool
+    /// High-DPI Retina rendering and Windows UI scale (`RetinaDisplay`).
+    public var retinaDisplay: RetinaDisplayMode
     /// Copy each environment's game saves before Alloy changes it (`SaveBackups`). Nil until the person has been asked;
     /// backups are made meanwhile.
     public var backupSaves: Bool?
@@ -92,6 +94,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         steamInBackground = true
         rayTracingOverlay = true
         keepMouseInGame = true
+        retinaDisplay = .off
         backupSaves = nil
         askHowGamesRan = true
         sendDiagnosticsWhenGamesRunBadly = true
@@ -121,6 +124,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         steamInBackground = try c.decodeIfPresent(Bool.self, forKey: .steamInBackground) ?? true
         rayTracingOverlay = try c.decodeIfPresent(Bool.self, forKey: .rayTracingOverlay) ?? true
         keepMouseInGame = try c.decodeIfPresent(Bool.self, forKey: .keepMouseInGame) ?? true
+        retinaDisplay = try c.decodeIfPresent(RetinaDisplayMode.self, forKey: .retinaDisplay) ?? .off
         backupSaves = try c.decodeIfPresent(Bool.self, forKey: .backupSaves)
         askHowGamesRan = try c.decodeIfPresent(Bool.self, forKey: .askHowGamesRan) ?? true
         sendDiagnosticsWhenGamesRunBadly = try c.decodeIfPresent(Bool.self, forKey: .sendDiagnosticsWhenGamesRunBadly) ?? true
@@ -148,7 +152,7 @@ extension AppSettings {
         follow(\.customRuntimeRoots); follow(\.dxvkLocation); follow(\.autoInstallComponents)
         follow(\.componentsURLOverride); follow(\.acceptedTermsVersion); follow(\.metricsShortcut)
         follow(\.checkForUpdates); follow(\.installUpdatesAutomatically); follow(\.steamInBackground)
-        follow(\.rayTracingOverlay); follow(\.keepMouseInGame); follow(\.backupSaves); follow(\.askHowGamesRan)
+        follow(\.rayTracingOverlay); follow(\.keepMouseInGame); follow(\.retinaDisplay); follow(\.backupSaves); follow(\.askHowGamesRan)
         follow(\.sendDiagnosticsWhenGamesRunBadly); follow(\.findArtworkOnline); follow(\.countActiveUse)
         follow(\.keptEngines); follow(\.steamOverlay); follow(\.sendAdvancedDiagnostics); follow(\.thankedForVersion)
         return draft
