@@ -306,6 +306,8 @@ public struct BackendCapabilities: Equatable, Sendable {
     public var frameQueue: Set<GraphicsBackendKind> = []
     /// The engine takes a per-game scroll speed (`ScrollSpeed`).
     public var scrollSpeed = false
+    /// The engine supports per-executable native macOS game windows (`NativeGameWindow`).
+    public var nativeGameWindow = false
     /// 32-bit games can be given 4 GB of address space (`LargeAddressSpace`).
     public var largeAddressSpace = false
     /// Graphics paths that give DirectX 12 games hardware ray tracing on this Mac (`RayTracing`).

@@ -1,0 +1,40 @@
+Alloy: winemac.drv: fix fullscreen window mask coordinates in macdrv_set_window_mask.
+
+When a framed window transitions to fullscreen with non-equal `rects.window` and `rects.visible`,
+`macdrv_WindowPosChanged()` passed screen-space Windows coordinates straight into `macdrv_set_window_mask()`, and
+`macdrv_set_window_mask()` forwarded them to `[window setMask:]` without converting Windows units to Cocoa points.
+On Retina/scaled displays or offset windows this clips part of the fullscreen game picture with a black mask.
+
+Offset `rects.window` relative to `rects.visible` before calling `macdrv_set_window_mask()` and convert the rect with
+`cgrect_mac_from_win()` in `cocoa_window.m`.
+
+Licence: LGPL-2.1-or-later, like Wine.
+
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -3787,7 +3787,7 @@ void macdrv_set_window_mask(macdrv_window w, CGRect rect)
+     WineWindow* window = (WineWindow*)w;
+ 
+     OnMainThread(^{
+-        [window setMask:rect];
++        [window setMask:cgrect_mac_from_win(rect)];
+     });
+ }
+ }
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1740,7 +1740,13 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
+ 
+     if (fullscreen || fullscreen != data->fullscreen)
+     {
+-        CGRect rect = (fullscreen && !EqualRect(&data->rects.window, &data->rects.visible)) ? cgrect_from_rect(data->rects.window) : CGRectZero;
++        CGRect rect = CGRectZero;
++        if (fullscreen && !EqualRect(&data->rects.window, &data->rects.visible))
++        {
++            RECT mask_rect = data->rects.window;
++            OffsetRect(&mask_rect, -data->rects.visible.left, -data->rects.visible.top);
++            rect = cgrect_from_rect(mask_rect);
++        }
+         macdrv_set_window_mask(data->cocoa_window, rect);
+         data->fullscreen = fullscreen;
+     }
