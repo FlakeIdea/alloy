@@ -1,0 +1,52 @@
+Alloy: winemac.drv: give Steam's main window a native macOS window frame.
+
+Steam draws its own custom chrome across the entire Win32 client area, so its window and visible rects are equal
+(`EqualRect(&data->rects.window, &data->rects.visible)`). Wine's `get_cocoa_window_features()` returns early with
+empty window features in that case, leaving Steam's main window as a borderless `AXUnknown` popup without a standard
+AppKit frame, green fullscreen button, Mission Control/Stage Manager support, or tiling window manager recognition.
+
+Exempt Steam's top-level unowned main window (`steamwebhelper.exe`, class `SDL_app`, standard frame styles and
+`WS_EX_APPWINDOW`) from that early return so macOS manages it as a regular `AXStandardWindow`. Popup menus,
+tooltips, and child/owned Steam windows keep their existing behavior.
+
+Licence: LGPL-2.1-or-later, like Wine.
+
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -110,6 +110,26 @@ static struct macdrv_window_features get_window_features_for_style(DWORD style,
+     return wf;
+ }
+ 
++/* Steam draws its own frame across the entire Win32 client area. Give its
++ * main window an AppKit frame so macOS can manage it as a regular window. */
++static BOOL is_main_steam_window(HWND hwnd, DWORD style, DWORD ex_style)
++{
++    static const WCHAR helperW[] = {'s','t','e','a','m','w','e','b','h','e','l','p','e','r','.','e','x','e',0};
++    static const WCHAR sdlW[] = {'S','D','L','_','a','p','p',0};
++    const DWORD frame = WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
++    const WCHAR *path, *name;
++    WCHAR class[32];
++    UNICODE_STRING class_name = { .Buffer = class, .MaximumLength = sizeof(class) };
++
++    if ((style & (frame | WS_CHILD)) != frame || !(ex_style & WS_EX_APPWINDOW) ||
++        NtUserGetWindowRelative(hwnd, GW_OWNER)) return FALSE;
++
++    path = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
++    name = wcsrchr(path, '\\');
++    if (wcsicmp(name ? name + 1 : path, helperW)) return FALSE;
++    return NtUserGetClassName(hwnd, FALSE, &class_name) && !wcscmp(class, sdlW);
++}
++
+ /***********************************************************************
+  *              get_cocoa_window_features
+  */
+@@ -118,7 +138,8 @@ static struct macdrv_window_features get_cocoa_window_features(struct macdrv_win
+     struct macdrv_window_features wf = {0};
+ 
+     if (ex_style & WS_EX_NOACTIVATE) wf.prevents_app_activation = TRUE;
+-    if (EqualRect(&data->rects.window, &data->rects.visible)) return wf;
++    if (EqualRect(&data->rects.window, &data->rects.visible) &&
++        !is_main_steam_window(data->hwnd, style, ex_style)) return wf;
+ 
+     /* CrossOver Hack #16933 */
+     if (is_main_quicken_window(data->hwnd))
