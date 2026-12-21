@@ -29,6 +29,7 @@ struct TestersThanksOverlay: View {
                 .padding(.vertical, 24)
         }
         .onAppear {
+            MainWindow.enlargeForReading()
             candidates = model.alloyEngineTrialCandidates
             chosen = Set(candidates.map(\.id))
         }
@@ -78,34 +79,59 @@ struct TestersThanksOverlay: View {
     }
 
     private var trial: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(TestersThanks.trialTitle).font(.system(size: 22, weight: .bold))
+        VStack(alignment: .leading, spacing: 14) {
+            Text(candidates.isEmpty ? TestersThanks.noTrialTitle : TestersThanks.trialTitle).font(.system(size: 22, weight: .bold))
+            HStack(alignment: .center, spacing: 14) {
+                GlyphView(glyph: .bolt, size: 20).foregroundStyle(Theme.gradient).frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(TestersThanks.performanceTitle).font(.system(size: 17, weight: .semibold))
+                    Text(TestersThanks.performanceText).font(.system(size: 15)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.accent.opacity(0.10)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.accent.opacity(0.3)))
             Text(candidates.isEmpty ? TestersThanks.noTrialText : TestersThanks.trialText)
                 .font(.system(size: 17)).lineSpacing(4).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if !candidates.isEmpty {
+            if !listed.isEmpty {
                 let list = VStack(alignment: .leading, spacing: 10) {
-                    ForEach(candidates) { game in
-                        Toggle(isOn: Binding(get: { chosen.contains(game.id) },
-                                             set: { if $0 { chosen.insert(game.id) } else { chosen.remove(game.id) } })) {
+                    ForEach(listed) { game in
+                        if candidates.contains(where: { $0.id == game.id }) {
+                            Toggle(isOn: Binding(get: { chosen.contains(game.id) },
+                                                 set: { if $0 { chosen.insert(game.id) } else { chosen.remove(game.id) } })) {
+                                HStack(spacing: 8) {
+                                    Text(game.name).font(.system(size: 15))
+                                    Text("now on \(game.graphics.backend.shortName)").font(.callout).foregroundStyle(.secondary)
+                                }
+                            }
+                            .toggleStyle(.checkbox)
+                        } else {
+                            // Already on Alloy's engine: said, with nothing to tick.
                             HStack(spacing: 8) {
+                                GlyphView(glyph: .check, size: 11).foregroundStyle(Theme.success).frame(width: 14)
                                 Text(game.name).font(.system(size: 15))
-                                Text("now on \(game.graphics.backend.shortName)").font(.callout).foregroundStyle(.secondary)
+                                Text(TestersThanks.onAlloyEngine).font(.callout).foregroundStyle(.secondary)
                             }
                         }
-                        .toggleStyle(.checkbox)
                     }
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Group {
                     // More than five games: the list scrolls inside the panel, so the buttons stay on screen.
-                    if candidates.count > 5 { ScrollView { list }.frame(height: 170) } else { list }
+                    if listed.count > 5 { ScrollView { list }.frame(height: 180) } else { list }
                 }
                 .background(RoundedRectangle(cornerRadius: 14).fill(.white.opacity(0.06)))
                 .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.1)))
             }
             Text(TestersThanks.reportText).font(.system(size: 15)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// The games that can switch (to tick), then the ones already on Alloy's engine.
+    private var listed: [Game] {
+        candidates + model.thanksGames.filter { $0.graphics.backend == .dxmt }
     }
 
     private var footer: some View {

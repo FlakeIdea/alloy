@@ -35,4 +35,19 @@ import Testing
         #expect(LauncherSkip.arguments(forSteamApp: 292030) == ["--launcher-skip"])
         #expect(LauncherSkip.steamStartArguments(["-silent", "steam://rungameid/292030"]) == ["-silent", "-applaunch", "292030", "--launcher-skip"])
     }
+
+    /// A player's report: StarRupture with "Use DirectX 11" started as `steam.exe steam://rungameid/1631270 -dx11`, and Steam
+    /// ignores what follows the address, so the game ran on DirectX 12. Anything after the address goes to the game.
+    @Test func argumentsAfterSteamsAddressGoToTheGame() {
+        #expect(LauncherSkip.steamGameArguments(["steam://rungameid/1631270", "-dx11"]) == ["-applaunch", "1631270", "-dx11"])
+        #expect(LauncherSkip.steamGameArguments(["-silent", "steam://rungameid/1631270", "-dx11", "-log"])
+                == ["-silent", "-applaunch", "1631270", "-dx11", "-log"])
+        // Nothing after the address: unchanged, so games keep starting the way they did.
+        #expect(LauncherSkip.steamGameArguments(["-silent", "steam://rungameid/620"]) == ["-silent", "steam://rungameid/620"])
+        // Already -applaunch (a launcher skip): what follows already goes to the game.
+        #expect(LauncherSkip.steamGameArguments(["-applaunch", "292030", "--launcher-skip", "-dx11"])
+                == ["-applaunch", "292030", "--launcher-skip", "-dx11"])
+        // An address that isn't just a number is left alone.
+        #expect(LauncherSkip.steamGameArguments(["steam://rungameid/620/extra", "-dx11"]) == ["steam://rungameid/620/extra", "-dx11"])
+    }
 }

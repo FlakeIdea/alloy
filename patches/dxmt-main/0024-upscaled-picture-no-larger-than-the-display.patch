@@ -1,0 +1,170 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: the MetalFX-upscaled picture is no larger than the largest display.
+
+The swapchain's MetalFX spatial upscaler made the picture the chosen factor times the game's size whatever the
+display had. At 3x a game left at the display's own resolution made a picture with nine times the display's pixels
+(Deadlock, report 18: 5184x3351 on a 3456x2234 display, 19 to 70 FPS), which costs graphics time and is shrunk again
+to be shown. Alloy now passes the largest display's pixels (d3d11.metalSpatialMaxWidth/Height in DXMT_CONFIG), and the
+swapchain lowers the factor for each size so the picture fits them (never below 1x); the upscaled texture, the
+scaler's output, the layer's drawable and its contents scale all use that factor. A lowered factor is logged once per
+size ("MetalFX upscaling: 2.25x for a 1600x1000 picture (3x capped at the display's 3600x2338)"). The display's size
+is its current mode's pixels, what macOS draws the screen at. Without the options, the factor is used as chosen, as
+before.
+
+Tested with Tests/engine/upscalecap.cpp (in the Alloy repository), 64- and 32-bit, at 3x on a display whose mode is
+3600x2338: a 1600x1000 swapchain is upscaled 2.25x to 3600x2250 (was 4800x3000); resized to 640x400 it keeps 3x
+(1920x1200). Presents work at both sizes.
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -18,6 +18,8 @@
+ #include "util_string.hpp"
+ #include "util_win32_compat.h"
+ #include "util_hotpatch.h"
++#include <algorithm>
++#include <cmath>
+ #include "wsi_monitor.hpp"
+ #include "wsi_platform_win32.hpp"
+ #include "wsi_window.hpp"
+@@ -162,6 +164,10 @@
+ 
+     if constexpr (EnableMetalFX) {
+       scale_factor = std::max(Config::getInstance().getOption<float>("d3d11.metalSpatialUpscaleFactor", 2), 1.0f);
++      // Alloy: the largest display's pixels, from Alloy; the picture is never upscaled past them (OutputScale).
++      max_output_width_ = std::max(Config::getInstance().getOption<int>("d3d11.metalSpatialMaxWidth", 0), 0);
++      max_output_height_ = std::max(Config::getInstance().getOption<int>("d3d11.metalSpatialMaxHeight", 0), 0);
++      output_scale_ = scale_factor;
+     }
+ 
+     presenter = Rc(new Presenter(pDevice->GetMTLDevice(), layer_weak_,
+@@ -537,8 +543,8 @@
+ 
+     if constexpr (EnableMetalFX) {
+       D3D11_TEXTURE2D_DESC1 upscaled_desc_ = backbuffer_desc_;
+-      upscaled_desc_.Height *= scale_factor;
+-      upscaled_desc_.Width *= scale_factor;
++      upscaled_desc_.Height = Scaled(backbuffer_desc_.Height);
++      upscaled_desc_.Width = Scaled(backbuffer_desc_.Width);
+       upscaled_backbuffer_ = nullptr;
+       if (FAILED(dxmt::CreateDeviceTexture2D(
+               device_, &upscaled_desc_, nullptr, reinterpret_cast<ID3D11Texture2D1 **>(&upscaled_backbuffer_)
+@@ -548,8 +554,8 @@
+       WMTFXSpatialScalerInfo info;
+       info.input_height = desc_.Height;
+       info.input_width = desc_.Width;
+-      info.output_height = desc_.Height * scale_factor;
+-      info.output_width = desc_.Width * scale_factor;
++      info.output_height = Scaled(desc_.Height);
++      info.output_width = Scaled(desc_.Width);
+       info.color_format = backbuffer_->texture()->pixelFormat();
+       info.output_format =upscaled_backbuffer_->texture()->pixelFormat();
+       metalfx_scaler = new SpatialScaler(device_->GetMTLDevice(), info);
+@@ -599,16 +605,46 @@
+ 
+     return S_OK;
+   };
++
++  // Alloy: the factor the picture is upscaled by at this size: the chosen one, lowered so the picture is no larger
++  // than the largest display Alloy reported (d3d11.metalSpatialMaxWidth/Height), never below 1. At 3x a game left at
++  // the display's own resolution made a picture with nine times the display's pixels (Deadlock: 5184x3351 on a
++  // 3456x2234 display), which costs graphics time and is shrunk again to be shown.
++  float OutputScale(UINT width, UINT height) {
++    float f = scale_factor;
++    if (max_output_width_ > 0 && width)
++      f = std::min(f, float(max_output_width_) / float(width));
++    if (max_output_height_ > 0 && height)
++      f = std::min(f, float(max_output_height_) / float(height));
++    f = std::max(f, 1.0f);
++    if (f < scale_factor && (width != logged_width_ || height != logged_height_)) {
++      logged_width_ = width;
++      logged_height_ = height;
++      Logger::info(str::format(
++          "MetalFX upscaling: ", f, "x for a ", width, "x", height, " picture (", scale_factor,
++          "x capped at the display's ", max_output_width_, "x", max_output_height_, ")"
++      ));
++    }
++    return f;
++  }
+ 
++  UINT Scaled(UINT size) const {
++    return size ? UINT(std::lround(double(size) * output_scale_)) : 0;
++  }
++
+   void ApplyLayerProps() {
++    if constexpr (EnableMetalFX) {
++      output_scale_ = OutputScale(desc_.Width, desc_.Height);
++      presenter->changeScaleFactor(output_scale_);
++    }
+     auto target_color_space =
+         ConvertColorSpace(desc_.Format == DXGI_FORMAT_R16G16B16A16_FLOAT
+                               ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+                               : colorspace_,
+                           LayerSupportEDR());
+     if (presenter->changeLayerProperties(
+-            ConvertSwapChainFormat(desc_.Format), target_color_space, desc_.Width * scale_factor,
+-            desc_.Height * scale_factor, desc_.SampleDesc.Count
++            ConvertSwapChainFormat(desc_.Format), target_color_space, Scaled(desc_.Width),
++            Scaled(desc_.Height), desc_.SampleDesc.Count
+         ))
+       device_context_->WaitUntilGPUIdle();
+   };
+@@ -1112,6 +1148,10 @@
+   std::conditional<EnableMetalFX, Rc<SpatialScaler>, std::monostate>::type metalfx_scaler;
+   std::conditional<EnableMetalFX, Com<D3D11ResourceCommon>, std::monostate>::type upscaled_backbuffer_;
+   float scale_factor = 1.0;
++  // Alloy: the factor in use at the current size (OutputScale), and the cap it keeps under.
++  float output_scale_ = 1.0;
++  int max_output_width_ = 0, max_output_height_ = 0;
++  UINT logged_width_ = 0, logged_height_ = 0;
+ };
+ 
+ HRESULT
+diff --git a/src/dxmt/dxmt_presenter.cpp b/src/dxmt/dxmt_presenter.cpp
+--- a/src/dxmt/dxmt_presenter.cpp
++++ b/src/dxmt/dxmt_presenter.cpp
+@@ -18,7 +18,8 @@
+   layer_props_.opaque = true;
+   layer_props_.display_sync_enabled = false;
+   layer_props_.framebuffer_only = false; // how strangely setting it true results in worse performance
+-  layer_props_.contents_scale = layer_props_.contents_scale * scale_factor;
++  base_contents_scale_ = layer_props_.contents_scale;
++  layer_props_.contents_scale = base_contents_scale_ * scale_factor;
+ 
+   WMTTextureInfo texture_info;
+   texture_info.type = WMTTextureType2D;
+@@ -60,6 +61,11 @@
+   return should_invalidated;
+ }
+ 
++void
++Presenter::changeScaleFactor(float scale_factor) {
++  layer_props_.contents_scale = base_contents_scale_ * scale_factor;
++}
++
+ bool
+ Presenter::changeLayerColorSpace(WMTColorSpace colorspace) {
+   bool should_invalidated = colorspace_ != colorspace;
+diff --git a/src/dxmt/dxmt_presenter.hpp b/src/dxmt/dxmt_presenter.hpp
+--- a/src/dxmt/dxmt_presenter.hpp
++++ b/src/dxmt/dxmt_presenter.hpp
+@@ -35,6 +35,10 @@
+ 
+   bool changeLayerColorSpace(WMTColorSpace colorspace);
+ 
++  // Alloy: the layer's contents scale follows the upscaling factor in use (the swapchain lowers it for large
++  // pictures); applied with the next layer properties.
++  void changeScaleFactor(float scale_factor);
++
+   void changeHDRMetadata(const WMTHDRMetadata *metadata);
+ 
+   void changeGammaRamp(const DXMTGammaRamp *gamma_ramp);
+@@ -78,6 +82,7 @@
+   WMT::MetalLayer layer_;
+   InternalCommandLibrary &lib_;
+   WMTLayerProps layer_props_;
++  double base_contents_scale_ = 1.0;
+   uint32_t sample_count_;
+   WMTColorSpace colorspace_ = WMTColorSpaceSRGB;
+   WMTHDRMetadata hdr_metadata_;

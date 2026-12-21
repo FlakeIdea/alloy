@@ -24,6 +24,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var installUpdatesAutomatically: Bool
     /// While a game plays, Steam in its environment runs at background priority (`SteamBackground`).
     public var steamInBackground: Bool
+    /// A game's shortcut in Applications shows Alloy's icon in the corner of its own. Off: the game's picture alone.
+    public var shortcutBadge: Bool
+    /// Games whose shortcut icon is set apart from `shortcutBadge` (by game id): a player keeps Alloy's icon on one
+    /// game's shortcut and not on another's.
+    public var shortcutBadgeByGame: [String: Bool] = [:]
     /// When a game that is given ray tracing hardware starts, Alloy's ray tracing tag shows over it for a few seconds.
     public var rayTracingOverlay: Bool
     /// With more than one display, the pointer stays on the game's display while a fullscreen game is in front
@@ -90,6 +95,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         checkForUpdates = true
         installUpdatesAutomatically = true
         steamInBackground = true
+        shortcutBadge = true
         rayTracingOverlay = true
         keepMouseInGame = true
         backupSaves = nil
@@ -119,6 +125,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? true
         installUpdatesAutomatically = try c.decodeIfPresent(Bool.self, forKey: .installUpdatesAutomatically) ?? true
         steamInBackground = try c.decodeIfPresent(Bool.self, forKey: .steamInBackground) ?? true
+        shortcutBadge = try c.decodeIfPresent(Bool.self, forKey: .shortcutBadge) ?? true
+        shortcutBadgeByGame = try c.decodeIfPresent([String: Bool].self, forKey: .shortcutBadgeByGame) ?? [:]
         rayTracingOverlay = try c.decodeIfPresent(Bool.self, forKey: .rayTracingOverlay) ?? true
         keepMouseInGame = try c.decodeIfPresent(Bool.self, forKey: .keepMouseInGame) ?? true
         backupSaves = try c.decodeIfPresent(Bool.self, forKey: .backupSaves)
@@ -148,6 +156,7 @@ extension AppSettings {
         follow(\.customRuntimeRoots); follow(\.dxvkLocation); follow(\.autoInstallComponents)
         follow(\.componentsURLOverride); follow(\.acceptedTermsVersion); follow(\.metricsShortcut)
         follow(\.checkForUpdates); follow(\.installUpdatesAutomatically); follow(\.steamInBackground)
+        follow(\.shortcutBadge); follow(\.shortcutBadgeByGame)
         follow(\.rayTracingOverlay); follow(\.keepMouseInGame); follow(\.backupSaves); follow(\.askHowGamesRan)
         follow(\.sendDiagnosticsWhenGamesRunBadly); follow(\.findArtworkOnline); follow(\.countActiveUse)
         follow(\.keptEngines); follow(\.steamOverlay); follow(\.sendAdvancedDiagnostics); follow(\.thankedForVersion)

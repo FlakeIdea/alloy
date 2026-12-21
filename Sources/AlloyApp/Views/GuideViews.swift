@@ -24,15 +24,22 @@ struct TermsSheet: View {
 }
 
 struct TermsText: View {
+    /// At reading size (16 pt, as in the setup wizard's terms page) rather than the sheet's body size.
+    var reading = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text(Terms.intro).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: reading ? 26 : 20) {
+            Text(Terms.intro).font(reading ? .system(size: 16) : .body).lineSpacing(reading ? 3 : 0).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             ForEach(Terms.sections) { section in
-                HStack(alignment: .top, spacing: 14) {
-                    Icon(section.symbol).font(.title3).foregroundStyle(Theme.gradient).frame(width: 28)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(section.title).font(.headline)
-                        ForEach(section.paragraphs, id: \.self) { Text(LocalizedStringKey($0)).fixedSize(horizontal: false, vertical: true) }
+                HStack(alignment: .top, spacing: reading ? 18 : 14) {
+                    Icon(section.symbol).font(reading ? .title2 : .title3).foregroundStyle(Theme.gradient).frame(width: reading ? 32 : 28)
+                    VStack(alignment: .leading, spacing: reading ? 8 : 6) {
+                        Text(section.title).font(reading ? .system(size: 18, weight: .bold) : .headline)
+                        ForEach(section.paragraphs, id: \.self) {
+                            Text(LocalizedStringKey($0)).font(reading ? .system(size: 16) : .body).lineSpacing(reading ? 3 : 0)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }

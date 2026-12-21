@@ -2,7 +2,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { MAX_GAME, MAX_REVIEW, MAX_NOTICE_TITLE, MAX_NOTICE_TEXT, MAX_NOTICE_TAG, DAILY_LIMITS, OTHER_VERSION,
-                MAX_DIAGNOSTICS, MAX_ADVANCED_DIAGNOSTICS, MAX_ADVANCED_BYTES, ADVANCED_EMAIL_CHARS, MAX_EMAIL, validEmail } from "./worker.js";
+                MAX_DIAGNOSTICS, MAX_ADVANCED_DIAGNOSTICS, MAX_ADVANCED_BYTES, ADVANCED_EMAIL_CHARS, MAX_EMAIL, validEmail, MAX_PLAYER_MESSAGES, MAX_CARD,
+                olderVersion, versionNumbers, validateCard, DAILY_VIEWS, DEFAULT_AUTO_REPLY, redact, REDACT_BATCH } from "./worker.js";
 import { localD1 } from "./local-d1.mjs";
 
 const TOKEN = "test-token-0123456789abcdef";
@@ -15,12 +16,14 @@ const get = (env, path, token = TOKEN, method = "GET") =>
   worker.fetch(new Request("https://flake.co.in" + path, { method, headers: token ? { Authorization: "Bearer " + token } : {} }), env);
 const rows = (env) => env.DB.sqlite.prepare("SELECT * FROM reports ORDER BY id").all().map((r) => ({ ...r }));
 
-test("stores only the game, the answer, the review and the time", async () => {
+test("stores only the game, the answer, the review, the time and (from 3.0.3) Alloy's version and engine", async () => {
   const env = setup();
   const response = await post(env, { game: "  Half-Life 2 ", worked: false, review: " Crashes on loading.\r\nEvery time. ", extra: "x" });
   assert.equal(response.status, 201);
   const [row] = rows(env);
-  assert.deepEqual(Object.keys(row).sort(), ["created_at", "game", "id", "review", "worked"]);
+  assert.deepEqual(Object.keys(row).sort(), ["alloy_version", "created_at", "engine", "game", "id", "review", "worked"]);
+  // An Alloy before 3.0.3 sends neither: both stay empty.
+  assert.deepEqual([row.alloy_version, row.engine], ["", ""]);
   assert.equal(row.game, "Half-Life 2");
   assert.equal(row.worked, 0);
   assert.equal(row.review, "Crashes on loading.\nEvery time.");
@@ -291,11 +294,11 @@ test("reports from Alloy before 2.1 have no key and can't be answered in Alloy",
   assert.equal(bad.replies, false);
 });
 
-test("a conversation takes at most 30 messages from the player", async () => {
+test("a conversation takes only so many messages from the player", async () => {
   const env = setup();
   const key = "Z".repeat(43);
   const { id } = await (await postTo(env, "/api/feedback/diagnostics", { game: "G", body: "log", replyKey: key })).json();
-  for (let i = 0; i < 30; i++) assert.equal((await postTo(env, "/api/feedback/replies/send", { id, key, body: "m" + i })).status, 201);
+  for (let i = 0; i < MAX_PLAYER_MESSAGES; i++) assert.equal((await postTo(env, "/api/feedback/replies/send", { id, key, body: "m" + i })).status, 201);
   assert.equal((await postTo(env, "/api/feedback/replies/send", { id, key, body: "one more" })).status, 429);
 });
 
@@ -461,7 +464,7 @@ test("the notice board: anyone reads what is published, only the token writes", 
   env.DB.sqlite.exec("UPDATE notices SET created = 1000, updated = 1000 WHERE id = 3");   // older than the first
   const shown = (await (await get(env, "/api/feedback/notices", null)).json()).notices;
   assert.deepEqual(shown.map((n) => n.title), ["Known issues", "Alloy 3.0.2 is out"]);
-  assert.deepEqual(Object.keys(shown[0]).sort(), ["body", "created", "id", "pinned", "tag", "title", "updated"]);
+  assert.deepEqual(Object.keys(shown[0]).sort(), ["body", "created", "id", "pinned", "tag", "title", "updated", "views"]);
   assert.equal(shown[0].pinned, true);
   const all = (await (await get(env, "/api/feedback/notices/all")).json()).notices;
   assert.deepEqual(all.map((n) => [n.id, n.published]).sort(), [[1, true], [2, false], [3, true]]);
@@ -909,4 +912,463 @@ test("the admin page has the sign-up list and marks advanced reports", async () 
   for (const text of ["People to tell when donations open", "Copy all addresses", "Download", "Advanced", 'data-tab="supporters"', 'id="tab-supporters"']) {
     assert.ok(html.includes(text), text);
   }
+});
+
+// MARK: Messages, cards, the automatic reply and view counts (Alloy 3.0.3)
+
+const CHAT_KEY = (n) => "chat" + String(n).padStart(4, "0") + "y".repeat(36);
+const put = (env, path, body) => worker.fetch(new Request("https://flake.co.in" + path, { method: "PUT", headers: ADMIN, body: JSON.stringify(body) }), env);
+const admin = (env, path, body) => worker.fetch(new Request("https://flake.co.in" + path, { method: "POST", headers: ADMIN, body: JSON.stringify(body) }), env);
+
+test("a player can write to Flake without a report, and only that Alloy reads the answers", async () => {
+  const env = setup();
+  assert.equal((await postTo(env, "/api/feedback/chats", { key: "short", body: "hi" })).status, 400);
+  assert.equal((await postTo(env, "/api/feedback/chats", { key: CHAT_KEY(1), body: "  " })).status, 400);
+  const started = await (await postTo(env, "/api/feedback/chats", { key: CHAT_KEY(1), body: "How do I turn on the HUD?", alloyVersion: "3.0.3 (400)", game: "Hades" })).json();
+  assert.equal(started.message.from, "player");
+  // Stored: the key's hash, never the key, and nothing about the sender.
+  const row = { ...env.DB.sqlite.prepare("SELECT * FROM chats").get() };
+  assert.deepEqual(Object.keys(row).sort(), ["alloy_version", "answer_id", "created_at", "game", "id", "key_hash", "kind"]);
+  assert.equal(row.kind, "direct");
+  assert.ok(!JSON.stringify(row).includes(CHAT_KEY(1)));
+  // Flake sees it in the inbox, marked as waiting, and answers with a card.
+  assert.equal((await get(env, "/api/feedback/inbox", null)).status, 401);
+  const waiting = (await (await get(env, "/api/feedback/inbox")).json()).conversations;
+  assert.deepEqual(waiting.map((c) => [c.kind, c.id, c.waiting, c.last_body]), [["direct", started.id, true, "How do I turn on the HUD?"]]);
+  const card = { type: "setting", setting: "metalHUD", game: "Hades" };
+  assert.equal((await postTo(env, `/api/feedback/chats/${started.id}/messages`, { body: "Here it is." })).status, 401);
+  assert.equal((await admin(env, `/api/feedback/chats/${started.id}/messages`, { body: "Here it is.", card })).status, 201);
+  assert.equal((await admin(env, "/api/feedback/chats/999/messages", { body: "x" })).status, 404);
+  // The Alloy with the key reads both messages; another key gets nothing and is told to stop asking.
+  const mine = await (await postTo(env, "/api/feedback/replies", { threads: [{ id: started.id, key: CHAT_KEY(1), kind: "chat" }] })).json();
+  assert.deepEqual(mine.threads[0].messages.map((m) => [m.from, m.body, m.card || null]),
+    [["player", "How do I turn on the HUD?", null], ["flake", "Here it is.", card]]);
+  assert.equal(mine.threads[0].kind, "chat");
+  const other = await (await postTo(env, "/api/feedback/replies", { threads: [{ id: started.id, key: CHAT_KEY(2), kind: "chat" }] })).json();
+  assert.deepEqual([other.threads, other.closedChats], [[], [started.id]]);
+  // The same number as a report's conversation is a different conversation.
+  const asReport = await (await postTo(env, "/api/feedback/replies", { threads: [{ id: started.id, key: CHAT_KEY(1) }] })).json();
+  assert.deepEqual([asReport.threads, asReport.closed], [[], [started.id]]);
+  // The player answers; then Flake removes the conversation and it is gone for both.
+  assert.equal((await postTo(env, "/api/feedback/replies/send", { id: started.id, key: CHAT_KEY(1), kind: "chat", body: "Thanks" })).status, 201);
+  assert.equal((await (await get(env, `/api/feedback/chats/${started.id}`)).json()).messages.length, 3);
+  assert.equal((await get(env, `/api/feedback/chats/${started.id}`, TOKEN, "DELETE")).status, 200);
+  assert.equal(env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM chat_messages").get().n, 0);
+  assert.equal((await postTo(env, "/api/feedback/replies/send", { id: started.id, key: CHAT_KEY(1), kind: "chat", body: "Still there?" })).status, 404);
+});
+
+test("a \"no\" with a reply key can be answered; a \"yes\" and an older Alloy's answer are stored as before", async () => {
+  const env = setup();
+  assert.deepEqual(await (await post(env, { game: "Old", worked: false, review: "crash" })).json(), { ok: true });
+  assert.deepEqual(await (await post(env, { game: "Fine", worked: true, replyKey: CHAT_KEY(3) })).json(), { ok: true });
+  const no = await (await post(env, { game: "Broken", worked: false, review: "black screen", replyKey: CHAT_KEY(4), alloyVersion: "3.0.3" })).json();
+  assert.ok(no.chat > 0);
+  // What is stored about the answer itself: nothing but the two 3.0.3 columns is new, and never the key.
+  assert.deepEqual(Object.keys(rows(env)[0]).sort(), ["alloy_version", "created_at", "engine", "game", "id", "review", "worked"]);
+  assert.ok(!JSON.stringify(rows(env)).includes(CHAT_KEY(4)));
+  assert.equal(env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM chats").get().n, 1);
+  // The list says which answer can be replied to; nothing shows in the inbox until someone writes.
+  const listed = (await (await get(env, "/api/feedback/reports")).json()).reports;
+  assert.deepEqual(listed.map((r) => [r.game, r.chat, r.alloy_version]), [["Broken", no.chat, "3.0.3"], ["Fine", null, "3.0.2"], ["Old", null, "3.0.2"]]);
+  assert.deepEqual((await (await get(env, "/api/feedback/inbox")).json()).conversations, []);
+  assert.equal((await (await get(env, "/api/feedback/chats")).json()).chats.length, 0);
+  assert.equal((await (await get(env, "/api/feedback/chats?answers=1")).json()).chats.length, 1);
+  assert.equal((await admin(env, `/api/feedback/chats/${no.chat}/messages`, { body: "Which Mac is it?" })).status, 201);
+  const one = await (await get(env, `/api/feedback/chats/${no.chat}`)).json();
+  assert.deepEqual([one.kind, one.game, one.review, one.messages.length], ["answer", "Broken", "black screen", 1]);
+  const mine = await (await postTo(env, "/api/feedback/replies", { threads: [{ id: no.chat, key: CHAT_KEY(4), kind: "chat" }] })).json();
+  assert.equal(mine.threads[0].messages[0].body, "Which Mac is it?");
+  // Removing the answer removes its conversation.
+  const id = listed[0].id;
+  assert.equal((await get(env, `/api/feedback/reports/${id}`, TOKEN, "DELETE")).status, 200);
+  assert.equal(env.DB.sqlite.prepare("SELECT (SELECT COUNT(*) FROM chats) + (SELECT COUNT(*) FROM chat_messages) AS n").get().n, 0);
+});
+
+test("cards: Flake's offer something, a player's only say what was used, and both are checked", async () => {
+  assert.deepEqual(validateCard(undefined, "flake"), { card: null });
+  assert.equal(validateCard({ type: "engine", backend: "d3dMetal" }, "flake").card, '{"type":"engine","backend":"d3dMetal"}');
+  assert.ok(validateCard({ type: "engine" }, "player").error);
+  assert.ok(validateCard({ type: "event", action: "applied" }, "player").card);
+  assert.ok(validateCard({ type: "event" }, "flake").error);
+  assert.ok(validateCard({ type: "run-this" }, "flake").error);
+  assert.ok(validateCard("engine", "flake").error);
+  assert.ok(validateCard({ type: "settings", changes: { arguments: "x".repeat(MAX_CARD) } }, "flake").error);
+  const env = setup();
+  const { id } = await (await postTo(env, "/api/feedback/diagnostics", { game: "G", alloyVersion: "3.0.3", body: "log", replyKey: KEY(1) })).json();
+  assert.equal((await admin(env, `/api/feedback/diagnostics/${id}/messages`, { body: "Try this.", card: { type: "nope" } })).status, 400);
+  assert.equal((await admin(env, `/api/feedback/diagnostics/${id}/messages`, { body: "Try this.", card: { type: "engine", backend: "d3dMetal" } })).status, 201);
+  assert.equal((await postTo(env, "/api/feedback/replies/send", { id, key: KEY(1), body: "Switched.", card: { type: "engine", backend: "dxmt" } })).status, 400);
+  assert.equal((await postTo(env, "/api/feedback/replies/send", { id, key: KEY(1), body: "Switched G to D3DMetal.", card: { type: "event", action: "applied", about: 1 } })).status, 201);
+  const seen = (await (await postTo(env, "/api/feedback/replies", { threads: [{ id, key: KEY(1) }] })).json()).threads[0].messages;
+  assert.deepEqual(seen.map((m) => m.card && m.card.type), ["engine", "event"]);
+  // An Alloy from before cards reads the same answer: the text is all it needs.
+  assert.deepEqual(seen.map((m) => m.body), ["Try this.", "Switched G to D3DMetal."]);
+  // One message to many reports can carry a card too.
+  const many = await (await admin(env, "/api/feedback/diagnostics/messages", { ids: [id], body: "Please send diagnostics.", card: { type: "diagnostics" } })).json();
+  assert.deepEqual(many.sent, [id]);
+  assert.equal((await (await get(env, `/api/feedback/diagnostics/${id}`)).json()).messages[2].card.type, "diagnostics");
+});
+
+test("diagnostics sent from inside a conversation are noted there, and need its key", async () => {
+  const env = setup();
+  const chat = await (await postTo(env, "/api/feedback/chats", { key: CHAT_KEY(5), body: "It stutters" })).json();
+  const sent = await (await postTo(env, "/api/feedback/diagnostics",
+    { game: "Hades", alloyVersion: "3.0.3", body: "log", thread: { id: chat.id, key: CHAT_KEY(5), kind: "chat" } })).json();
+  assert.deepEqual([sent.replies, sent.message.card], [false, { type: "report", report: sent.id }]);
+  const messages = (await (await get(env, `/api/feedback/chats/${chat.id}`)).json()).messages;
+  assert.deepEqual(messages.map((m) => [m.from, m.body]), [["player", "It stutters"], ["player", "Sent diagnostics for Hades."]]);
+  // With the wrong key the report is still stored, but no conversation is written in.
+  const stray = await (await postTo(env, "/api/feedback/diagnostics",
+    { game: "Hades", alloyVersion: "3.0.3", body: "log", thread: { id: chat.id, key: CHAT_KEY(6), kind: "chat" } })).json();
+  assert.equal(stray.message, undefined);
+  assert.equal((await (await get(env, `/api/feedback/chats/${chat.id}`)).json()).messages.length, 2);
+});
+
+test("versions compare by their numbers, and never by guessing", () => {
+  assert.deepEqual(versionNumbers("3.0.2 (344)"), [3, 0, 2]);
+  assert.equal(versionNumbers("test build"), null);
+  assert.ok(olderVersion("3.0.2", "3.0.3") && olderVersion("3.0.2 (344)", "3.0.3") && olderVersion("2.9", "3.0.3") && olderVersion("3.0", "3.0.1"));
+  assert.ok(!olderVersion("3.0.3", "3.0.3") && !olderVersion("3.1", "3.0.3") && !olderVersion("3.0.10", "3.0.9"));
+  assert.ok(!olderVersion("", "3.0.3") && !olderVersion("dev", "3.0.3") && !olderVersion("3.0.2", ""));
+});
+
+test("a report from an older Alloy is answered at once with the update, once the admin page turns that on", async () => {
+  const env = setup();
+  assert.equal((await get(env, "/api/feedback/settings", null)).status, 401);
+  assert.deepEqual((await (await get(env, "/api/feedback/settings")).json()).settings,
+    { latestVersion: "", autoReply: false, autoReplyText: "", defaultAutoReplyText: DEFAULT_AUTO_REPLY });
+  // Off: nothing is sent.
+  const before = await (await postTo(env, "/api/feedback/diagnostics", { game: "A", alloyVersion: "3.0.1", body: "log", replyKey: KEY(1) })).json();
+  assert.equal((await put(env, "/api/feedback/settings", { latestVersion: "newest" })).status, 400);
+  assert.equal((await put(env, "/api/feedback/settings", { latestVersion: "3.0.3", autoReply: true })).status, 200);
+  const old = await (await postTo(env, "/api/feedback/diagnostics", { game: "Hades II", alloyVersion: "3.0.2", body: "log", replyKey: KEY(2) })).json();
+  const current = await (await postTo(env, "/api/feedback/diagnostics", { game: "B", alloyVersion: "3.0.3", body: "log", replyKey: KEY(3) })).json();
+  const noKey = await (await postTo(env, "/api/feedback/diagnostics", { game: "C", alloyVersion: "2.0", body: "log" })).json();
+  const odd = await (await postTo(env, "/api/feedback/diagnostics", { game: "D", alloyVersion: "dev", body: "log", replyKey: KEY(4) })).json();
+  const count = (id) => env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM messages WHERE diagnostic_id = ?").get(id).n;
+  assert.deepEqual([before.id, old.id, current.id, noKey.id, odd.id].map(count), [0, 1, 0, 0, 0]);
+  const reply = (await (await postTo(env, "/api/feedback/replies", { threads: [{ id: old.id, key: KEY(2) }] })).json()).threads[0].messages[0];
+  assert.deepEqual([reply.from, reply.auto, reply.card], ["flake", true, { type: "update", version: "3.0.3" }]);
+  assert.ok(reply.body.includes("Alloy 3.0.2") && reply.body.includes("3.0.3") && reply.body.includes("Hades II") && !reply.body.includes("{"));
+  // It doesn't count as Flake having answered: the report still shows as unanswered and a first real reply still goes.
+  const listed = (await (await get(env, "/api/feedback/diagnostics")).json()).diagnostics.find((d) => d.id === old.id);
+  assert.deepEqual([listed.message_count, listed.flake_count], [1, 0]);
+  const many = await (await admin(env, "/api/feedback/diagnostics/messages", { ids: [old.id], body: "Looking into it.", skipAnswered: true })).json();
+  assert.deepEqual(many.sent, [old.id]);
+  // Flake's own wording, with the same blanks.
+  assert.equal((await put(env, "/api/feedback/settings", { autoReplyText: "Update to {latest} for {game}." })).status, 200);
+  const next = await (await postTo(env, "/api/feedback/diagnostics", { game: "E", alloyVersion: "3.0", body: "log", replyKey: KEY(5) })).json();
+  assert.equal(env.DB.sqlite.prepare("SELECT body FROM messages WHERE diagnostic_id = ?").get(next.id).body, "Update to 3.0.3 for E.");
+  assert.equal((await put(env, "/api/feedback/settings", { autoReply: false })).status, 200);
+  const off = await (await postTo(env, "/api/feedback/diagnostics", { game: "F", alloyVersion: "3.0", body: "log", replyKey: KEY(6) })).json();
+  assert.equal(count(off.id), 0);
+});
+
+test("Alloy asking about many conversations costs a few queries, not some for each", async () => {
+  const env = setup();
+  const threads = [];
+  for (let n = 1; n <= 20; n++) {
+    const { id } = await (await postTo(env, "/api/feedback/diagnostics", { game: "G" + n, alloyVersion: "3.0.3", body: "log", replyKey: KEY(n) })).json();
+    await admin(env, `/api/feedback/diagnostics/${id}/messages`, { body: "reply " + n });
+    threads.push({ id, key: KEY(n) });
+    const chat = await (await postTo(env, "/api/feedback/chats", { key: CHAT_KEY(n), body: "hello " + n })).json();
+    threads.push({ id: chat.id, key: CHAT_KEY(n), kind: "chat" });
+  }
+  let queries = 0;
+  const counting = { ...env, DB: { ...env.DB, prepare: (sql) => { queries++; return env.DB.prepare(sql); } } };
+  const result = await (await postTo(counting, "/api/feedback/replies", { threads })).json();
+  assert.equal(result.threads.length, 40);
+  assert.ok(result.threads.every((t) => t.messages.length === 1));
+  assert.ok(queries <= 16, `${queries} queries`);
+});
+
+test("the notice board counts how often each notice was shown, and nothing about who looked", async () => {
+  const env = setup();
+  const make = async (title, published = true) => (await (await admin(env, "/api/feedback/notices", { title, body: "text", published })).json()).notice.id;
+  const up = await make("Up"), draft = await make("Draft", false);
+  assert.equal((await postTo(env, "/api/feedback/notices/views", { ids: [] })).status, 400);
+  assert.equal((await postTo(env, "/api/feedback/notices/views", { ids: "all" })).status, 400);
+  for (let i = 0; i < 3; i++) assert.equal((await postTo(env, "/api/feedback/notices/views", { ids: [up, draft, up, 999] })).status, 200);
+  const shown = (await (await get(env, "/api/feedback/notices", null)).json()).notices;
+  assert.deepEqual(shown.map((n) => [n.title, n.views]), [["Up", 3]]);
+  const all = (await (await get(env, "/api/feedback/notices/all")).json()).notices;
+  assert.deepEqual(all.map((n) => [n.title, n.views]).sort(), [["Draft", 0], ["Up", 3]]);
+  // Only numbers are kept.
+  assert.deepEqual(Object.keys(env.DB.sqlite.prepare("SELECT * FROM notices").get()).sort(),
+    ["body", "created", "id", "pinned", "published", "tag", "title", "updated", "views"]);
+  // Past the day's allowance nothing more is counted.
+  env.DB.sqlite.prepare("UPDATE intake SET views = ?").run(DAILY_VIEWS);
+  await postTo(env, "/api/feedback/notices/views", { ids: [up] });
+  assert.equal(env.DB.sqlite.prepare("SELECT views FROM notices WHERE id = ?").get(up).views, 3);
+});
+
+test("a database from before 3.0.3 needs no step, and the Worker before it still reads and writes it", async () => {
+  const env = setup();
+  const columns = (table) => env.DB.sqlite.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  assert.ok(!columns("messages").includes("card"));
+  const { id } = await (await postTo(env, "/api/feedback/diagnostics", { game: "G", alloyVersion: "3.0.2", body: "log", replyKey: KEY(1) })).json();
+  assert.equal((await admin(env, `/api/feedback/diagnostics/${id}/messages`, { body: "Hello" })).status, 201);
+  assert.ok(columns("messages").includes("card") && columns("messages").includes("auto"));
+  // What the Worker before this one runs: it names its columns, so the new ones don't trouble it.
+  env.DB.sqlite.prepare("INSERT INTO messages (diagnostic_id, sender, body, created_at) VALUES (?, 'flake', 'old worker', '2026-12-18T00:00:00Z')").run(id);
+  assert.deepEqual(env.DB.sqlite.prepare("SELECT id, sender, body, created_at FROM messages WHERE diagnostic_id = ? ORDER BY id").all(id).map((m) => m.body), ["Hello", "old worker"]);
+  const seen = (await (await postTo(env, "/api/feedback/replies", { threads: [{ id, key: KEY(1) }] })).json()).threads[0].messages;
+  assert.deepEqual(seen.map((m) => [m.body, m.card, m.auto]), [["Hello", undefined, undefined], ["old worker", undefined, undefined]]);
+});
+
+
+test("3.0.3: answers carry Alloy's version and engine, and the Game reports page filters by them", async () => {
+  const env = setup();
+  await post(env, { game: "Hades", worked: false, review: "Black screen", alloyVersion: "3.0.3", engine: "Alloy Game Engine" });
+  await post(env, { game: "Hades", worked: true, alloyVersion: "3.0.3", engine: "D3DMetal" });
+  await post(env, { game: "Celeste", worked: false, alloyVersion: "3.0.2", engine: "Alloy Game Engine" });
+  await post(env, { game: "Old Game", worked: false, review: "From an older Alloy" });
+  await post(env, { game: "Odd", worked: true, alloyVersion: "<script>", engine: "x".repeat(60) });
+  const list = async (query) => (await (await get(env, "/api/feedback/reports" + query)).json()).reports;
+  assert.equal((await list("")).length, 5);
+  assert.deepEqual((await list("?version=3.0.3")).map((r) => [r.game, r.engine]), [["Hades", "D3DMetal"], ["Hades", "Alloy Game Engine"]]);
+  assert.deepEqual((await list("?version=3.0.3&engine=D3DMetal")).map((r) => r.worked), [true]);
+  assert.deepEqual((await list("?engine=Alloy%20Game%20Engine&worked=0")).map((r) => r.game), ["Celeste", "Hades"]);
+  // Answers without a version (before 3.0.3), and one whose version wasn't a version, count by when they were sent:
+  // before 17 Dec 2026 8:25 PM IST from 3.0.1, after it from 3.0.2 (flake, 18 Dec).
+  assert.deepEqual((await list("?version=none")).map((r) => r.game), []);
+  assert.deepEqual((await list("?version=3.0.2")).map((r) => r.game), ["Odd", "Old Game", "Celeste"]);
+  await env.DB.prepare("UPDATE reports SET created_at = '2026-12-17T14:54:59.000Z' WHERE game = 'Old Game'").run();
+  assert.deepEqual((await list("?version=3.0.1")).map((r) => [r.game, r.alloy_version]), [["Old Game", "3.0.1"]]);
+  await env.DB.prepare("UPDATE reports SET created_at = '2026-12-17T14:55:00.000Z' WHERE game = 'Old Game'").run();
+  assert.deepEqual((await list("?version=3.0.1")).map((r) => r.game), []);
+  assert.deepEqual((await list("?review=1")).map((r) => r.game), ["Old Game", "Hades"]);
+  assert.equal((await list("?since=2999-01-01")).length, 0);
+  assert.equal((await list("?since=2000-01-01")).length, 5);
+  // A filter that isn't one changes nothing and reaches no SQL.
+  assert.equal((await list("?version=%27%20OR%201=1")).length, 5);
+  const summary = await (await get(env, "/api/feedback/summary?version=3.0.3")).json();
+  assert.deepEqual(summary.games.map((g) => [g.game, g.yes, g.no]), [["Hades", 1, 1]]);
+  assert.deepEqual(summary.versions.map((v) => [v.value, v.count]).sort(), [["3.0.2", 3], ["3.0.3", 2]]);
+  assert.deepEqual(summary.engines.map((v) => v.value).sort(), ["", "Alloy Game Engine", "D3DMetal"]);
+});
+
+test("an admin can mark a \"didn't work\" answer as working after an update, and undo it", async () => {
+  const env = setup();
+  await post(env, { game: "Deadlock", worked: false, review: "Freezes in Settings." });
+  await post(env, { game: "Portal", worked: true });
+  const put = (id, body, token = TOKEN) => worker.fetch(new Request("https://flake.co.in/api/feedback/reports/" + id,
+    { method: "PUT", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body) }), env);
+  assert.equal((await put(1, { worked: true }, "wrong-token-0123456789")).status, 401);
+  assert.equal((await put(1, { worked: "yes" })).status, 400);
+  assert.equal((await put(2, { worked: false })).status, 409);   // a player's own "worked" is never turned into "didn't"
+  assert.equal((await put(9, { worked: true })).status, 404);
+
+  const changed = await (await put(1, { worked: true })).json();
+  assert.equal(changed.worked, true);
+  assert.ok(changed.fixed_at);
+  let { reports } = await (await get(env, "/api/feedback/reports")).json();
+  assert.deepEqual([reports[1].worked, Boolean(reports[1].fixed_at), reports[1].review], [true, true, "Freezes in Settings."]);
+  assert.equal((await (await get(env, "/api/feedback/reports?worked=0")).json()).reports.length, 0);
+  const { games } = await (await get(env, "/api/feedback/summary")).json();
+  assert.deepEqual(games.find((g) => g.game === "Deadlock") && [games.find((g) => g.game === "Deadlock").yes, games.find((g) => g.game === "Deadlock").no], [1, 0]);
+
+  assert.equal((await put(1, { worked: false })).status, 200);
+  ({ reports } = await (await get(env, "/api/feedback/reports")).json());
+  assert.deepEqual([reports[1].worked, reports[1].fixed_at], [false, null]);
+});
+
+// MARK: Who sent it (Alloy 3.1)
+
+test("3.1: answers and diagnostics say whether Alloy sent them by itself, older ones are worked out, and both lists filter by it", async () => {
+  const env = olderDatabase();
+  // Before 3.1: no field. Alloy's own words tell what it sent by itself.
+  await post(env, { game: "Hades", worked: false, review: "Black screen" });
+  await post(env, { game: "Hades", worked: false, review: "[Follow-up] The player changed Hades's graphics from Alloy Engine to D3DMetal." });
+  await post(env, { game: "Hades", worked: true });
+  for (const note of ["Sent automatically: the player answered that Hades didn't run well.", "Crashes in the menu", "",
+                      "Sent by itself after a checked test run (advanced diagnostics).",
+                      "Sent from Alloy's suggestion after Hades didn't open 3 times in a row."]) {
+    assert.equal((await postTo(env, "/api/feedback/diagnostics", { game: "Hades", alloyVersion: "3.0.2", note, body: "log" })).status, 201);
+  }
+  // Older answers and reports are stored by the statements they always were: neither table gets the column for them.
+  assert.ok(!columns(env, "reports").includes("sent_by") && !columns(env, "diagnostics").includes("sent_by"));
+
+  // 3.1 says so, and what it says wins over the words.
+  await post(env, { game: "Celeste", worked: false, review: "Stutters", alloyVersion: "3.1", engine: "D3DMetal", sentBy: "player" });
+  await post(env, { game: "Celeste", worked: false, review: "[Follow-up] Switched.", alloyVersion: "3.1", sentBy: "automatic" });
+  await post(env, { game: "Celeste", worked: true, alloyVersion: "3.1", sentBy: "somebody" });   // not a sender: stored without one
+  const sent = await postTo(env, "/api/feedback/diagnostics", { game: "Celeste", alloyVersion: "3.1", note: "Sent automatically: x", body: "log", sentBy: "automatic" });
+  assert.deepEqual(await sent.json(), { ok: true, id: 6, emailed: false, replies: false });
+  await postTo(env, "/api/feedback/diagnostics", { game: "Celeste", alloyVersion: "3.1", note: "Sent automatically: typed by the player", body: "log", sentBy: "player" });
+  assert.ok(columns(env, "reports").includes("sent_by") && columns(env, "diagnostics").includes("sent_by"));
+  assert.deepEqual(env.DB.sqlite.prepare("SELECT sent_by FROM reports ORDER BY id").all().map((r) => r.sent_by), [null, null, null, "player", "automatic", null]);
+
+  const reports = async (query = "") => (await (await get(env, "/api/feedback/reports" + query)).json()).reports;
+  assert.deepEqual((await reports()).map((r) => [r.id, r.sent_by, r.sent_by_inferred]),
+    [[6, "player", true], [5, "automatic", false], [4, "player", false], [3, "player", true], [2, "automatic", true], [1, "player", true]]);
+  assert.deepEqual((await reports("?sent=automatic")).map((r) => r.id), [5, 2]);
+  assert.deepEqual((await reports("?sent=player&worked=0")).map((r) => r.id), [4, 1]);
+  assert.equal((await reports("?sent=%27%20OR%201=1")).length, 6);   // not a sender: no filter, and no SQL
+  const summary = await (await get(env, "/api/feedback/summary?sent=player")).json();
+  // Only the players' own answers: Hades's follow-up note no longer counts as a "didn't work".
+  assert.deepEqual(summary.games.map((g) => [g.game, g.yes, g.no]).sort(), [["Celeste", 1, 1], ["Hades", 1, 1]]);
+  assert.deepEqual(Object.fromEntries(summary.sent.map((r) => [r.value, r.count])), { automatic: 2, player: 4 });
+
+  const diagnostics = (await (await get(env, "/api/feedback/diagnostics")).json()).diagnostics;
+  assert.deepEqual(diagnostics.map((d) => [d.id, d.sent_by, d.sent_by_inferred]),
+    [[7, "player", false], [6, "automatic", false], [5, "player", true], [4, "automatic", true], [3, "player", true], [2, "player", true], [1, "automatic", true]]);
+});
+
+test("3.1: the admin page and a database without the column still list everything", async () => {
+  // The admin page opened before any 3.1 report: reading adds the column, and every row is worked out.
+  const env = olderDatabase();
+  await postTo(env, "/api/feedback/diagnostics", { game: "G", alloyVersion: "3.0.2", note: "Sent automatically: y", body: "log" });
+  await post(env, { game: "G", worked: false, review: "[Follow-up] z" });
+  assert.deepEqual((await (await get(env, "/api/feedback/diagnostics")).json()).diagnostics.map((d) => d.sent_by), ["automatic"]);
+  assert.deepEqual((await (await get(env, "/api/feedback/reports?sent=automatic")).json()).reports.map((r) => r.game), ["G"]);
+  const html = await (await get(env, "/api/feedback/admin")).text();
+  for (const text of ['id="dSent"', 'id="gSent"', "Sent by the player", "Every sender", "<th>Sent</th>"]) assert.ok(html.includes(text), text);
+});
+
+// MARK: Privacy: personal details removed on the server
+//
+// Every name, ID and address below is made up. The home folder is built from parts, so no Mac path is written out here.
+const HOME = ["", "Users", "rowan-example"].join("/");
+
+test("privacy: each kind of personal detail an older Alloy left in is removed", () => {
+  const cases = [
+    // Home folders, the Mac's and Wine's; the shared folder and Wine's own users stay.
+    [`Game at ${HOME}/Library/Application Support/Alloy/Games/x.exe`, "Game at ~/Library/Application Support/Alloy/Games/x.exe"],
+    [`file://${HOME}/Documents/log.txt`, "file://" + ["", "Users", "<user>"].join("/") + "/Documents/log.txt"],
+    ["Z:\\Users\\rowan-example\\AppData\\Local\\Temp", "Z:\\Users\\<user>\\AppData\\Local\\Temp"],
+    ["C:\\users\\rowan\\Saved Games C:\\users\\Public\\Documents C:\\users\\crossover\\x", "C:\\users\\<user>\\Saved Games C:\\users\\Public\\Documents C:\\users\\crossover\\x"],
+    ["/" + "Users/Shared/Alloy/engine", "/" + "Users/Shared/Alloy/engine"],
+    // External drives, often named after their owner.
+    ["Library on /Volumes/Rowan Example T7/Games/Hades/Hades.exe", "Library on /Volumes/<drive>/Games/Hades/Hades.exe"],
+    ["Z:\\Volumes\\Rowans Drive\\SteamLibrary", "Z:\\Volumes\\<drive>\\SteamLibrary"],
+    // Unreal's start of log and crash reporter: computer, user, login, account, machine and crash IDs.
+    ["[2026.12.01-10.00.00:000][  0]LogInit: Computer: ROWANS-PC", "[2026.12.01-10.00.00:000][  0]LogInit: Computer: <redacted>"],
+    ["[2026.12.01-10.00.00:000][  0]LogInit: User: rowan", "[2026.12.01-10.00.00:000][  0]LogInit: User: <redacted>"],
+    ["Computer: ROWAN-WORKSTATION", "Computer: <redacted>"],
+    ["LogInit: Display: LoginId:0a1b2c3d4e5f60718293a4b5c6d7e8f9", "LogInit: Display: LoginId:<redacted>"],
+    ["EpicAccountId: f9e8d7c6b5a49382716f5e4d3c2b1a09", "EpicAccountId: <redacted>"],
+    ["LogCrashReportClient: MachineId=00112233445566778899AABBCCDDEEFF", "LogCrashReportClient: MachineId=<redacted>"],
+    ["CrashGUID=UECC-Windows-00112233445566778899AABBCCDDEEFF_0000", "CrashGUID=<redacted>"],
+    ["Saved\\Crashes\\UECC-Windows-00112233445566778899AABBCCDDEEFF_0000\\CrashContext.runtime-xml", "Saved\\Crashes\\UECC-Windows-<crash>_0000\\CrashContext.runtime-xml"],
+    ["MachineName=ROWAN-DESKTOP UserName=rowan", "MachineName=<redacted> UserName=<redacted>"],
+    ["<ComputerName>ROWAN-PC</ComputerName><UserName>rowan</UserName><LoginId>0a1b2c3d</LoginId><EpicAccountId>f9e8d7</EpicAccountId><UserName></UserName>",
+     "<ComputerName><redacted></ComputerName><UserName><redacted></UserName><LoginId><redacted></LoginId><EpicAccountId><redacted></EpicAccountId><UserName></UserName>"],
+    ['"ComputerName"="ROWAN-PC"', '"ComputerName"="<redacted>"'],
+    // An Epic game's command line: the sign-in, the name and the account.
+    ['-AUTH_LOGIN=unused -AUTH_PASSWORD=a1b2c3d4e5f6 -AUTH_TYPE=exchangecode -epicusername="Rowan Example" -epicuserid=0a1b2c3d4e5f6071 -epiclocale=en',
+     '-AUTH_LOGIN=unused -AUTH_PASSWORD=<redacted> -AUTH_TYPE=exchangecode -epicusername="<redacted>" -epicuserid=<redacted> -epiclocale=en'],
+    ["https://example.com/oauth/sessions/kill/eg1~abcDEF123.xyz", "https://example.com/oauth/sessions/kill/<redacted>"],
+    ["id eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.c2lnbmF0dXJl", "id <redacted>"],
+    // Passwords and tokens.
+    ['password: hunter2-example, "api_key": "k-123", Authorization: Bearer abc.def', 'password: <redacted> "api_key": "<redacted>", Authorization: Bearer <redacted>'],
+    // E-mail addresses, but not Flake's own nor an image's name.
+    ["write to rowan.example@example.org or support@flake.co.in; icon@2x.png", "write to <email> or support@flake.co.in; icon@2x.png"],
+    // The names macOS gives a Mac.
+    ["Host: Rowans-MacBook-Pro.local, ROWANS-MACBOOK-P, Rowans-Mac-mini, Rowans-Mac.local", "Host: <computer>, <computer>, <computer>, <computer>"],
+    ["Sent from Rowan's MacBook Air", "Sent from <computer>"],
+    // Steam's account and signed-in name, Wine's sound devices.
+    ["SteamID 76561198000000001", "SteamID <steamid>"],
+    ["User running is Rowan Example", "User running is <redacted>"],
+    ["[Software\\\\Wine\\\\Drivers\\\\winecoreaudio.drv\\\\devices\\\\0,ROWAN-HEADSET-0A1B] 1700000000", "[Software\\\\Wine\\\\Drivers\\\\winecoreaudio.drv\\\\devices\\\\0,<device>] 1700000000"],
+  ];
+  for (const [before, after] of cases) assert.equal(redact(before), after, before);
+  assert.equal(redact(null), null);
+  assert.equal(redact(""), "");
+});
+
+test("privacy: removing is idempotent, and game names and ordinary log lines stay as they were", () => {
+  const ordinary = [
+    "# Alloy diagnostic report", "Game: Cyberpunk 2077", "Game: Baldur's Gate 3", "Game: Hogwarts Legacy", "Game: Grand Theft Auto V",
+    "Game: Marvel's Spider-Man Remastered", "Game: Assassin's Creed Mirage", "Game: The Witcher 3: Wild Hunt",
+    "Mac: MacBook Pro (MacBookPro18,3), Apple M1 Pro, 16 GB; also seen on a Mac Studio and a Mac mini", "macOS 15.2 (24C101)",
+    "Engine: Alloy Game Engine DirectX 1-12 (3.0.2-4)", "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Cyberpunk 2077\\bin\\x64\\Cyberpunk2077.exe",
+    "~/Library/Application Support/Alloy/Steam/steamapps/common/Hades/x64/Hades.exe",
+    "LogD3D12RHI: Display: Adapter: Apple M1 Pro, DeviceId: 0x1234, VendorId: 0x106b",
+    "[2026.12.01-10.00.00:000][  0]LogInit: Build: ++UE5+Release-5.1-CL-23901901", "err:module:import_dll Library vcruntime140_1.dll not found",
+    "Sent automatically: the player said the game ran badly", "[Follow-up] switched engine", "Users can't click Play after the update",
+    "C:\\users\\Public\\Documents\\My Games\\Elden Ring",
+  ].join("\n");
+  assert.equal(redact(ordinary), ordinary);
+
+  const report = [ordinary, `Log: ${HOME}/Library/Logs/Alloy/x.log`, "LogInit: Computer: ROWANS-PC", "MachineId=00112233445566778899AABBCCDDEEFF",
+                  "/Volumes/Rowan Example/Games", "rowan@example.net", "token=abc", "Rowans-MacBook-Air.local", '"UserName": "rowan"'].join("\n");
+  const once = redact(report);
+  assert.notEqual(once, report);
+  assert.equal(redact(once), once);
+  assert.ok(once.startsWith(ordinary), "every game name and ordinary line is still there");
+  for (const gone of ["rowan", "Rowan", "ROWANS", "00112233445566778899AABBCCDDEEFF", "abc"]) assert.ok(!once.split(ordinary)[1].includes(gone), gone);
+});
+
+test("privacy: reports from any Alloy are stored, and emailed, without personal details", async () => {
+  const sent = [];
+  class EmailMessage { constructor(from, to, raw) { Object.assign(this, { from, to, raw }); } }
+  const env = { ...setup(), EmailMessage, SUPPORT_EMAIL: { send: async (m) => sent.push(m) } };
+  const body = `# Alloy diagnostic report\nGame: Hogwarts Legacy\n[  0]LogInit: Computer: ROWANS-MBP\nLogin: LoginId:0a1b2c3d4e5f60718293a4b5c6d7e8f9\n` +
+               `${HOME}/Library/Application Support/Alloy\n/Volumes/Rowan Example/Games\n`;
+  assert.equal((await postTo(env, "/api/feedback/diagnostics", { game: "Hogwarts Legacy", alloyVersion: "3.0.2", note: "crash, mail rowan@example.com", body })).status, 201);
+  const [row] = env.DB.sqlite.prepare("SELECT game, note, body FROM diagnostics").all();
+  assert.equal(row.game, "Hogwarts Legacy");
+  assert.equal(row.note, "crash, mail <email>");
+  assert.equal(row.body, "# Alloy diagnostic report\nGame: Hogwarts Legacy\n[  0]LogInit: Computer: <redacted>\nLogin: LoginId:<redacted>\n" +
+                         "~/Library/Application Support/Alloy\n/Volumes/<drive>/Games");
+  const attached = sent[0].raw.split("Content-Transfer-Encoding: base64\r\n\r\n")[2].split("\r\n--")[0].replace(/\r\n/g, "");
+  assert.equal(new TextDecoder().decode(Uint8Array.from(atob(attached), (c) => c.charCodeAt(0))), row.body);
+
+  assert.equal((await post(env, { game: "Hades", worked: false, review: `Crashes from /Volumes/Rowan Drive/Hades, I'm rowan@example.com` })).status, 201);
+  assert.deepEqual(rows(env).map((r) => [r.game, r.review]), [["Hades", "Crashes from /Volumes/<drive>/Hades, I'm <email>"]]);
+});
+
+test("privacy: the admin page cleans stored reports in batches, never deletes one, and a second run changes nothing", async () => {
+  const env = setup();
+  const insertDiag = env.DB.sqlite.prepare("INSERT INTO diagnostics (created_at, game, alloy_version, note, body) VALUES ('2026-12-10T00:00:00Z', ?, '3.0.2', ?, ?)");
+  const dirty = (i) => `Game: Cyberpunk 2077\nLogInit: Computer: ROWAN-PC-${i}\n${HOME}/Library/Logs\nMachineId=00112233445566778899AABBCCDDEE${String(i).padStart(2, "0")}`;
+  const clean = "Game: Cyberpunk 2077\nerr:module:import_dll Library vcruntime140_1.dll not found";
+  // More dirty rows than one request writes, clean ones between, and one row larger than a request's text budget.
+  for (let i = 0; i < REDACT_BATCH.writes + 7; i++) { insertDiag.run("Cyberpunk 2077", "", dirty(i)); insertDiag.run("Hades", "it froze", clean); }
+  insertDiag.run("Elden Ring", "rowan@example.com", "x".repeat(REDACT_BATCH.chars) + "\n/Volumes/Rowan Example/Games");
+  env.DB.sqlite.prepare("INSERT INTO reports (created_at, game, worked, review) VALUES ('2026-12-10T00:00:00Z', 'Hades', 0, ?)").run(`slow from ${HOME}/Games`);
+  env.DB.sqlite.prepare("INSERT INTO reports (created_at, game, worked, review) VALUES ('2026-12-10T00:00:00Z', 'Portal', 1, NULL)").run();
+  const before = env.DB.sqlite.prepare("SELECT id, game FROM diagnostics ORDER BY id").all().map((r) => ({ ...r }));
+
+  const redactCall = (body, token = TOKEN) => worker.fetch(new Request("https://flake.co.in/api/feedback/privacy/redact", {
+    method: "POST", headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) }, body: JSON.stringify(body) }), env);
+  assert.equal((await redactCall({ table: "diagnostics", after: 0 }, null)).status, 401);
+  assert.equal((await redactCall({ table: "supporters", after: 0 })).status, 400);
+  assert.equal((await get(env, "/api/feedback/privacy/redact")).status, 405);
+
+  const run = async (table) => {
+    let after = 0, scanned = 0, changed = 0, calls = 0;
+    for (;;) {
+      const r = await (await redactCall({ table, after })).json();
+      calls++; scanned += r.scanned; changed += r.changed; after = r.next;
+      if (r.done) return { scanned, changed, calls };
+      assert.ok(calls < 50, "it ends");
+    }
+  };
+  const first = await run("diagnostics");
+  assert.equal(first.scanned, before.length);
+  assert.equal(first.changed, REDACT_BATCH.writes + 7 + 1);
+  assert.ok(first.calls >= 3, "split into batches: " + first.calls);
+  assert.deepEqual(await run("reports"), { scanned: 2, changed: 1, calls: 1 });
+
+  // Nothing deleted, games' names unchanged, the details gone, and the clean rows exactly as they were.
+  assert.deepEqual(env.DB.sqlite.prepare("SELECT id, game FROM diagnostics ORDER BY id").all().map((r) => ({ ...r })), before);
+  const stored = env.DB.sqlite.prepare("SELECT game, note, body FROM diagnostics ORDER BY id").all();
+  assert.equal(stored[0].body, "Game: Cyberpunk 2077\nLogInit: Computer: <redacted>\n~/Library/Logs\nMachineId=<redacted>");
+  assert.equal(stored[1].body, clean);
+  assert.ok(!stored.some((r) => /ROWAN|rowan|Rowan Example|00112233/.test(r.note + r.body)));
+  assert.equal(stored.at(-1).note, "<email>");
+  assert.ok(stored.at(-1).body.endsWith("\n/Volumes/<drive>/Games"));
+  assert.deepEqual(rows(env).map((r) => r.review), ["slow from ~/Games", null]);
+
+  // Idempotent: a second run reads everything again and writes nothing.
+  const again = await run("diagnostics");
+  assert.deepEqual([again.scanned, again.changed], [before.length, 0]);
+  assert.equal((await run("reports")).changed, 0);
+  // An empty table is done at once.
+  assert.deepEqual(await (await redactCall({ table: "reports", after: 99 })).json(), { table: "reports", scanned: 0, changed: 0, next: 99, done: true });
+
+  const html = await (await get(env, "/api/feedback/admin")).text();
+  for (const text of ['id="pRun"', "Remove personal details from stored reports", "No report is deleted", "/privacy/redact"]) assert.ok(html.includes(text), text);
 });

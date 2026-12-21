@@ -3,7 +3,7 @@ import Foundation
 /// Windows game stores whose own apps Alloy can install in an environment, so games are bought, downloaded and
 /// updated the normal way. Only each store's official installer is run, and only after the user asks for it.
 public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
-    case steam, epic, ea, ubisoft, gog, battlenet
+    case steam, epic, ea, ubisoft, gog, battlenet, amazon
 
     public var id: String { rawValue }
 
@@ -15,6 +15,18 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
         case .ubisoft: return "Ubisoft Connect"
         case .gog: return "GOG Galaxy"
         case .battlenet: return "Battle.net"
+        case .amazon: return "Amazon Games"
+        }
+    }
+
+    /// Helper programs of the store that are kept from starting, as CrossOver's set-up for the same store does:
+    /// Battle.net's hardware survey and GOG Galaxy's in-game overlay only cause trouble under Wine. In the form of a
+    /// `WINEDLLOVERRIDES` entry, for the store's app and every game it starts.
+    public var helperOverrides: String? {
+        switch self {
+        case .battlenet: return "systemsurvey.exe="
+        case .gog: return "GalaxyOverlay.exe="
+        default: return nil
         }
     }
 
@@ -27,6 +39,7 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
         case .ubisoft: return "Ubisoft Connect"
         case .gog: return "GOG Galaxy"
         case .battlenet: return "Battle.net"
+        case .amazon: return "Amazon Games"
         }
     }
 
@@ -38,6 +51,7 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
         case .ubisoft: return "Ubisoft"
         case .gog: return "GOG"
         case .battlenet: return "Blizzard"
+        case .amazon: return "Amazon"
         }
     }
 
@@ -50,6 +64,7 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
         case .ubisoft: return URL(string: "https://static3.cdn.ubi.com/orbit/launcher_installer/UbisoftConnectInstaller.exe")!
         case .gog: return URL(string: "https://webinstallers.gog-statics.com/download/GOG_Galaxy_2.0.exe")!
         case .battlenet: return URL(string: "https://www.battle.net/download/getInstallerForGame?os=win&gameProgram=BATTLENET_APP&version=Live")!
+        case .amazon: return URL(string: "https://download.amazongames.com/AmazonGamesSetup.exe")!
         }
     }
 
@@ -61,6 +76,7 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
         case .ubisoft: return "UbisoftConnectInstaller.exe"
         case .gog: return "GOG_Galaxy_2.0.exe"
         case .battlenet: return "Battle.net-Setup.exe"
+        case .amazon: return "AmazonGamesSetup.exe"
         }
     }
 
@@ -74,6 +90,7 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
         case .ubisoft: return ["ubi.com", "ubistatic3-a.akamaihd.net"]
         case .gog: return ["gog-statics.com", "gog.com"]
         case .battlenet: return ["battle.net", "blizzard.com"]
+        case .amazon: return ["amazongames.com", "amazon.com", "cloudfront.net"]
         }
     }
 
@@ -87,9 +104,19 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
                             "Program Files (x86)/Epic Games/Launcher/Portal/Binaries/Win32/EpicGamesLauncher.exe"]
         case .ea: return ["Program Files/Electronic Arts/EA Desktop/EA Desktop/EADesktop.exe"]
         case .ubisoft: return ["Program Files (x86)/Ubisoft/Ubisoft Game Launcher/UbisoftConnect.exe"]
-        case .gog: return ["Program Files (x86)/GOG Galaxy/GalaxyClient.exe"]
+        // GOG Galaxy 2.1 is 64-bit and its installer puts it under Program Files; earlier ones used Program Files (x86).
+        // Only the old place was looked at, so a finished install was called "not found" (GitHub issue 4, 17 Dec).
+        case .gog: return ["Program Files/GOG Galaxy/GalaxyClient.exe", "Program Files (x86)/GOG Galaxy/GalaxyClient.exe"]
         case .battlenet: return ["Program Files (x86)/Battle.net/Battle.net Launcher.exe", "Program Files (x86)/Battle.net/Battle.net.exe"]
+        // Amazon's installer puts the app in the Windows user's own folder, not in Program Files.
+        case .amazon: return ["users/crossover/AppData/Local/Amazon Games/App/Amazon Games.exe"]
         }
+    }
+
+    /// A store whose app lives in a folder named for its version (see `StoreInstaller.versionedExecutable`): the folder
+    /// the version folders are in, and the program inside one, relative to it.
+    var versionedLayout: (root: String, program: String)? {
+        self == .ea ? ("Program Files/Electronic Arts/EA Desktop", "EA Desktop/EADesktop.exe") : nil
     }
 
     /// The store app's file name, which identifies it in the library.
@@ -100,7 +127,30 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
     /// Arguments the store app starts with. Epic's launcher otherwise first runs its own prerequisites installer,
     /// which fails under Wine.
     public var launchArguments: [String] {
-        self == .epic ? ["-SkipBuildPatchPrereq"] : []
+        switch self {
+        case .epic: return ["-SkipBuildPatchPrereq"]
+        // The EA app's web pages are drawn by a separate GPU process, which Wine's Mac driver can't show: the app ran
+        // with no window at all (19 Dec). With the compositor in its own process the sign-in page draws. Not
+        // "--disable-gpu" as for Steam: with it the EA window stays empty. Wine patch 0037 does the same for an EA
+        // app that a game or Steam starts.
+        case .ea: return ["--in-process-gpu"]
+        default: return []
+        }
+    }
+
+    /// Variables the store's app starts with, also for an entry made by an earlier Alloy. GOG Galaxy's windows are
+    /// Qt WebEngine pages: drawn with the GPU they never appear on Alloy's engine (the client runs with no window,
+    /// 19 Dec); with Chromium's GPU drawing off its "Log In" window shows.
+    public var launchEnvironment: [String: String] {
+        switch self {
+        case .gog: return ["QTWEBENGINE_CHROMIUM_FLAGS": "--disable-gpu"]
+        // Battle.net's browser (32-bit Chromium 108) makes a page of its own data read-only and stops itself unless
+        // Windows says the page was "read-write" before. Wine says "copy-on-write" for a program's data until this
+        // switch has it track written pages; without it every page helper stops at start and the window shows a
+        // spinner for good (20 Dec: traced to that check; with the switch the sign-in page shows).
+        case .battlenet: return ["WINE_SIMULATE_WRITECOPY": "1"]
+        default: return [:]
+        }
     }
 
     /// The store's installer draws its window as a web page in Windows' own HTML control, which needs Wine Gecko
@@ -110,20 +160,39 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
     /// The store's installer is a .NET program, so it needs Wine Mono (`WineMono`) before it can start. GOG's web
     /// installer is: without Mono it shows "GOG Galaxy Web Installer requires .NET Framework to proceed" and ends
     /// (17 Dec); with Mono it goes on to download GOG Galaxy (327 MB).
-    public var installerNeedsWineMono: Bool { self == .gog }
+    ///
+    /// EA's installer isn't .NET itself, but the package it installs runs .NET steps (the first is
+    /// "JunoInitializeSession"): without Mono Windows Installer stops with 1603 and EA shows "error code:
+    /// INST-14-1603" (email, 19 Dec; reproduced, and with Mono the install finishes).
+    public var installerNeedsWineMono: Bool { self == .gog || self == .ea }
+
+    /// The store's app runs .NET programs of its own, so its environment needs Wine Mono too. Epic's launcher installs
+    /// Epic Online Services (which many of its games need) with Portal/Extras/EOS/InstallChainer.exe, a .NET 4 program:
+    /// without Mono its "Restart and Install" banner comes back every time and nothing is installed (18 Dec reports).
+    ///
+    /// Amazon Games runs "Amazon Games Services", a .NET program, beside its window: its installer otherwise tries to
+    /// install Microsoft's .NET Framework itself. With Mono it installs and reaches its sign-in page (19 Dec).
+    public var appNeedsWineMono: Bool { self == .epic || self == .amazon }
 
     /// How the installer runs: silently where the store supports it, else with its own windows.
     public var installerArguments: [String] {
         switch self {
         case .steam, .ubisoft: return ["/S"]
         case .epic: return ["/qb"]  // msiexec: progress only, no questions
-        case .ea, .gog, .battlenet: return []
+        // EA's installer otherwise ends by starting the EA app itself, before Alloy has added it: the person then has
+        // one EA app open that Alloy didn't start. The installer still shows its own pages.
+        case .ea: return ["EAX_LAUNCH_CLIENT=0"]
+        // Amazon's installer has no pages: it installs, then starts the app.
+        case .gog, .battlenet, .amazon: return []
         }
     }
 
-    /// True when the installer finishes by itself. The others end by starting the store app, so Alloy adds the
-    /// library entry as soon as the app is on disk instead of waiting.
-    public var installerExitsWhenDone: Bool { installerArguments.isEmpty == false }
+    /// True when the installer runs without showing pages to click through.
+    public var installerIsSilent: Bool { self == .steam || self == .ubisoft || self == .epic }
+
+    /// True when the installer finishes by itself. The others end by starting the store app or wait on a last page,
+    /// so Alloy adds the library entry as soon as the app is on disk instead of waiting.
+    public var installerExitsWhenDone: Bool { installerIsSilent }
 
     /// An address the store's app must reach to sign in. Used to tell a blocked network from a broken install.
     public var serviceURL: URL {
@@ -134,6 +203,7 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
         case .ubisoft: return URL(string: "https://public-ubiservices.ubi.com/")!
         case .gog: return URL(string: "https://auth.gog.com/")!
         case .battlenet: return URL(string: "https://account.battle.net/")!
+        case .amazon: return URL(string: "https://gaming.amazon.com/")!
         }
     }
 
@@ -149,7 +219,19 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
         case .ubisoft: return "Ubisoft games such as Assassin’s Creed. Experimental."
         case .gog: return "GOG games also come as offline installers on gog.com: add one with Install from Setup File or Package. Experimental."
         case .battlenet: return "Blizzard games such as Diablo and Overwatch. Experimental."
+        case .amazon: return "Amazon Games and the games Prime Gaming gives away. Experimental."
         }
+    }
+
+    /// Link schemes the store's website uses to hand a sign-in finished in the web browser back to the app. Battle.net's
+    /// "Continue with Google/Apple" opens the Mac's browser and ends with a `battlenet://` link; with nothing on the
+    /// Mac to open it, the app waited on "Use your browser to complete the login" forever (20 Dec).
+    public var returnLinkSchemes: [String] {
+        self == .battlenet ? ["battlenet", "blizzard"] : []
+    }
+
+    public static func store(forLinkScheme scheme: String) -> GameStore? {
+        allCases.first { $0.returnLinkSchemes.contains(scheme.lowercased()) }
     }
 
     /// The store whose app this library entry starts, if any.
@@ -175,9 +257,38 @@ public enum GameStore: String, CaseIterable, Codable, Sendable, Identifiable {
 /// Downloads a store's official installer and runs it in an environment.
 public enum StoreInstaller {
     public static func executable(of store: GameStore, in prefix: WinePrefix, fileManager: FileManager = .default) -> URL? {
-        store.executablePaths
-            .map { prefix.path.appendingPathComponent("drive_c").appendingPathComponent($0) }
+        let drive = prefix.path.appendingPathComponent("drive_c")
+        // A version folder first: while EA's installer runs, "EA Desktop\EA Desktop" can briefly be a real folder before
+        // it becomes the link, and an entry saved then pointed at a path that was gone a moment later (fresh install,
+        // 20 Dec: Alloy fixed it on Open, but asked "Run this Windows program?" again for the new path).
+        if let app = versionedExecutable(of: store, drive: drive, fileManager: fileManager) { return app }
+        return store.executablePaths.map({ drive.appendingPathComponent($0) }).first(where: { fileManager.fileExists(atPath: $0.path) })
+    }
+
+    /// The EA app installs into "EA Desktop\<version>\EA Desktop" and makes "EA Desktop\EA Desktop" a Windows symbolic
+    /// link to it. Wine keeps such a link as a folder only Windows programs can follow (its name ends in "?" on disk),
+    /// so the usual path isn't there for Alloy: a finished install was called "not found" (19 Dec). The newest version
+    /// folder that holds the program is the app.
+    static func versionedExecutable(of store: GameStore, drive: URL, fileManager: FileManager = .default) -> URL? {
+        guard let layout = store.versionedLayout else { return nil }
+        let root = drive.appendingPathComponent(layout.root)
+        let versions = ((try? fileManager.contentsOfDirectory(atPath: root.path)) ?? [])
+            .filter { $0.first?.isNumber == true }
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+        return versions.map { root.appendingPathComponent($0).appendingPathComponent(layout.program) }
             .first { fileManager.fileExists(atPath: $0.path) }
+    }
+
+    /// Where the store's app is now, for a library entry whose program is gone from where it was installed: the store's
+    /// own update moved it (GOG Galaxy 2.1 and Epic's launcher 20.x moved from Program Files (x86) to Program Files).
+    /// Nil while the entry's program is still there (it is never swapped for another copy), when the entry isn't a
+    /// store's app inside this environment, or when the store's app isn't anywhere Alloy knows.
+    public static func movedStoreApp(for game: Game, in prefix: WinePrefix, fileManager: FileManager = .default) -> URL? {
+        guard let store = GameStore.store(for: game), !fileManager.fileExists(atPath: game.executableURL.path) else { return nil }
+        let drive = prefix.path.appendingPathComponent("drive_c").standardizedFileURL.path + "/"
+        guard game.executableURL.standardizedFileURL.path.hasPrefix(drive),
+              let app = executable(of: store, in: prefix, fileManager: fileManager) else { return nil }
+        return app
     }
 
     /// The installer as a game, so it gets the environment's runtime and settings. An `.msi` runs through the
@@ -234,6 +345,7 @@ public enum StoreInstaller {
     /// Sets up the environment, downloads the installer, runs it and returns the library entry.
     public static func install(_ store: GameStore, into prefix: WinePrefix, runtime: WineRuntime, backend: WineBackend,
                                graphics: GraphicsConfiguration, installer: URL, logs: Logs? = nil,
+                               appStartedByInstaller: (@Sendable () -> Void)? = nil,
                                progress: @Sendable (String) -> Void) async throws -> Game {
         progress("Setting up the \(prefix.name) environment…")
         if !prefix.isInitialized() {
@@ -259,7 +371,7 @@ public enum StoreInstaller {
         } catch {
             throw AlloyError.downloadFailed("Could not download \(store.displayName): \(error.localizedDescription) If this network blocks game stores or inspects HTTPS, try another network.")
         }
-        if store.installerNeedsWineMono, !WineMono.isInstalled(in: prefix) {
+        if store.installerNeedsWineMono || store.appNeedsWineMono, !WineMono.isInstalled(in: prefix) {
             try await WineMono.install(into: prefix, runtime: runtime, backend: backend,
                                        downloads: installer.deletingLastPathComponent().appendingPathComponent("wine-mono"), progress: progress)
         }
@@ -268,7 +380,16 @@ public enum StoreInstaller {
             try await WineGecko.install(for: machine, into: prefix, runtime: runtime, backend: backend,
                                         downloads: installer.deletingLastPathComponent().appendingPathComponent("gecko"), progress: progress)
         }
-        progress(store.installerArguments.isEmpty ? "Follow the \(store.displayName) installer’s steps…" : "Installing \(store.displayName)…")
+        // Microsoft's Visual C++ runtime, 64- and 32-bit, before the store goes in, as CrossOver's set-up for every
+        // store does: the stores' apps and helpers import it and not every installer brings its own. A network that
+        // can't reach Microsoft doesn't stop the store from being installed.
+        if VisualCppRuntime.canInstall(in: prefix),
+           VisualCppRuntime.Architecture.allCases.contains(where: { VisualCppRuntime.installedVersion($0, in: prefix) == nil }) {
+            _ = try? await VisualCppRuntime.install(into: prefix, runtime: runtime, backend: backend,
+                                                    downloads: ComponentDownloads.folder(for: .visualCpp, in: installer.deletingLastPathComponent()),
+                                                    progress: progress)
+        }
+        progress(store.installerIsSilent ? "Installing \(store.displayName)…" : "Follow the \(store.displayName) installer’s steps…")
         let setup = installerGame(store, installer: installer, prefix: prefix, graphics: graphics)
         let run = LaunchSession(command: try backend.launchCommand(for: setup, prefix: prefix, runtime: runtime, options: LaunchOptions()),
                                 logFile: logs?.installer)
@@ -285,7 +406,60 @@ public enum StoreInstaller {
         guard let app = found else {
             throw AlloyError.launchFailed("The \(store.displayName) installer finished but its app was not found in \(prefix.name).")
         }
+        if !store.installerExitsWhenDone,
+           await endAppStartedByInstaller(app: app, in: prefix, while: run, besides: before, backend: backend, runtime: runtime) {
+            appStartedByInstaller?()
+        }
         return libraryEntry(store, executable: app, prefix: prefix, graphics: graphics)
+    }
+
+    /// Some installers end by starting the store's app themselves (Amazon's always does; GOG's last page offers to).
+    /// That copy runs without Alloy: nothing of it is logged, Alloy shows the store as not running, and Amazon's
+    /// sign-in page died in it after "Continue" (the same sign-in works when Alloy starts the app). Once the
+    /// installer's own programs have gone, a copy of the app it left running is ended, and true is returned so the
+    /// caller opens the store through Alloy. Waits while an installer still shows pages (up to 30 minutes).
+    static func endAppStartedByInstaller(app: URL, in prefix: WinePrefix, while run: LaunchSession, besides before: Set<String>,
+                                         backend: WineBackend, runtime: WineRuntime) async -> Bool {
+        let folder = appFolderKey(app)
+        let deadline = Date().addingTimeInterval(1800)
+        var quiet = 0
+        while Date() < deadline {
+            let processes = WindowsProcesses.list(in: prefix.path)
+            let split = splitAppAndInstaller(processes, appFolder: folder, besides: before)
+            // The session counts as running while anything it started runs, the store's app included, so the
+            // installer is judged by its own program having ended.
+            let installerEnded = !run.state.isRunning || run.launcherHasExited
+            if installerEnded && !split.installerRunning { quiet += 1 } else { quiet = 0 }
+            if quiet >= 2 {
+                guard split.appRunning else { return false }
+                let stop = LaunchSession(command: backend.stopPrefixCommand(prefix: prefix, runtime: runtime), logFile: nil)
+                guard (try? stop.start()) != nil else { return false }
+                _ = await Task.detached { stop.waitUntilExit(timeout: 30) }.value
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        return false
+    }
+
+    /// The app's folder as it appears in a process's path: its last two folders, lowercased
+    /// (`…/amazon games/app/`), so the app's helpers in subfolders count as the app.
+    static func appFolderKey(_ app: URL) -> String {
+        app.deletingLastPathComponent().pathComponents.suffix(2).joined(separator: "/").lowercased() + "/"
+    }
+
+    /// Whether the store's app (anything run from its folder) and whether an installer (any other program that is
+    /// neither Wine's own nor already running before the installer started) are running.
+    static func splitAppAndInstaller(_ processes: [WindowsProcesses.Process], appFolder: String, besides before: Set<String>)
+        -> (appRunning: Bool, installerRunning: Bool) {
+        var app = false, installer = false
+        for process in processes {
+            if process.path.contains(appFolder) { app = true; continue }
+            if WineProcesses.wineSystem.contains(process.program) || process.program.hasPrefix("wine")
+                || before.contains(process.program) { continue }
+            installer = true
+        }
+        return (app, installer)
     }
 
     /// Waits until the store's app is on disk and has stopped growing, or the installer ends without it.
@@ -519,11 +693,47 @@ public enum SteamLibrary {
         return i + 2 < parts.count && parts[i + 1] == "common"
     }
 
+    /// For a game's program inside the library of a Steam that is installed right there (`steam.exe` beside
+    /// `steamapps`, as in Alloy's own Steam environment): that Steam's program and the game's number, read from the
+    /// `appmanifest` whose folder is the game's. Nil in a library folder with no Steam of its own (an external drive).
+    ///
+    /// The Last of Us Part I, 18 Dec: installed by Alloy's Steam, then added again by its program, it closed after
+    /// 2 seconds three times in a row, and the advice was to install Steam, which was already there.
+    public static func steamEntry(forProgram program: URL, fileManager: FileManager = .default) -> (steam: URL, appID: String)? {
+        let parts = program.standardizedFileURL.pathComponents
+        guard let i = parts.firstIndex(where: { $0.lowercased() == "steamapps" }), i >= 1, i + 3 < parts.count,
+              parts[i + 1].lowercased() == "common" else { return nil }
+        let root = parts[..<i].reduce(URL(fileURLWithPath: "/")) { $1 == "/" ? $0 : $0.appendingPathComponent($1) }
+        guard let steamName = ((try? fileManager.contentsOfDirectory(atPath: root.path)) ?? []).first(where: { $0.lowercased() == "steam.exe" }) else { return nil }
+        let apps = root.appendingPathComponent(parts[i])
+        let folder = parts[i + 2].lowercased()
+        for name in ((try? fileManager.contentsOfDirectory(atPath: apps.path)) ?? []).sorted()
+        where name.hasPrefix("appmanifest_") && name.hasSuffix(".acf") {
+            guard let text = try? String(contentsOf: apps.appendingPathComponent(name), encoding: .utf8) else { continue }
+            let values = StoreLibraryScanner.vdfValues(text)
+            if values["installdir"]?.lowercased() == folder, let id = values["appid"], !id.isEmpty, id.allSatisfy(\.isNumber) {
+                return (root.appendingPathComponent(steamName), id)
+            }
+        }
+        return nil
+    }
+
     /// A program outside a Steam library that links to Steam's library (steam_api.dll): a Steam game copied elsewhere.
     /// Many such games close at start without Steam; some (no copy protection) still run.
     public static func linksToSteam(_ url: URL) -> Bool {
         guard let dlls = PEImports.dlls(of: url) else { return false }
         return dlls.contains("steam_api64.dll") || dlls.contains("steam_api.dll")
+    }
+
+    /// A game installed from GOG: its folder (the program's, or up to two above it) holds GOG's "goggame-<id>.info".
+    public static func isGOGCopy(_ url: URL, fileManager: FileManager = .default) -> Bool {
+        var folder = url.deletingLastPathComponent()
+        for _ in 0..<3 {
+            let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
+            if names.contains(where: { $0.lowercased().hasPrefix("goggame-") && $0.lowercased().hasSuffix(".info") }) { return true }
+            folder = folder.deletingLastPathComponent()
+        }
+        return false
     }
 
     /// The game is inside a CrossOver bottle, where Alloy can't use CrossOver's Steam.
@@ -579,4 +789,23 @@ public enum BattleNetGame {
         }
         return false
     }
+}
+
+
+/// A store's link (see `GameStore.returnLinkSchemes`) that Alloy passes to the store's environment, where Wine opens
+/// it as Windows would: with the program the store registered for it.
+public enum StoreReturnLink {
+    /// The store and the link to pass, or nil when it isn't a store link Alloy passes on. Links with spaces, quotes or
+    /// control characters are refused: a store's own links have none, and they could split the Windows command line.
+    public static func handOff(_ url: URL) -> (store: GameStore, link: String)? {
+        guard let scheme = url.scheme, let store = GameStore.store(forLinkScheme: scheme) else { return nil }
+        let link = url.absoluteString
+        guard link.utf8.count <= 8192,
+              !link.unicodeScalars.contains(where: { $0.value < 0x21 || $0.value == 0x7f || $0 == "\"" || $0 == "`" })
+        else { return nil }
+        return (store, link)
+    }
+
+    /// Wine's `start`, which opens a link with the program registered for its scheme in that environment.
+    public static func wineArguments(for link: String) -> [String] { ["start", link] }
 }

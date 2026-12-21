@@ -34,7 +34,7 @@ struct SettingsView: View {
                             Text("Best for each game (recommended)").tag(String?.none)
                             ForEach(model.runtimes) { Text($0.displayName).tag(String?.some($0.id)) }
                         }
-                        Text("The engine runs the Windows game. Left on Best, Alloy picks the engine with the fastest graphics path for each game it adds. A game's own page can still move it to another engine.")
+                        Text("The engine runs the Windows game. Left on Best, Alloy picks the engine with the fastest graphics path for each game it adds. Pick an engine and every new game goes on it, with the best graphics path it has. A game's own page can still move it to another engine.")
                             .caption()
                         GlassPicker("Log detail", selection: $draft.logLevel) {
                             ForEach(LogLevel.allCases, id: \.self) { Text($0.displayName).tag($0) }
@@ -71,7 +71,7 @@ struct SettingsView: View {
                 }
                 Panel("Game reports") {
                     Toggle("Ask whether a game worked well after you play it", isOn: $draft.askHowGamesRan)
-                    Text("When a game closes, Alloy asks once per game (and again after its engine or graphics change). If you answer, the game's name, your answer and what you write are sent to Flake to find which games need fixing. Nothing at all is sent if you choose Not Now.")
+                    Text("When a game closes, Alloy asks once per game (and again after its engine or graphics change). If you answer, the game's name, your answer, Alloy's version, the engine's name and what you write are sent to Flake to find which games need fixing. Flake can answer a No under Messages. Nothing at all is sent if you choose Not Now.")
                         .caption()
                     Toggle("Send diagnostics when a game doesn't run well", isOn: $draft.sendDiagnosticsWhenGamesRunBadly)
                         .disabled(!draft.askHowGamesRan)
@@ -123,10 +123,22 @@ struct SettingsView: View {
                                 .caption()
                         }
                     }
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Game engine")
+                            Text(model.engineLocationSummary).font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if model.engineIsMoved {
+                            Button("Move Back to This Mac") { model.planEngineMove(to: nil) }.disabled(model.engineMove != nil)
+                        }
+                        Button("Change…") { model.chooseEngineFolder() }.disabled(model.engineMove != nil)
+                    }
+                    EngineMoveProgress()
                     locationRow("DXVK-macOS build (optional)", draft.dxvkLocation?.path ?? "Not set") {
                         if let dir = AppModel.chooseFolder(prompt: "Use This DXVK Folder") { draft.dxvkLocation = dir }
                     }
-                    Text("Library file: the list of your games; changing it doesn't move the list. Environment storage: where each game's Windows files and saves are kept, along with the games Steam or Epic installed. Choosing another folder, such as one on an external SSD, moves them all there: Alloy copies them, checks the copy, then removes them from here. The drive needs to be APFS or Mac OS Extended, and connected while you play. DXVK is an optional Vulkan graphics path for a few older games; point this at a DXVK-macOS build you downloaded and Alloy adds it to a game when you choose DXVK on its page.")
+                    Text("Game engine: Alloy's own engine files, about 1 GB; on another drive, that drive must be connected for any game to start. Alloy checks a drive's speed before it moves anything there. Library file: the list of your games; changing it doesn't move the list. Environment storage: where each game's Windows files and saves are kept, along with the games Steam or Epic installed. Choosing another folder, such as one on an external SSD, moves them all there: Alloy copies them, checks the copy, then removes them from here. The drive needs to be APFS or Mac OS Extended, and connected while you play. DXVK is an optional Vulkan graphics path for a few older games; point this at a DXVK-macOS build you downloaded and Alloy adds it to a game when you choose DXVK on its page.")
                         .caption()
                 }
                 Panel("Custom Wine installs") {
@@ -197,6 +209,7 @@ struct SettingsView: View {
             draft = draft.following(live, from: base)
             base = live
         }
+        .modifier(EngineMoveQuestion())
         .confirmationDialog(model.environmentMove.map { "Move \($0.count == 1 ? "1 environment" : "\($0.count) environments") (\(ByteCountFormatter.string(fromByteCount: $0.needed, countStyle: .file))) to \($0.diskName)?" } ?? "",
                             isPresented: Binding(get: { model.environmentMove != nil && model.environmentMove?.copied == nil },
                                                  set: { if !$0, model.environmentMove?.copied == nil { model.environmentMove = nil } }),
@@ -204,7 +217,7 @@ struct SettingsView: View {
             Button("Move") { model.moveEnvironments() }
             Button("Cancel", role: .cancel) { model.environmentMove = nil }
         } message: {
-            Text("Each game's Windows files, saves and the games Steam or Epic installed go to “\(LogRedactor.redact(model.environmentMove?.destination.path ?? ""))”. Alloy copies everything, checks it, then removes the originals from here. Quit games and Steam first, and keep the drive connected while you play.")
+            Text((model.environmentMove?.warning.map { $0 + "\n\n" } ?? "") + "Each game's Windows files, saves and the games Steam or Epic installed go to “\(LogRedactor.redact(model.environmentMove?.destination.path ?? ""))”. Alloy copies everything, checks it, then removes the originals from here. Quit games and Steam first, and keep the drive connected while you play.")
         }
     }
 
@@ -244,14 +257,13 @@ struct SettingsView: View {
 private struct AdvancedDiagnosticsSetting: View {
     @Binding var isOn: Bool
     @State private var confirming = false
-    @State private var understood = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle(AdvancedDiagnostics.title, isOn: Binding(
                 get: { isOn },
                 // Switching it on only opens the question; switching it off needs no question.
-                set: { if $0 { understood = false; confirming = true } else { isOn = false } }))
+                set: { if $0 { confirming = true } else { isOn = false } }))
             Text(AdvancedDiagnostics.summary).caption()
             if isOn {
                 VStack(alignment: .leading, spacing: 4) {
@@ -260,10 +272,22 @@ private struct AdvancedDiagnosticsSetting: View {
                 }
             }
         }
-        .sheet(isPresented: $confirming) { question }
+        .sheet(isPresented: $confirming) {
+            AdvancedDiagnosticsQuestion(takesEffect: "It takes effect when you save the settings. You can turn it off here at any time.",
+                                        keepOff: { confirming = false }, turnOn: { isOn = true; confirming = false })
+        }
     }
+}
 
-    private var question: some View {
+/// The question in front of "Send advanced diagnostics": what it does, the warning, and a tick before Turn On. The
+/// switch is turned on only through this, wherever it is shown (Settings, or a box in a conversation with Flake).
+struct AdvancedDiagnosticsQuestion: View {
+    let takesEffect: String
+    let keepOff: () -> Void
+    let turnOn: () -> Void
+    @State private var understood = false
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(AdvancedDiagnostics.confirmTitle).font(.title3.bold())
             // The warning first, where it can't be missed.
@@ -298,19 +322,19 @@ private struct AdvancedDiagnosticsSetting: View {
             Toggle(AdvancedDiagnostics.confirmTick, isOn: $understood).toggleStyle(.checkbox)
                 .padding(.top, 4)
             HStack {
-                Text("It takes effect when you save the settings. You can turn it off here at any time.")
+                Text(takesEffect)
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 16)
                 // Return and Escape both leave it off: only a click on Turn On, after the tick, turns it on.
-                Button("Keep It Off") { confirming = false }
+                Button("Keep It Off") { keepOff() }
                     .keyboardShortcut(.defaultAction).primaryAction()
-                Button("Turn On") { isOn = true; confirming = false }
+                Button("Turn On") { turnOn() }
                     .secondaryAction().disabled(!understood)
             }
             .padding(.top, 4)
         }
         .padding(26)
         .frame(width: 640)
-        .onExitCommand { confirming = false }
+        .onExitCommand { keepOff() }
     }
 }

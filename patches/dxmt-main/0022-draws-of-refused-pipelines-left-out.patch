@@ -1,0 +1,299 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: draws and dispatches whose pipeline Metal refused are left out.
+
+When Metal refuses a pipeline ("Failed to create PSO" in the log), DXMT set no pipeline but still encoded the draws
+that use it. Metal then drew them with the pass's previous pipeline: another draw's shaders on this draw's vertices and
+resources (stray shapes and colours in games). When the refused draw came first in its pass, there was no pipeline at
+all, and the draws after it in the pass were lost too, working ones included. A refused tessellation pipeline also left
+its threads per patch at 0, which the tessellation draws divide by.
+
+Each render and compute pass now remembers that the game's current pipeline was refused, and every draw kind (direct,
+indexed, instanced, indirect, geometry and tessellation) and both dispatches are left out until a pipeline that works
+is set. The log says so once. Occlusion queries count nothing for the draws left out.
+
+Tested with Tests/engine/refusedpso.cpp (in the Alloy repository), 64- and 32-bit: before, the refused draws after a
+green draw came out green, and the draws after a refused first draw were all missing; after, the refused draws are left
+out and every other draw is drawn.
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index d2ef5d4..d5b410c 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -20,6 +20,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include <atomic>
+ #include "Metal.hpp"
+ #include "d3d11_annotation.hpp"
+ #include "d3d11_context.hpp"
+@@ -46,6 +47,16 @@ namespace dxmt {
+ 
+ template<typename Object> Rc<Object> forward_rc(Rc<Object>& obj);
+ 
++// Metal refused a pipeline the game draws or dispatches with: what follows in the pass with it is left out until a
++// pipeline that works is set (Direct3D would have run the game's own shaders; Metal ran the previous pipeline's).
++inline void
++LeaveOutWorkOfRefusedPipeline(bool &refused) {
++  refused = 1;
++  static std::atomic_flag logged = ATOMIC_FLAG_INIT;
++  if (!logged.test_and_set())
++    WARN("Draws and dispatches whose pipeline Metal refused are left out");
++}
++
+ inline bool
+ to_metal_primitive_type(D3D11_PRIMITIVE_TOPOLOGY topo, WMTPrimitiveType& primitive, uint32_t& control_point_num) {
+   control_point_num = 0;
+@@ -1311,6 +1322,8 @@ public:
+       return TessellationDraw(ControlPointCount, VertexCount, 1, StartVertexLocation, 0);
+     }
+     EmitOP([Primitive, StartVertexLocation, VertexCount](ArgumentEncodingContext& enc) {
++      if (enc.currentRenderPipelineRefused())
++        return;
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw>();
+@@ -1349,6 +1362,8 @@ public:
+         state_.InputAssembler.IndexBufferOffset +
+         StartIndexLocation * (state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? 4 : 2);
+     EmitOP([IndexType, IndexBufferOffset, Primitive, IndexCount, BaseVertexLocation](ArgumentEncodingContext &enc) {
++      if (enc.currentRenderPipelineRefused())
++        return;
+       enc.bumpVisibilityResultOffset();
+       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+       enc.resolveRenderPassBarrier();
+@@ -1390,6 +1405,8 @@ public:
+     }
+     EmitOP([Primitive, StartVertexLocation, VertexCountPerInstance, InstanceCount,
+           StartInstanceLocation](ArgumentEncodingContext &enc) {
++      if (enc.currentRenderPipelineRefused())
++        return;
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw>();
+@@ -1437,6 +1454,8 @@ public:
+         StartIndexLocation * (state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? 4 : 2);
+     EmitOP([IndexType, IndexBufferOffset, Primitive, InstanceCount, BaseVertexLocation, StartInstanceLocation,
+           IndexCountPerInstance](ArgumentEncodingContext &enc) {
++      if (enc.currentRenderPipelineRefused())
++        return;
+       enc.bumpVisibilityResultOffset();
+       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+       enc.resolveRenderPassBarrier();
+@@ -1461,6 +1480,8 @@ public:
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=](ArgumentEncodingContext &enc) {
++      if (enc.currentRenderPipelineRefused())
++        return;
+       DXMT_DRAW_ARGUMENTS *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_ARGUMENTS>(draw_arguments_offset);
+       draw_argument->StartVertex = StartVertexLocation;
+       draw_argument->VertexCount = VertexCountPerInstance;
+@@ -1501,6 +1522,8 @@ public:
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=](ArgumentEncodingContext &enc) {
++      if (enc.currentRenderPipelineRefused())
++        return;
+       DXMT_DRAW_INDEXED_ARGUMENTS *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(draw_arguments_offset);
+       draw_argument->BaseVertex = BaseVertexLocation;
+       draw_argument->IndexCount = IndexCountPerInstance;
+@@ -1544,6 +1567,8 @@ public:
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=, topo = state_.InputAssembler.Topology](ArgumentEncodingContext &enc) {
++      if (enc.currentRenderPipelineRefused())
++        return;
+       DXMT_DRAW_ARGUMENTS *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_ARGUMENTS>(draw_arguments_offset);
+       draw_argument->StartVertex = StartVertexLocation;
+       draw_argument->VertexCount = VertexCountPerInstance;
+@@ -1578,6 +1603,8 @@ public:
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=, topo = state_.InputAssembler.Topology](ArgumentEncodingContext &enc) {
++      if (enc.currentRenderPipelineRefused())
++        return;
+       DXMT_DRAW_INDEXED_ARGUMENTS *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(draw_arguments_offset);
+       draw_argument->BaseVertex = BaseVertexLocation;
+       draw_argument->IndexCount = IndexCountPerInstance;
+@@ -1631,6 +1658,8 @@ public:
+     if (auto bindable = GetResourceCommon(pBufferForArgs)) {
+       EmitOP([IndexType, IndexBufferOffset, Primitive, ArgBuffer = bindable->buffer(),
+               AlignedByteOffsetForArgs](ArgumentEncodingContext &enc) {
++        if (enc.currentRenderPipelineRefused())
++          return;
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+             ArgBuffer, AlignedByteOffsetForArgs, sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), ResourceAccess::Read
+         );
+@@ -1669,6 +1698,8 @@ public:
+     }
+     if (auto bindable = GetResourceCommon(pBufferForArgs)) {
+       EmitOP([Primitive, ArgBuffer = bindable->buffer(), AlignedByteOffsetForArgs](ArgumentEncodingContext &enc) {
++        if (enc.currentRenderPipelineRefused())
++          return;
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+             ArgBuffer, AlignedByteOffsetForArgs, sizeof(DXMT_DRAW_ARGUMENTS), ResourceAccess::Read
+         );
+@@ -1690,6 +1721,8 @@ public:
+     auto max_object_threadgroups = max_object_threadgroups_;
+     if (auto bindable = GetResourceCommon(pBufferForArgs)) {
+       EmitOP([=, topo = state_.InputAssembler.Topology, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
++        if (enc.currentRenderPipelineRefused())
++          return;
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+             ArgBuffer, AlignedByteOffsetForArgs, sizeof(DXMT_DRAW_ARGUMENTS), ResourceAccess::Read
+         );
+@@ -1724,6 +1757,8 @@ public:
+ 
+     if (auto bindable = GetResourceCommon(pBufferForArgs)) {
+       EmitOP([=, topo = state_.InputAssembler.Topology, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
++        if (enc.currentRenderPipelineRefused())
++          return;
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+             ArgBuffer, AlignedByteOffsetForArgs, sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), ResourceAccess::Read
+         );
+@@ -1759,6 +1794,8 @@ public:
+     auto max_object_threadgroups = max_object_threadgroups_;
+     if (auto bindable = GetResourceCommon(pBufferForArgs)) {
+       EmitOP([=, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
++        if (enc.currentRenderPipelineRefused())
++          return;
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+             ArgBuffer, AlignedByteOffsetForArgs, sizeof(DXMT_DRAW_ARGUMENTS), ResourceAccess::Read
+         );
+@@ -1796,6 +1833,8 @@ public:
+ 
+     if (auto bindable = GetResourceCommon(pBufferForArgs)) {
+       EmitOP([=, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
++        if (enc.currentRenderPipelineRefused())
++          return;
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+             ArgBuffer, AlignedByteOffsetForArgs, sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), ResourceAccess::Read
+         );
+@@ -1843,6 +1882,8 @@ public:
+     if (!PreDispatch())
+       return;
+     EmitOP([ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ](ArgumentEncodingContext &enc) {
++      if (enc.currentComputePipelineRefused())
++        return;
+       enc.resolveComputePassBarrier();
+       auto &cmd = enc.encodeComputeCommand<wmtcmd_compute_dispatch>();
+       cmd.type = WMTComputeCommandDispatch;
+@@ -1859,6 +1900,8 @@ public:
+       return;
+     if (auto bindable = GetResourceCommon(pBufferForArgs)) {
+       EmitOP([AlignedByteOffsetForArgs, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
++        if (enc.currentComputePipelineRefused())
++          return;
+         auto [buffer, buffer_offset] = enc.access(ArgBuffer, AlignedByteOffsetForArgs, 12, ResourceAccess::Read);
+         enc.resolveComputePassBarrier();
+         auto &cmd = enc.encodeComputeCommand<wmtcmd_compute_dispatch_indirect>();
+@@ -4731,8 +4774,12 @@ public:
+       pso->GetPipeline(&GraphicsPipeline); // may block
+       enc.tess_num_output_control_point_element = GraphicsPipeline.NumControlPointOutputElement;
+       enc.tess_threads_per_patch = GraphicsPipeline.ThreadsPerPatch;
+-      if (!GraphicsPipeline.PipelineState)
++      if (!GraphicsPipeline.PipelineState) {
++        render_encoder->last_pso = {};
++        LeaveOutWorkOfRefusedPipeline(render_encoder->pso_refused);
+         return;
++      }
++      render_encoder->pso_refused = 0;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+       cmd.pso = GraphicsPipeline.PipelineState;
+@@ -4777,8 +4824,12 @@ public:
+       render_encoder->use_geometry = 1;
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+       pso->GetPipeline(&GraphicsPipeline); // may block
+-      if (!GraphicsPipeline.PipelineState)
++      if (!GraphicsPipeline.PipelineState) {
++        render_encoder->last_pso = {};
++        LeaveOutWorkOfRefusedPipeline(render_encoder->pso_refused);
+         return;
++      }
++      render_encoder->pso_refused = 0;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+       cmd.pso = GraphicsPipeline.PipelineState;
+@@ -4833,12 +4884,17 @@ public:
+     EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+       pso->GetPipeline(&GraphicsPipeline); // may block
+-      if (!GraphicsPipeline.PipelineState)
++      auto render_encoder = enc.currentRenderEncoder();
++      if (!GraphicsPipeline.PipelineState) {
++        render_encoder->last_pso = {};
++        LeaveOutWorkOfRefusedPipeline(render_encoder->pso_refused);
+         return;
++      }
++      render_encoder->pso_refused = 0;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+       cmd.pso = GraphicsPipeline.PipelineState;
+-      enc.currentRenderEncoder()->last_pso = GraphicsPipeline.PipelineState;
++      render_encoder->last_pso = GraphicsPipeline.PipelineState;
+     });
+ 
+     cmdbuf_state = CommandBufferState::RenderPipelineReady;
+@@ -4993,8 +5049,11 @@ public:
+                ArgumentEncodingContext &enc) {
+       MTL_COMPILED_COMPUTE_PIPELINE ComputePipeline;
+       pso->GetPipeline(&ComputePipeline); // may block
+-      if (!ComputePipeline.PipelineState)
++      if (!ComputePipeline.PipelineState) {
++        LeaveOutWorkOfRefusedPipeline(enc.currentComputeEncoder()->pso_refused);
+         return;
++      }
++      enc.currentComputeEncoder()->pso_refused = 0;
+       auto &cmd = enc.encodeComputeCommand<wmtcmd_compute_setpso>();
+       cmd.type = WMTComputeCommandSetPSO;
+       cmd.pso = ComputePipeline.PipelineState;
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index eabe872..e7addc8 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -210,6 +210,9 @@ struct RenderEncoderData : EncoderData {
+   bool use_emulated_so = 0;
+   TileBarrierPSOKey tile_barrier_pso_key = {};
+   WMT::RenderPipelineState last_pso = {};
++  // The game's last pipeline in this pass was refused by Metal: its draws are left out until a pipeline that works is
++  // set. Encoded anyway, Metal drew them with the previous pipeline's shaders, or with none.
++  bool pso_refused = 0;
+ };
+ 
+ struct ComputeEncoderData : EncoderData {
+@@ -218,6 +221,8 @@ struct ComputeEncoderData : EncoderData {
+   WMT::Buffer allocated_argbuf;
+   uint64_t allocated_argbuf_offset;
+   void *allocated_argbuf_mapping;
++  // The same for dispatches: the game's last compute pipeline in this pass was refused by Metal.
++  bool pso_refused = 0;
+ };
+ 
+ struct BlitEncoderData : EncoderData {
+@@ -715,6 +720,23 @@ public:
+     return static_cast<RenderEncoderData *>(encoder_current);
+   }
+ 
++  ComputeEncoderData *
++  currentComputeEncoder() {
++    assert(encoder_current && encoder_current->type == EncoderType::Compute);
++    return static_cast<ComputeEncoderData *>(encoder_current);
++  }
++
++  // Whether the game's pipeline in the current pass was refused by Metal, so its draws or dispatches are left out.
++  bool
++  currentRenderPipelineRefused() {
++    return currentRenderEncoder()->pso_refused;
++  }
++
++  bool
++  currentComputePipelineRefused() {
++    return currentComputeEncoder()->pso_refused;
++  }
++
+   void *
+   allocate_cpu_heap(size_t size, size_t alignment) {
+     assert(size < kEncodingContextCPUHeapSize);

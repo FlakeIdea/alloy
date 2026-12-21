@@ -1,0 +1,123 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: pixel inputs read as 0 only where the vertex shader writes nothing of the register.
+
+Patch 0015 retries a pipeline Metal refuses over pixel shader inputs the vertex shader doesn't write, with those
+registers reading 0. Metal names them by register, and it says the same for an output written with another type
+(uint written, float read), and two inputs can share one register (TEXCOORD0 in .xy, TEXCOORD1 in .zw), so a value
+the vertex shader does write could become 0. Each shader now keeps, per register, the components of its plain (not
+system-value) inputs and outputs, read from its signatures when it is made, and a register is read as 0 only when
+the vertex shader writes none of the components the pixel shader reads there. Otherwise the pipeline stays as it
+was before 0015 (refused), and the log says which registers were kept.
+
+Tested with Tests/engine/psinputs.cpp (in the Alloy repository): an input written as uint and read as float was
+drawn as 0 with 0015 alone; now it is left as before 0015. The unwritten inputs (Arctic Drive's user(reg6_0), and
+an input the vertex shader's position shares a register with) still read 0.
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/d3d11/d3d11_pipeline.cpp b/src/d3d11/d3d11_pipeline.cpp
+index c9f8d5a..44064d2 100644
+--- a/src/d3d11/d3d11_pipeline.cpp
++++ b/src/d3d11/d3d11_pipeline.cpp
+@@ -27,6 +27,7 @@ public:
+       unorm_output_reg_mask |= (uint32_t(IsUnorm8RenderTargetFormat(pDesc->ColorAttachmentFormats[i])) << i);
+     }
+ 
++    VertexShaderSource = pDesc->VertexShader;
+     if (pDesc->SOLayout) {
+       VertexShader =
+           pDesc->VertexShader->get_shader(ShaderVariantVertexStreamOutput{
+@@ -107,16 +108,25 @@ public:
+       // Alloy: Direct3D draws when the pixel shader reads an input the vertex shader doesn't write (it gets whatever
+       // is there, in practice 0); Metal refuses the pipeline and names those inputs, user(reg<n>_<component>). Try
+       // once more with them reading as 0 (Arctic Drive, report 466).
+-      uint32_t unwritten = 0;
++      uint32_t unwritten = 0, kept = 0;
+       if (PixelShader && !RetriedWithZeroInputs && message.find("not written by vertex shader") != std::string::npos) {
+         for (size_t at = message.find("user(reg"); at != std::string::npos; at = message.find("user(reg", at + 8)) {
+           unsigned reg = 0;
+           size_t digits = 0;
+           while (at + 8 + digits < message.size() && isdigit((unsigned char)message[at + 8 + digits]) && digits < 3)
+             reg = reg * 10 + (message[at + 8 + digits++] - '0');
+-          if (digits && reg < 32)
++          // Alloy: only a register the vertex shader writes nothing of. Metal says the same for an output written
++          // with another type, and two inputs can share a register (TEXCOORD0 in .xy, TEXCOORD1 in .zw): a written
++          // value must not become 0, so such a pipeline stays as it was.
++          if (digits && reg < 32 && VertexShaderSource &&
++              !(PixelShaderSource->user_input_components(reg) & VertexShaderSource->user_output_components(reg)))
+             unwritten |= 1u << reg;
++          else if (digits && reg < 32)
++            kept |= 1u << reg;
+         }
++        if (kept)
++          WARN("Pixel shader inputs the vertex shader writes in part or with another type (register mask ", kept,
++               "); not read as 0");
+       }
+       if (unwritten) {
+         RetriedWithZeroInputs = true;
+@@ -164,6 +174,7 @@ private:
+   std::atomic_bool ready_;
+   CompiledShader *VertexShader;
+   CompiledShader *PixelShader;
++  ManagedShader VertexShaderSource = nullptr;
+   ManagedShader PixelShaderSource = nullptr;
+   ShaderVariantPixel PixelVariant{};
+   bool RetriedWithZeroInputs = false;
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index 8b3b716..782856a 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -7,6 +7,7 @@
+ #include "dxmt_tasks.hpp"
+ #include "log/log.hpp"
+ #include "sha1/sha1_util.hpp"
++#include "DXBCParser/DXBCUtils.h"
+ #include "../d3d10/d3d10_shader.hpp"
+ #include "../d3d10/d3d10_input_layout.hpp"
+ #include <cstring>
+@@ -128,6 +129,23 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       return c.first->second.get();
+     }
+     virtual const Sha1Digest &sha1() { return sha1_; };
++    uint8_t user_inputs_[32] = {};
++    uint8_t user_outputs_[32] = {};
++    virtual uint8_t user_input_components(unsigned reg) final { return reg < 32 ? user_inputs_[reg] : 0; }
++    virtual uint8_t user_output_components(unsigned reg) final { return reg < 32 ? user_outputs_[reg] : 0; }
++    void read_signatures(const void *bytecode) {
++      using namespace microsoft;
++      const D3D11_SIGNATURE_PARAMETER *params;
++      CSignatureParser inputs, outputs;
++      if (SUCCEEDED(DXBCGetInputSignature(bytecode, &inputs)))
++        for (UINT i = 0, n = inputs.GetParameters(&params); i < n; i++)
++          if (params[i].SystemValue == D3D10_SB_NAME_UNDEFINED && params[i].Register < 32)
++            user_inputs_[params[i].Register] |= params[i].Mask & 0xf;
++      if (SUCCEEDED(DXBCGetOutputSignature(bytecode, &outputs)))
++        for (UINT i = 0, n = outputs.GetParameters(&params); i < n; i++)
++          if (params[i].SystemValue == D3D10_SB_NAME_UNDEFINED && params[i].Register < 32)
++            user_outputs_[params[i].Register] |= params[i].Mask & 0xf;
++    }
+ 
+ #ifdef DXMT_DEBUG
+     void *bytecode;
+@@ -239,6 +257,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       return nullptr;
+     }
+     auto shader = std::make_unique<CachedSM50Shader>(this, sm50, sha1, reflection);
++    shader->read_signatures(pBytecode);
+     {
+       std::unique_lock<std::shared_mutex> lock(mutex_shares);
+       auto result = shaders_.find(sha1);
+diff --git a/src/d3d11/d3d11_shader.hpp b/src/d3d11/d3d11_shader.hpp
+index 76a16f7..44d7436 100644
+--- a/src/d3d11/d3d11_shader.hpp
++++ b/src/d3d11/d3d11_shader.hpp
+@@ -222,6 +222,10 @@ public:
+   virtual MTL_SM50_SHADER_ARGUMENT *arguments_info() = 0;
+   virtual CompiledShader *get_shader(ShaderVariant variant) = 0;
+   virtual const Sha1Digest& sha1() = 0;
++  // Alloy: per register, the components of the signature's plain (not SV_) inputs or outputs, bit n for component
++  // n. Tells which pixel shader inputs a vertex shader writes when Metal refuses a pipeline over them.
++  virtual uint8_t user_input_components(unsigned reg) = 0;
++  virtual uint8_t user_output_components(unsigned reg) = 0;
+   virtual void dump() = 0;
+ 
+   virtual WMT::Reference<WMT::DispatchData> find_cached_variant(Sha1Digest &key) = 0;

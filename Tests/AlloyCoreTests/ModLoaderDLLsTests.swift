@@ -53,4 +53,18 @@ import Testing
             .environment["WINEDLLOVERRIDES"]).split(separator: ";").map(String.init)
         #expect(try #require(own.firstIndex(of: "version=b")) > (try #require(own.firstIndex(of: "version,winmm=n,b"))))
     }
+
+    /// Turned off for a game (after such a file stopped it at start): Wine's own copies again, and the log says why.
+    @Test func withTheSwitchOffTheFilesAreLeftOutAndTheLogSaysSo() throws {
+        let dir = TempDir()
+        let backend = WineBackend()
+        var game = makeGame(in: dir)
+        dir.write("Game/winmm.dll", PEFixture.make(dll: true))
+        game.loadsFolderModFiles = false
+        let command = try backend.launchCommand(for: game, prefix: makeInitializedPrefix(in: dir), runtime: makeFakeRuntime(in: dir), options: LaunchOptions())
+        #expect(command.environment["WINEDLLOVERRIDES"]?.contains("winmm=n,b") != true)
+        #expect(command.notes.contains { $0.contains("winmm.dll: not loaded") })
+        #expect(ModLoaderDLLs.loaded(in: command.notes.joined(separator: "\n")).isEmpty)
+        #expect(ModLoaderDLLs.present(beside: game.executableURL) == ["winmm.dll"])
+    }
 }

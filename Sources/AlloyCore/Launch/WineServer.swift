@@ -46,6 +46,18 @@ public enum WineServer {
         return .running(msync: found || (lock.l_pid > 0 && environmentHasMSync(pid: lock.l_pid)))
     }
 
+    /// Waits until the environment's wineserver has stopped (it stops about three seconds after its last program), at
+    /// most `timeout` seconds. True when it has.
+    @discardableResult
+    public static func waitUntilStopped(_ prefix: WinePrefix, timeout: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if state(of: prefix) == .stopped { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return state(of: prefix) == .stopped
+    }
+
     /// Whether a process of this user was started with WINEMSYNC set (and not to 0), read from its arguments and
     /// environment (KERN_PROCARGS2: argc, the executable path, the arguments, then the environment).
     static func environmentHasMSync(pid: pid_t) -> Bool {

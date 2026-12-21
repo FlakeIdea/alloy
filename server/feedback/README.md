@@ -25,12 +25,48 @@ Since Alloy 2.0 the same Worker also takes two more things, both described in Al
   1,800,000 bytes, where an ordinary report stops at 450,000 characters. The Worker stores all of it and marks it
   Advanced on the admin page. Its email carries only the first 60,000 characters and says the full report is on the
   admin page, so the mailbox doesn't fill up.
+- **Who sent it** (Alloy 3.1). An answer and a diagnostics report carry `"sentBy": "automatic"` when Alloy sent it by
+  itself (diagnostics after the player said a game ran badly with "Send diagnostics when games run badly" on, after a
+  checked test run, or after the run the player agreed to on a card; the "[Follow-up]" note when the player used a
+  suggestion) and `"sentBy": "player"` when the player answered or clicked to send. It says nothing about the player.
+  The Worker keeps it in a `sent_by` column of `reports` and `diagnostics`, added the first time it is needed. Rows
+  from older Alloy versions keep `sent_by` empty; the admin page works them out from the words Alloy itself wrote
+  (diagnostics notes that begin "Sent automatically:", "Sent by itself after a checked test run" or "Sent after the
+  first run with the change Flake suggested", answers that begin "[Follow-up]"), which have always been those.
 - **Replies** (Alloy 2.1). A report from Alloy 2.1 or later carries a random key that only that Mac keeps; the Worker
   stores the key's SHA-256 hash in `threads`. On the admin page, open a report and write a reply under "Conversation
   in their Alloy". Their Alloy asks for replies (`POST /api/feedback/replies` with the report's number and key) when
   it opens and every 3 hours while a conversation is open, shows them under Messages, and can answer
   (`POST /api/feedback/replies/send`). "They replied" in the Replies column means the player wrote last. Reports from
   older Alloy versions have no key and can't be answered in Alloy. Deleting a report deletes its conversation.
+- **Messages** (Alloy 3.0.3). Three kinds of conversation show under Messages in a person's Alloy, and in one list
+  on the admin page's Messages tab: a diagnostics report (as above), an answer that a game didn't work (a "no" now
+  carries a reply key too), and a message the person wrote to Flake themself (`POST /api/feedback/chats`). The last
+  two live in `chats` and `chat_messages`, made the first time they are needed. Alloy asks for replies every two
+  minutes while a conversation is fresh, every twenty seconds while Messages is open, and never while a game runs.
+- **Boxes.** A reply can carry a box (`card`): show a switch, switch engine, recommended settings, ask for
+  diagnostics, update. Alloy 3.0.3 and later draw it with buttons, decide themselves what a box may do, and show what
+  would change first; older Alloys show only the text, so always send text that makes sense alone ("Write the text
+  for me" does that). When someone uses or undoes a box, their Alloy adds a line saying so.
+- **Automatic reply.** Settings tab: say which Alloy is the newest and turn the reply on. A report sent from an older
+  Alloy is then answered at once, marked as automatic, with an Update button. **Set the newest version at each
+  release**, or people on the new version get told to update to it.
+- **Game reports filters** (Alloy 3.0.3). Each answer now carries Alloy's version and the engine's name, and the
+  Game reports tab filters by them, by date and by "with a review". "Download the didn't work answers" gives one file
+  of every "no" the filters leave, grouped by game. Answers from older Alloys have neither and show as "Before 3.0.3".
+- **Personal details removed on the server** (with Alloy 3.1). Alloy 3.1 removes personal details before it sends;
+  older Alloys left some in (the computer's name in Unreal crash logs, Unreal's machine, sign-in and crash IDs,
+  external drives' names, Epic sign-ins). So the Worker runs `redact()` in `worker.js` over every diagnostics report
+  (`note`, `body`) and every review before it stores or emails it, whichever Alloy sent it. It follows Alloy's
+  `LogRedactor`: home folders become `~` (Wine's `C:\users\<user>`), drive names `/Volumes/<drive>`, labelled computer
+  and user names (`LogInit: Computer:`, `ComputerName=`, `UserName=`, `-epicusername=`, Unreal's crash XML), login,
+  account, machine and crash IDs, Unreal crash folders' IDs, macOS's Mac names (`Sams-MacBook-Pro.local`, "Sam's
+  MacBook Air") `<computer>`, e-mail addresses (not @flake.co.in) `<email>`, SteamID64s, and anything written as a
+  password, token, key or session ID `<redacted>`. A game's name (`game`) is never touched, and running it twice
+  changes nothing more. Player messages under Messages are stored as typed (Alloy 3.1 redacts them on the Mac).
+  For reports stored before this, see "Remove personal details" under The admin page.
+- **Notice views.** The site posts the notices it showed (`POST /api/feedback/notices/views`), once per visit; the
+  board and the admin page show the count. No visitor is identified or stored: it is a counter per notice.
 
 The same Worker also serves two things on flake.co.in itself, described in the site's privacy page:
 
@@ -96,6 +132,18 @@ as the user name and the token as the password. Scripts can send `Authorization:
 - Click a game's name to read one report, answer it, download it or delete it.
 - A report sent with advanced diagnostics has an **Advanced** label beside the game's name, in the report's title and
   in the downloads. Type `advanced` in the search to see only those.
+- The **Sent** column says **Automatic** for a report Alloy sent by itself and **Player** for one the player chose to
+  send; the "Every sender" menu filters by it and counts each kind. A report from before Alloy 3.1 is worked out from
+  the words Alloy wrote, and its label says so on hover. **Game reports** has the same column and menu: "Sent by the
+  player" leaves out Alloy's follow-up notes, so the numbers and the by-game table count only the players' answers.
+
+**Settings › Remove personal details from stored reports** runs the same `redact()` over the reports already
+stored: diagnostics (`note`, `body`) and Game reports' reviews. The card says what it does; the button asks once more
+("Sure? Click again to start"). The page then calls `POST /api/feedback/privacy/redact` with `{table, after}` until
+it answers `done`, a batch at a time (at most 200 rows, about 1,000,000 characters and 25 changed rows a request, so it
+fits a Worker's CPU time and D1's queries per request) and at the page's usual 15 requests a minute, and ends with
+"Done. Diagnostics: X of Y changed. Game reports: X of Y changed." It only writes rows whose text changes and never
+deletes one. It is safe to run again (it then changes 0), and if it stops halfway, running it again finishes the job.
 
 **Supporters** is headed "People to tell when donations open": how many people left their address on the Support us
 page, and each address with the date. **Copy all addresses** puts them on the clipboard with commas between them,
@@ -131,7 +179,7 @@ node server/feedback/embed-admin.mjs
    everything after it.) `/tables` should list `reports`, `usage`, `diagnostics`, `threads`, `messages`, `notices`,
    `intake` and `supporters`. Already set up before? There is nothing to do: the Worker makes the tables it finds
    missing (`notices`, `intake`, `supporters`) and adds the columns that came later (`diagnostics.advanced`,
-   `intake.signups`) the first time it needs them. Pasting the line again does no harm, but it only adds missing
+   `intake.signups`, `reports.sent_by`, `diagnostics.sent_by`) the first time it needs them. Pasting the line again does no harm, but it only adds missing
    tables, never a column to a table that is already there. The `reports` table holds `id`, `created_at` (UTC, ISO 8601), `game`, `worked` (1 or 0) and
    `review` (only when `worked` is 0). `usage` holds one total per day, kind and Alloy version; `diagnostics` holds the
    reports people sent.

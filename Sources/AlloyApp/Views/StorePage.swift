@@ -96,7 +96,7 @@ struct StoreHero<Controls: View>: View {
             } else {
                 CoverArtView(images: model.cover(for: game), name: game.name, isStore: true)
                     .frame(width: 132, height: 132)
-                    .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+                    .clipShape(MacIconShape())
             }
         }
         .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
@@ -147,6 +147,55 @@ struct StoreGamesShelf: View {
     }
 }
 
+/// Where each of the store's games is kept, with Move for each one, so someone short on space picks which games go to
+/// another drive from the store's own page. Steam's page also has the folder Steam installs new games in.
+struct StoreGameLocations: View {
+    @EnvironmentObject var model: AppModel
+    let store: Game
+    /// Game id → "on this Mac" / "on “Drive”"; a game is missing while it is looked up or when Alloy can't tell.
+    @State private var places: [UUID: String] = [:]
+
+    var body: some View {
+        let games = gamesInstalled(with: store, in: model)
+        let isSteam = GameStore.store(for: store) == .steam
+        if !games.isEmpty || isSteam {
+            Panel("Where games are kept") {
+                if isSteam {
+                    SettingRow(title: "New games",
+                               summary: "Give Steam a folder on another drive. Steam then offers it when you install a game.",
+                               hasDetails: false) {
+                        Button("Choose Folder…") { model.addSteamLibrary(for: store) }.buttonStyle(GlassCapsule(height: 30))
+                    } details: { EmptyView() }
+                }
+                ForEach(games) { game in
+                    if isSteam || game.id != games.first?.id { Divider() }
+                    SettingRow(title: game.name,
+                               summary: places[game.id].map { "Now \($0)." } ?? "Move it to an external drive or another folder.",
+                               hasDetails: false) {
+                        if let move = model.gameMoves[game.id] {
+                            Text(move.buttonLabel).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.secondary)
+                        } else {
+                            Button("Move…") { model.moveGame(game) }.buttonStyle(GlassCapsule(height: 30))
+                                .accessibilityLabel("Move \(game.name)")
+                        }
+                    } details: { EmptyView() }
+                }
+            }
+            // Looked up again when the list changes or a move ends.
+            .task(id: games.map(\.id.uuidString).joined() + "\(model.gameMoves.count)") {
+                var found: [UUID: String] = [:]
+                for game in games {
+                    let prefix = model.prefix(game.prefixID)
+                    if let folder = await Task.detached(operation: { AppModel.installFolder(of: game, prefix: prefix) }).value {
+                        found[game.id] = AppModel.diskSummary(of: folder)
+                    }
+                }
+                places = found
+            }
+        }
+    }
+}
+
 /// Three steps from the store to playing, so the page explains itself.
 struct StoreSteps: View {
     let store: Game
@@ -158,7 +207,8 @@ struct StoreSteps: View {
             ? "Alloy adds it to your library on its own and picks the graphics settings."
             : "Add it with Add Game, choosing its folder. Alloy picks the graphics settings."
         return [("Open \(name)", "Press Open above and sign in with your \(name) account."),
-                ("Install a game", "Find a game you own in \(name)'s library and install it there, as on Windows."),
+                ("Install a game", "Find a game you own in \(name)'s library and install it there, as on Windows."
+                    + (listed == .steam ? " For another drive, choose More (•••) › Install Games on Another Drive first." : "")),
                 ("Play from Alloy", appears)]
     }
 

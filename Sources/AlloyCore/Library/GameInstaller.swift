@@ -7,7 +7,8 @@ public enum GameInstaller {
     static let skippedTopFolders: Set<String> = ["windows"]
 
     /// Programs under drive_c, as paths relative to drive_c.
-    public static func executables(in prefix: WinePrefix, limit: Int = 50_000, fileManager: FileManager = .default) -> Set<String> {
+    public static func executables(in prefix: WinePrefix, limit: Int = 50_000,
+                                   fileManager: FileManager = .default) -> Set<String> {
         let root = prefix.path.appendingPathComponent("drive_c").standardizedFileURL.resolvingSymlinksInPath()
         let base = root.path + "/"
         guard let walker = fileManager.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey],
@@ -22,10 +23,27 @@ public enum GameInstaller {
             if parts.count == 1, skippedTopFolders.contains(parts[0].lowercased()) { walker.skipDescendants(); continue }
             // Wine links "My Documents" and friends to the Mac's home folders; never walk into those.
             if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { walker.skipDescendants(); continue }
-            if url.pathExtension.lowercased() == "exe" { found.insert(relative) }
+            guard url.pathExtension.lowercased() == "exe" else { continue }
+            found.insert(relative)
         }
         return found
     }
+
+    /// The game a setup program installed, when that setup was added to the library as the game itself and has just
+    /// run: Play would only run the setup again (a player's report, a setup that ran 24 minutes and installed its game).
+    /// `programsBefore`: `executables(in:)` just before the setup started. Programs are compared by path, not by date:
+    /// installers give the files they write the dates the files were built on, and on a Mac that moves a file's
+    /// creation date back too.
+    public static func gameInstalledBy(setup: Game, prefix: WinePrefix, programsBefore: Set<String>) -> Game? {
+        guard GameNaming.looksLikeInstaller(URL(fileURLWithPath: setup.executableRelativePath).lastPathComponent) else { return nil }
+        let added = executables(in: prefix).subtracting(programsBefore)
+        guard var game = installedGame(name: gameName(forSetupNamed: setup.name, file: setup.executableRelativePath),
+                                       newExecutables: added, prefix: prefix),
+              !GameNaming.looksLikeInstaller(URL(fileURLWithPath: game.executableRelativePath).lastPathComponent) else { return nil }
+        game.notes = "Installed by \(setup.executableRelativePath)."
+        return game
+    }
+
 
     /// The folder holding most of the new programs, two levels below drive_c (for example
     /// "Program Files/Some Game" or "GOG Games/Some Game"), or one level for setups that install to C:\SomeGame.
@@ -59,6 +77,14 @@ public enum GameInstaller {
     }
 
     /// A library entry for what the setup installed, or nil when it added no program Alloy can start.
+    /// The game's name from a setup entry's: "Umineko Setup" → "Umineko", "UminekoSetup" → "Umineko" (from its file).
+    static func gameName(forSetupNamed name: String, file: String) -> String {
+        guard GameNaming.looksLikeInstaller(name + ".exe") else { return name }
+        let setupWords: Set<String> = ["setup", "install", "installer", "webinstaller", "websetup"]
+        let kept = name.split(separator: " ").filter { !setupWords.contains($0.lowercased()) }.joined(separator: " ")
+        return !kept.isEmpty && !GameNaming.looksLikeInstaller(kept + ".exe") ? kept : suggestedName(for: URL(fileURLWithPath: file))
+    }
+
     public static func installedGame(name: String, newExecutables: Set<String>, prefix: WinePrefix) -> Game? {
         guard let relativeFolder = installFolder(newExecutables: newExecutables) else { return nil }
         let folder = prefix.path.appendingPathComponent("drive_c").appendingPathComponent(relativeFolder)

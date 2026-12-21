@@ -26,7 +26,9 @@ public enum GameFolderCheck {
                 result.present.insert(game.id)
                 continue
             }
-            let parts = game.folder.standardizedFileURL.pathComponents
+            // A folder that is a link (the game was moved to another drive): where the link leads.
+            let folder = GameRelocation.linkTarget(of: game.folder, fileManager: fm) ?? game.folder
+            let parts = folder.standardizedFileURL.pathComponents
             if parts.count > 2, parts[1] == "Volumes", !fm.fileExists(atPath: "/Volumes/\(parts[2])") { continue }
             result.gone.insert(game.id)
         }

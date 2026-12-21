@@ -1,0 +1,100 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: a pixel shader output whose type doesn't fit its render target is written as the target's type.
+
+Direct3D 11 draws a pixel shader that writes float to an integer render target (or an integer to a normalized
+one): the output register's bits go to the target as they are. Metal refuses the whole pipeline ("output of type
+float4 is not compatible with a MTLPixelFormatR8Uint color attachment"), so nothing was drawn with it. Only when
+Metal refuses a pipeline for this reason, the pixel shader is compiled once more with each output typed by its
+render target's format (the converter already takes those, as Direct3D 12 uses them), so the register's bits are
+written as that type. Every pipeline that works today is made exactly as before (same names, same cache).
+
+Also: the retry of patch 0015 (inputs the vertex shader doesn't write) now keeps its change in the pipeline's
+variant, so a pipeline that needs both retries gets both.
+
+Seen in report 224 (Citystate Metropolis, R8_UINT target). Tested with Tests/engine/outtypes.cpp (in the Alloy
+repository): float into R8_UINT and uint into R8_UNORM were not drawn before (the same Metal errors), drawn after.
+
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/d3d11/d3d11_pipeline.cpp b/src/d3d11/d3d11_pipeline.cpp
+index 63a1757..c9f8d5a 100644
+--- a/src/d3d11/d3d11_pipeline.cpp
++++ b/src/d3d11/d3d11_pipeline.cpp
+@@ -122,9 +122,20 @@ public:
+         RetriedWithZeroInputs = true;
+         WARN("Pixel shader reads inputs the vertex shader doesn't write (register mask ", unwritten,
+              "); they read as 0");
+-        auto variant = PixelVariant;
+-        variant.zero_input_reg_mask = unwritten;
+-        PixelShader = PixelShaderSource->get_shader(variant);
++        PixelVariant.zero_input_reg_mask = unwritten;
++        PixelShader = PixelShaderSource->get_shader(PixelVariant);
++        return RunThreadpoolWork();
++      }
++      // Alloy: an output whose type doesn't fit its render target (float into an integer format, say). Direct3D
++      // writes it as it is; Metal refuses the pipeline ("output of type float4 is not compatible with a
++      // MTLPixelFormatR8Uint color attachment"). Once more, with each output typed by its target's format (the
++      // register's bits are written as that type). Citystate Metropolis, report 224.
++      if (PixelShader && !PixelVariant.typed_outputs && message.find("is not compatible with a MTLPixelFormat") != std::string::npos) {
++        WARN("Pixel shader output types don't fit the render targets; they are written as the targets' types");
++        PixelVariant.typed_outputs = true;
++        for (unsigned i = 0; i < 8; i++)
++          PixelVariant.output_formats[i] = i < num_rtvs ? uint32_t(ORIGINAL_FORMAT(rtv_formats[i])) : 0;
++        PixelShader = PixelShaderSource->get_shader(PixelVariant);
+         return RunThreadpoolWork();
+       }
+       ERR("Failed to create PSO: ", message);
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+index 4395978..80ef551 100644
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -187,6 +187,9 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+   h.update(variant.disable_depth_output);
+   if (variant.zero_input_reg_mask) // only then, so every other variant keeps its name (and cached shader)
+     h.update(variant.zero_input_reg_mask);
++  if (variant.typed_outputs) // likewise
++    for (auto format : variant.output_formats)
++      h.update(format);
+   auto variant_digest = h.final();
+   std::string func_name = "ps_" + shader->sha1().string().substr(0, 8) + "_" + variant_digest.string();
+ 
+@@ -199,6 +202,8 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+     data.disable_depth_output = variant.disable_depth_output;
+     data.unorm_output_reg_mask = variant.unorm_output_reg_mask;
+     memset(data.pixel_formats, 0, sizeof(data.pixel_formats));
++    if (variant.typed_outputs) // the converter then gives each output the type its render target takes
++      memcpy(data.pixel_formats, variant.output_formats, sizeof(data.pixel_formats));
+     SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS_DATA zero_inputs;
+     if (variant.zero_input_reg_mask) {
+       zero_inputs.type = SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS;
+diff --git a/src/d3d11/d3d11_shader.hpp b/src/d3d11/d3d11_shader.hpp
+index 151e08e..76a16f7 100644
+--- a/src/d3d11/d3d11_shader.hpp
++++ b/src/d3d11/d3d11_shader.hpp
+@@ -8,6 +8,7 @@
+ #include "sha1/sha1_util.hpp"
+ #include "log/log.hpp"
+ #include <variant>
++#include <cstring>
+ 
+ struct MTL_COMPILED_SHADER {
+   /**
+@@ -106,12 +107,17 @@ struct ShaderVariantPixel {
+   uint32_t unorm_output_reg_mask;
+   // Alloy: input registers the vertex stage doesn't write, read as 0 (set only after Metal refused the pipeline).
+   uint32_t zero_input_reg_mask = 0;
++  // Alloy: outputs typed by the render targets' formats (set only after Metal refused an output type for a target).
++  bool typed_outputs = false;
++  uint32_t output_formats[8] = {};
+   bool operator==(const this_type &rhs) const {
+     return sample_mask == rhs.sample_mask &&
+            dual_source_blending == rhs.dual_source_blending &&
+            disable_depth_output == rhs.disable_depth_output &&
+            unorm_output_reg_mask == rhs.unorm_output_reg_mask &&
+-           zero_input_reg_mask == rhs.zero_input_reg_mask;
++           zero_input_reg_mask == rhs.zero_input_reg_mask &&
++           typed_outputs == rhs.typed_outputs &&
++           (!typed_outputs || !memcmp(output_formats, rhs.output_formats, sizeof(output_formats)));
+   }
+ };
+ 

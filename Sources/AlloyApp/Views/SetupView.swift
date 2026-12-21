@@ -83,17 +83,31 @@ struct SetupView: View {
 
     var d3dMetalCard: some View {
         let has = model.hasD3DMetal
-        return SetupCard(symbol: "cpu", title: has ? "D3DMetal (optional)" : "Add D3DMetal (optional)", status: has ? "Installed" : "Not installed", ready: has) {
+        let version = D3DMetalVersion.display(model.d3dMetalVersion)
+        let offersNewer = model.offersNewerD3DMetal
+        let macOS = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        return SetupCard(symbol: "cpu", title: has ? "D3DMetal (optional)" : "Add D3DMetal (optional)",
+                         status: has ? (version.map { "D3DMetal \($0)" } ?? "Installed") : "Not installed", ready: has) {
             // Short once it is there; the steps only while they are still to do.
             Text("D3DMetal is Apple's own translator that turns a Windows game's DirectX 11 and 12 graphics into Metal, the graphics system of your Mac. "
                  + (model.runtimes.contains { $0.hasDXMTD3D12 }
                     ? "Alloy Game Engine DirectX 1–12 already runs DirectX 12 games by itself; D3DMetal is a second way to run them, worth having for a game that doesn't run well on Alloy's engine."
                     : "DirectX 12 games need it on this engine: without it they use Wine's vkd3d, which is experimental."))
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text(has ? "D3DMetal is added. Pick it for a game on its page: More settings › Graphics backend."
-                     : "Apple doesn't allow it to be shared, so you add it yourself: download Game Porting Toolkit from developer.apple.com (free), open its “Evaluation environment” disk image, accept Apple's licence, then click Add D3DMetal. If Game Porting Toolkit is already installed, Alloy finds it by itself.")
-                .foregroundStyle(.secondary)
+            Text(has ? "D3DMetal\(version.map { " \($0)" } ?? "") is added. Pick it for a game on its page: More settings › Graphics backend."
+                     : "Apple doesn't allow it to be shared, so you add it yourself: download "
+                        + (offersNewer ? "“\(D3DMetalVersion.recommendedDownloadName)”" : "“Evaluation environment for Windows games” (version 4 needs macOS 15 or later)")
+                        + " from Apple (free; Apple asks you to sign in with your Apple Account), open the disk image, accept Apple's licence, then click Add D3DMetal. If Game Porting Toolkit is already installed or its disk image is open, Alloy finds it by itself.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if has && offersNewer {
+                Text("Apple's newer D3DMetal \(D3DMetalVersion.recommended.description) runs DirectX 12 on Metal 4 and can turn a game's NVIDIA DLSS Frame Generation into MetalFX frame generation. To use it, download “\(D3DMetalVersion.recommendedDownloadName)”, open the disk image, then click Replace D3DMetal.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
+                if !has || offersNewer {
+                    Link(macOS >= D3DMetalVersion.minimumMacOSForVersion4 && offersNewer ? "Get D3DMetal \(D3DMetalVersion.recommended.description) from Apple" : "Get It from Apple",
+                         destination: D3DMetalVersion.downloadPage)
+                }
                 if model.importingD3DMetal { ProgressView().controlSize(.small); Text("Adding D3DMetal…").foregroundStyle(.secondary) }
                 Spacer()
                 Button(has ? "Replace D3DMetal…" : "Add D3DMetal…") { model.importD3DMetal() }.disabled(model.importingD3DMetal).secondaryAction()
@@ -311,7 +325,7 @@ private struct AdvancedTabs: View {
 extension GameStore {
     /// What installing this store's app does, for the question asked before it starts.
     var installMessage: String {
-        let how = installerArguments.isEmpty
+        let how = !installerIsSilent
             ? "runs it there; follow its steps, then sign in."
             : self == .steam
                 ? "installs it there. On its first start Steam updates itself twice (about \(SteamSelfUpdate.firstStartMegabytes) MB in all, shown in its own “Updating Steam…” window), then asks you to sign in."
@@ -321,7 +335,9 @@ extension GameStore {
             ? " \(vendor)'s installer draws its window with Windows' HTML component, so Alloy also downloads Wine Gecko (\(WineGecko.approximateMegabytes) MB) from WineHQ and adds it there first."
             : installerNeedsWineMono
                 ? " \(vendor)'s installer is a .NET program, so Alloy also downloads Wine Mono (\(WineMono.approximateMegabytes) MB) from WineHQ and adds it there first. The installer then downloads \(displayName) itself (about 330 MB)."
-                : ""
+                : appNeedsWineMono
+                    ? " \(vendor)'s app installs Epic Online Services with a .NET program, so Alloy also downloads Wine Mono (\(WineMono.approximateMegabytes) MB) from WineHQ and adds it there first."
+                    : ""
         return "Alloy downloads \(installerFileName)\(size) from \(vendor), makes a “\(environmentName)” environment on the game engine and \(how) Games you install there appear in your library.\(gecko)"
     }
 }

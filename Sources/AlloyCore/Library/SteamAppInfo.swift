@@ -21,46 +21,96 @@ public struct SteamAppInfo: Equatable, Sendable {
     public var oslist: [String]
     public var installDirectory: String
     public var launches: [Launch]
+    /// Steam's store categories for the game ("category_8" and so on in its `common` section).
+    public var categories: Set<Int> = []
 
     /// The game also has a native macOS version on Steam.
     public var hasMacVersion: Bool { oslist.contains("macos") }
+    /// Category 8, "Valve Anti-Cheat enabled".
+    public var usesValveAntiCheat: Bool { categories.contains(8) }
 }
 
 public enum SteamAppInfoReader {
     public enum Problem: Error { case unknownFormat, truncated }
+    // (Format numbers: the magic's low byte, 0x27 = 39 … 0x2A = 42.)
 
     private static let cache = Cache()
 
-    /// Every app in Steam's cache, read again only when the file changes.
-    public static func apps(steamFolder: URL) -> [UInt32: SteamAppInfo] {
-        let file = steamFolder.appendingPathComponent("appcache/appinfo.vdf")
-        let stamp = (try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? nil
-        guard let stamp else { return [:] }
-        if let hit = cache.get(file.path, stamp) { return hit }
-        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe), let apps = try? parse(data) else { return [:] }
-        cache.set(file.path, stamp, apps)
+    /// Every app in Steam's cache, read again only when its files change.
+    ///
+    /// Until late 2026 the cache was one file, `appcache/appinfo.vdf`. Format 42 splits it into 256 files in
+    /// `appcache/appinfo/`, and Steam deletes the single file once it has written them: from that update on Alloy
+    /// read nothing ("Steam's saved list of games is missing or Alloy can't read it" in four reports within four
+    /// hours on 18 December), so a game started while Steam was open ran with Steam's settings instead of its own.
+    public static func apps(steamFolder: URL, fileManager: FileManager = .default) -> [UInt32: SteamAppInfo] {
+        let single = steamFolder.appendingPathComponent("appcache/appinfo.vdf")
+        let folder = steamFolder.appendingPathComponent("appcache/appinfo", isDirectory: true)
+        let shards = ((try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.lastPathComponent.lowercased().hasPrefix("appinfo_") && $0.pathExtension.lowercased() == "vdf" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        func changed(_ url: URL) -> Date? { (try? fileManager.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? nil }
+        let dates = ([single] + shards).compactMap(changed)
+        guard let newest = dates.max() else { return [:] }
+        // The newest change and how many files there are: a shard rewritten or added reads everything again.
+        let stamp = "\(newest.timeIntervalSinceReferenceDate)/\(dates.count)"
+        let key = steamFolder.path
+        if let hit = cache.get(key, stamp) { return hit }
+        var apps: [UInt32: SteamAppInfo] = [:]
+        if let data = try? Data(contentsOf: single, options: .mappedIfSafe) { apps = parse(partsOf: data) }
+        for shard in shards {
+            guard let data = try? Data(contentsOf: shard, options: .mappedIfSafe) else { continue }
+            apps.merge(parse(partsOf: data)) { _, new in new }
+        }
+        // Steam rewrites these files while it runs: a look that lands in the middle of a write and finds nothing
+        // keeps what the last good look found.
+        if apps.isEmpty, let last = cache.last(key) { return last }
+        cache.set(key, stamp, apps)
         return apps
     }
 
-    /// Reads the binary `appinfo.vdf`: format 27 and 28 write keys inline, 29 (2024 on) uses a string table.
+    /// Reads one cache file, the single `appinfo.vdf` (formats 39 to 41) or a shard (format 42).
     public static func parse(_ data: Data) throws -> [UInt32: SteamAppInfo] {
-        var reader = ByteReader(bytes: [UInt8](data))
-        let magic = try reader.u32()
-        _ = try reader.u32()  // universe
-        var strings: [String]? = nil
-        switch magic {
-        case 0x07564427, 0x07564428: break
-        case 0x07564429:
-            // (A damaged file: a top bit set trapped the conversion, and Alloy with it at every scan.)
-            guard let offset = Int(exactly: try reader.u64()), offset <= reader.bytes.count else { throw Problem.truncated }
-            var table = ByteReader(bytes: reader.bytes, position: offset)
-            let count = Int(try table.u32())
-            guard count < 1_000_000 else { throw Problem.unknownFormat }
-            strings = try (0..<count).map { _ in try table.cString() }
-        default: throw Problem.unknownFormat
-        }
-        let headerSize = magic == 0x07564427 ? 40 : 60   // 28 added a second SHA-1
+        var problem: Problem?
+        let apps = parse(partsOf: data, problem: &problem)
+        if apps.isEmpty, let problem { throw problem }
+        return apps
+    }
+
+    /// `parse`, keeping the games read before a file that is cut short or damaged further on.
+    static func parse(partsOf data: Data) -> [UInt32: SteamAppInfo] {
+        var problem: Problem?
+        return parse(partsOf: data, problem: &problem)
+    }
+
+    static func parse(partsOf data: Data, problem: inout Problem?) -> [UInt32: SteamAppInfo] {
         var apps: [UInt32: SteamAppInfo] = [:]
+        do {
+            var reader = ByteReader(bytes: [UInt8](data))
+            let magic = try reader.u32()
+            guard magic >> 8 == 0x075644 else { throw Problem.unknownFormat }
+            _ = try reader.u32()  // universe
+            switch magic & 0xFF {
+            case 0x27, 0x28: try readApps(&reader, strings: nil, headerSize: magic & 0xFF == 0x27 ? 40 : 60, into: &apps)
+            case 0x29:
+                // (A damaged file: a top bit set trapped the conversion, and Alloy with it at every scan.)
+                guard let offset = Int(exactly: try reader.u64()), offset <= reader.bytes.count else { throw Problem.truncated }
+                var table = ByteReader(bytes: reader.bytes, position: offset)
+                let count = Int(try table.u32())
+                guard count < 1_000_000 else { throw Problem.unknownFormat }
+                let strings = try (0..<count).map { _ in try table.cString() }
+                try readApps(&reader, strings: strings, headerSize: 60, into: &apps)
+            case 0x2A: try readShard(&reader, into: &apps)
+            default: throw Problem.unknownFormat
+            }
+        } catch {
+            problem = error as? Problem ?? .unknownFormat
+        }
+        return apps
+    }
+
+    /// Formats 39 to 41: one entry after another, each with its size, until app 0. 40 added a second SHA-1.
+    private static func readApps(_ reader: inout ByteReader, strings: [String]?, headerSize: Int,
+                                 into apps: inout [UInt32: SteamAppInfo]) throws {
         while true {
             let appID = try reader.u32()
             if appID == 0 { break }
@@ -73,7 +123,43 @@ public enum SteamAppInfoReader {
             }
             reader.position = end
         }
-        return apps
+    }
+
+    /// Format 42, one of the 256 shard files: a header of eleven numbers, an index with one entry per game, the
+    /// shard's own string table, then each game's data (a SHA-1, then the same key-values as format 41). The reader
+    /// stands after the magic and the universe.
+    private static func readShard(_ reader: inout ByteReader, into apps: inout [UInt32: SteamAppInfo]) throws {
+        _ = try reader.u32()  // shard index
+        _ = try reader.u32()  // shard count
+        let appCount = Int(try reader.u32())
+        let indexSize = Int(try reader.u32())
+        let stringCount = Int(try reader.u32())
+        let stringTableSize = Int(try reader.u32())
+        _ = try reader.u32()  // data size
+        _ = try reader.u32()  // CRC of the index and the string table
+        _ = try reader.u32()  // CRC of the header
+        let indexStart = reader.position
+        let stringsStart = indexStart + indexSize
+        let dataStart = stringsStart + stringTableSize
+        guard dataStart <= reader.bytes.count, stringCount < 1_000_000, appCount < 1_000_000 else { throw Problem.truncated }
+        var table = ByteReader(bytes: reader.bytes, position: stringsStart)
+        let strings = try (0..<stringCount).map { _ in try table.cString() }
+        for _ in 0..<appCount {
+            guard reader.position + 16 <= stringsStart else { throw Problem.truncated }
+            let appID = try reader.u32()
+            let dataOffset = Int(try reader.u32())
+            let dataSize = Int(try reader.u32())
+            let summarySize = Int(try reader.u32())
+            let next = reader.position + summarySize
+            // The data: 20 bytes of SHA-1, then the key-values. One damaged game is passed over, not the shard.
+            if dataSize > 20, dataStart + dataOffset + dataSize <= reader.bytes.count {
+                var values = ByteReader(bytes: reader.bytes, position: dataStart + dataOffset + 20)
+                if let tree = try? values.keyValues(strings: strings), let info = info(appID: appID, tree: tree) {
+                    apps[appID] = info
+                }
+            }
+            reader.position = next
+        }
     }
 
     static func info(appID: UInt32, tree: [String: KeyValue]) -> SteamAppInfo? {
@@ -95,8 +181,12 @@ public enum SteamAppInfoReader {
                     osarch: settings["osarch"]?.text ?? ""))
             }
             .sorted { $0.0 < $1.0 }.map(\.1)
+        let categories = Set((common["category"]?.section ?? [:]).compactMap { key, value -> Int? in
+            guard key.lowercased().hasPrefix("category_"), value.text != "0" else { return nil }
+            return Int(key.dropFirst("category_".count))
+        })
         return SteamAppInfo(appID: appID, oslist: list(common["oslist"]?.text),
-                            installDirectory: config["installdir"]?.text ?? "", launches: launches)
+                            installDirectory: config["installdir"]?.text ?? "", launches: launches, categories: categories)
     }
 
     private static func list(_ text: String?) -> [String] {
@@ -162,11 +252,12 @@ public enum SteamAppInfoReader {
 
     private final class Cache: @unchecked Sendable {
         private let lock = NSLock()
-        private var entries: [String: (Date, [UInt32: SteamAppInfo])] = [:]
-        func get(_ path: String, _ stamp: Date) -> [UInt32: SteamAppInfo]? {
+        private var entries: [String: (String, [UInt32: SteamAppInfo])] = [:]
+        func get(_ path: String, _ stamp: String) -> [UInt32: SteamAppInfo]? {
             lock.withLock { entries[path].flatMap { $0.0 == stamp ? $0.1 : nil } }
         }
-        func set(_ path: String, _ stamp: Date, _ apps: [UInt32: SteamAppInfo]) { lock.withLock { entries[path] = (stamp, apps) } }
+        func last(_ path: String) -> [UInt32: SteamAppInfo]? { lock.withLock { entries[path]?.1 } }
+        func set(_ path: String, _ stamp: String, _ apps: [UInt32: SteamAppInfo]) { lock.withLock { entries[path] = (stamp, apps) } }
     }
 }
 

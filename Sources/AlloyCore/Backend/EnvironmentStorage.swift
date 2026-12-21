@@ -192,7 +192,8 @@ public enum EnvironmentStorage {
 
     /// The disk name when the storage folder is on a disk that isn't connected, so Alloy can say so.
     public static func missingDisk(for storage: URL, fileManager fm: FileManager = .default) -> String? {
-        let parts = storage.standardizedFileURL.pathComponents
+        let real = GameRelocation.linkTarget(of: storage, fileManager: fm) ?? storage
+        let parts = real.standardizedFileURL.pathComponents
         guard parts.count > 2, parts[1] == "Volumes", !fm.fileExists(atPath: "/Volumes/\(parts[2])") else { return nil }
         return parts[2]
     }

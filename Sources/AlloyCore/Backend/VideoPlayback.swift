@@ -24,7 +24,11 @@ public enum VideoPlayback {
         ["GST_PLUGIN_SYSTEM_PATH_1_0": pluginFolder(root: runtime.root).path,
          "GST_PLUGIN_PATH_1_0": "",
          "GST_REGISTRY_1_0": registryFile(for: runtime, cacheDirectory: cacheDirectory).path,
-         "GST_REGISTRY_FORK": "no"]
+         "GST_REGISTRY_FORK": "no",
+         // MPEG layer 2 sound (the sound of MPEG-1 videos): FFmpeg's decoder before Apple's, which reads no frames
+         // from such a stream ("atdec: No valid frames decoded") and so ended the whole video. MP3 and AAC stay
+         // with Apple's decoder.
+         "GST_PLUGIN_FEATURE_RANK": "avdec_mp2float:PRIMARY"]
     }
 
     /// Environments made before their runtime had winegstreamer lack it: Wine loads a component only from the

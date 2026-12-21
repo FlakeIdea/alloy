@@ -41,7 +41,52 @@ public enum D3DMetalCompanion {
               stamp.engineNtdllSize == now.size, stamp.engineNtdllModified == now.modified else { return nil }
         // Copies made before Alloy left the engine's stand-ins out still have them: take them out now.
         removeEngineStandIns(wineRoot: companion, fileManager: fileManager)
+        // Copies made before Alloy put D3DMetal's own DLSS library in still have the engine's: put it right now.
+        useD3DMetalsDLSSLibrary(wineRoot: companion, fileManager: fileManager)
+        // Copies made before Alloy put Wine's own d3d10core in still have the engine's: put it right now.
+        useWinesDirect3D10Core(wineRoot: companion, fileManager: fileManager)
         return companion
+    }
+
+    /// Games reach DLSS through `nvngx`. The engine's own `nvngx.dll` is DXMT's and works with DXMT's Metal side,
+    /// which programs on D3DMetal don't load, so in the D3DMetal copy `nvngx` has to be D3DMetal's. Game Porting
+    /// Toolkit 3.0 ships it under that name and it replaces the engine's with the other D3DMetal libraries; 4.0 beta 4
+    /// ships it only as `nvngx-on-metalfx` (Apple's Read Me says to rename both halves), and the engine's `nvngx.dll`
+    /// stayed in the copy beside D3DMetal's `nvngx.so`: Cyberpunk 2077 then got no DLSS at all on D3DMetal 4 (found
+    /// 2026-12-17). Only the copy is changed; the engine's own file is a separate clone and stays.
+    static func useD3DMetalsDLSSLibrary(wineRoot: URL, fileManager: FileManager) {
+        let lib = wineRoot.appendingPathComponent("lib/wine")
+        for (folder, ext) in [("x86_64-windows", "dll"), ("x86_64-unix", "so")] {
+            let source = lib.appendingPathComponent("\(folder)/nvngx-on-metalfx.\(ext)")
+            let target = lib.appendingPathComponent("\(folder)/nvngx.\(ext)")
+            guard fileManager.fileExists(atPath: source.path),
+                  !fileManager.contentsEqual(atPath: source.path, andPath: target.path) else { continue }
+            if fileManager.fileExists(atPath: target.path) || (try? fileManager.destinationOfSymbolicLink(atPath: target.path)) != nil {
+                try? fileManager.removeItem(at: target)
+            }
+            try? fileManager.copyItem(at: source, to: target)
+        }
+    }
+
+    /// The file the engine keeps Wine's own `d3d10core.dll` under, beside its own.
+    static let winesDirect3D10Core = "d3d10core-wine.dll"
+
+    /// Direct2D and Direct3D 10.1 start through `d3d10core`. The engine's own `d3d10core.dll` is DXMT's and needs
+    /// `D3D11CoreCreateDevice`, which D3DMetal's `d3d11.dll` doesn't have, so in the D3DMetal copy a program that draws
+    /// its window with Direct2D stopped at start ("unimplemented function D3D11.DLL.D3D11CoreCreateDevice": the
+    /// Rockstar Games Launcher, so Red Dead Redemption 2 never started on D3DMetal; found 2026-12-19). Wine's own
+    /// `d3d10core` asks `dxgi` instead, which D3DMetal's answers, as with D3DMetal in CrossOver. The engine ships
+    /// Wine's as `d3d10core-wine.dll`. Only the copy is changed; the engine's own file is a separate clone and stays.
+    static func useWinesDirect3D10Core(wineRoot: URL, fileManager: FileManager) {
+        let windows = wineRoot.appendingPathComponent("lib/wine/x86_64-windows")
+        let source = windows.appendingPathComponent(winesDirect3D10Core)
+        let target = windows.appendingPathComponent("d3d10core.dll")
+        guard fileManager.fileExists(atPath: source.path),
+              !fileManager.contentsEqual(atPath: source.path, andPath: target.path) else { return }
+        if fileManager.fileExists(atPath: target.path) || (try? fileManager.destinationOfSymbolicLink(atPath: target.path)) != nil {
+            try? fileManager.removeItem(at: target)
+        }
+        try? fileManager.copyItem(at: source, to: target)
     }
 
     /// The engine's own stand-ins for a game's `sl.interposer.dll` and `amd_fidelityfx_dx12.dll` forward their
@@ -87,6 +132,8 @@ public enum D3DMetalCompanion {
             try fileManager.copyItem(at: runtime.root.resolvingSymlinksInPath(), to: staging)
             try layer(redist, into: staging, fileManager: fileManager)
             removeEngineStandIns(wineRoot: staging, fileManager: fileManager)
+            useD3DMetalsDLSSLibrary(wineRoot: staging, fileManager: fileManager)
+            useWinesDirect3D10Core(wineRoot: staging, fileManager: fileManager)
             try MetalFXDLSS.provideD3DMetalShim(wineRoot: staging, fileManager: fileManager)
             guard let now = ntdllStamp(engineRoot: runtime.root, fileManager: fileManager) else {
                 throw AlloyError.runtimeUnavailable("The engine has no ntdll.so.")
@@ -202,6 +249,6 @@ extension D3DMetalImporter {
         let versions = (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
         return versions.filter { !$0.lastPathComponent.contains(".partial-") }
             .compactMap { locate(in: $0, maxDepth: 1, fileManager: fileManager) }
-            .max { ($0.version ?? "").compare($1.version ?? "", options: .numeric) == .orderedAscending }
+            .max { D3DMetalVersion.isOlder($0.version, than: $1.version) }
     }
 }

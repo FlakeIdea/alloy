@@ -1,0 +1,31 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] kernelbase: a console program without a console window can set its title and code page.
+
+A console-type game started from an app (no terminal) gets Wine's "shell, no window" console, on which every
+console request fails with ERROR_INVALID_ACCESS. On Windows such a program always has a console, so
+SetConsoleTitle and SetConsoleCP succeed. .NET turns the failure into an exception: Absolum stopped one second
+after start with "System.IO.IOException: Invalid access. at System.ConsolePal.set_Title" (20 Dec reports).
+
+Setting the title or a code page has nothing to change there and nobody to show it to, so those two requests
+now succeed. Everything else is refused as before.
+
+Applies after 0037. Wine is LGPL 2.1+; this patch is under the same licence.
+---
+--- a/dlls/kernelbase/console.c
++++ b/dlls/kernelbase/console.c
+@@ -90,6 +90,15 @@
+ 
+     if (handle == CONSOLE_HANDLE_SHELL_NO_WINDOW)
+     {
++        /* A console program started without a terminal has no console window here, where on Windows it always
++         * has one. Setting the title or a code page there has nothing to change and nobody to show it to, but
++         * a program that treats the failure as fatal stops at once (.NET's Console.Title throws IOException
++         * "Invalid access"). */
++        if (code == IOCTL_CONDRV_SET_TITLE || (code == IOCTL_CONDRV_SET_INPUT_INFO && !out_count))
++        {
++            if (read) *read = 0;
++            return TRUE;
++        }
+         WARN("Incorrect access to Shell-no-window console (ioctl=%lx)\n", code);
+         SetLastError( ERROR_INVALID_ACCESS );
+         return FALSE;

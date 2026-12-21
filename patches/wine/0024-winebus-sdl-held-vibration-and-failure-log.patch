@@ -1,0 +1,54 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winebus.sys: held vibrations last, and a refused vibration is logged.
+
+Wine's XInput sends a vibration to the controller driver only when its strength changes, and the driver passed it
+on with the HID cut-off time of one second. A game that sets a vibration and holds it (XInput on Windows keeps it
+until the game changes it) got one second of it. Through SDL it now lasts ten seconds unless the game changes or
+stops it sooner: long enough for held vibrations, and it still ends one a crashed game left on.
+
+SDL_JoystickRumble(joystick, 0, 0, 0), which winebus uses at open to ask whether a controller can vibrate, returns
+0 without asking SDL's driver when the motors are already at 0, so every controller is offered to Windows as able
+to vibrate. When a game then asks for vibration and SDL's driver fails (on macOS: the Game Controller framework's
+haptics engine could not be made or was stopped), the error was dropped. It is now written to the log once per
+controller, with SDL's reason.
+
+Not tested with a controller.
+
+Licence: LGPL-2.1-or-later, like Wine.
+---
+--- a/dlls/winebus.sys/bus_sdl.c
++++ b/dlls/winebus.sys/bus_sdl.c
+@@ -150,6 +150,7 @@
+     int effect_state[256];
+     LONG effect_flags;
+     int axis_offset;
++    BOOL rumble_failed; /* Alloy: SDL refused a rumble; said once in the log */
+ };
+ 
+ static inline struct sdl_device *impl_from_unix_device(struct unix_device *iface)
+@@ -474,10 +475,24 @@
+           iface, duration_ms, rumble_intensity, buzz_intensity, left_intensity, right_intensity);
+ 
+     if (!(impl->effect_support & EFFECT_SUPPORT_HAPTICS)) return STATUS_NOT_SUPPORTED;
++
++    /* Alloy: a vibration lasts until the game changes it, as on Windows. Wine's XInput sends a vibration to the
++     * driver only when its strength changes, and the driver gave it one second (the HID cut-off time), so a
++     * vibration a game held for longer stopped after a second. Ten seconds covers held vibrations and still ends
++     * one that a game which crashed left on. */
++    if (duration_ms < 10000) duration_ms = 10000;
+ 
+     if (impl->effect_support & WINE_SDL_JOYSTICK_RUMBLE)
+     {
+-        pSDL_JoystickRumble(impl->sdl_joystick, rumble_intensity, buzz_intensity, duration_ms);
++        /* Alloy: SDL_JoystickRumble(0, 0) at open always succeeds, so a controller whose driver cannot rumble is
++         * only found out here. Say so once instead of dropping the error. */
++        if (pSDL_JoystickRumble(impl->sdl_joystick, rumble_intensity, buzz_intensity, duration_ms) < 0 &&
++            !impl->rumble_failed)
++        {
++            impl->rumble_failed = TRUE;
++            ERR("SDL could not start vibration on controller %d (%u/%u): %s\n", impl->id,
++                rumble_intensity, buzz_intensity, pSDL_GetError());
++        }
+         if (pSDL_JoystickRumbleTriggers)
+             pSDL_JoystickRumbleTriggers(impl->sdl_joystick, left_intensity, right_intensity, duration_ms);
+     }

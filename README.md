@@ -155,7 +155,7 @@ Alloy is free software by Flake, released under the [GNU General Public License,
 study, change and share it; if you share a changed version, it must stay under the GPL with its source available.
 
 The game engine Alloy downloads is a separate program with its own licences (Wine and most of its parts are LGPL-2.1 or
-later; DXMT is MIT; MoltenVK is Apache-2.0). Each engine release on
+later, DXMT too; MoltenVK is Apache-2.0). Each engine release on
 [FlakeIdea/alloy-engine](https://github.com/FlakeIdea/alloy-engine/releases) includes its licence texts and complete
 source. See [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md). Apple's D3DMetal is never included.
 

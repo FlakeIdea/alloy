@@ -1,0 +1,66 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: copy a texture's starting data whole rows at a time, whatever pitch a one-row texture has.
+
+A staging 1D texture made with starting data stayed empty: D3D11 ignores SysMemPitch for 1D textures (it is often 0),
+and the copy used it as the row size. A dynamic texture's starting data was copied with the caller's row pitch as the
+length, which writes into the next row (and past the last one) when the game's pitch is wider than the texture's row;
+1D dynamic textures stayed empty the same way. A staging texture one row high with SysMemPitch 0 (the pitch means
+nothing there) stayed empty too, and a staging 1D texture's copy read past the game's data by the rounding Metal adds
+to a row. Now a pitch only says where the next row starts, as D3D11 has it: each row copies the texture's own row,
+and a texture one row high (1D included) or one slice deep ignores the pitch.
+
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/d3d11/d3d11_resource_staging.cpp b/src/d3d11/d3d11_resource_staging.cpp
+index e75fd2c..28518b9 100644
+--- a/src/d3d11/d3d11_resource_staging.cpp
++++ b/src/d3d11/d3d11_resource_staging.cpp
+@@ -140,13 +140,20 @@ HRESULT CreateStagingTextureInternal(MTLD3D11Device *pDevice,
+     auto buffer = new StagingResource(metal, buf_len, bpr, bpi);
+     if (pInitialData) {
+       auto mapped = buffer->mappedImmediateMemory();
+-      auto bpi_read = is_3d_tex ? pInitialData[sub.SubresourceId].SysMemSlicePitch : 0;
+-      auto bpr_read = is_1d_tex ? 0 : pInitialData[sub.SubresourceId].SysMemPitch;
++      // The texture's own row, without the rounding up for Metal that bpr has: what the game's data holds per row.
++      uint32_t row_bytes, image_bytes, len_unaligned;
++      if (FAILED(GetLinearTextureLayout(pDevice, finalDesc, sub.MipLevel, row_bytes, image_bytes, len_unaligned, false)))
++        return E_FAIL;
++      auto rows = bpi / bpr;
++      // A pitch only says where the next row (or slice) starts: it means nothing for a texture one row high (1D
++      // textures included) or one slice deep, where games often pass 0, and every row is the texture's whole row.
++      size_t bpr_read = (is_1d_tex || rows == 1) ? row_bytes : pInitialData[sub.SubresourceId].SysMemPitch;
++      size_t bpi_read = (is_3d_tex && d > 1) ? pInitialData[sub.SubresourceId].SysMemSlicePitch : 0;
+       for (auto image = 0u; image < d; image++) {
+-        for (auto row = 0u; row < (bpi / bpr); row++) {
++        for (auto row = 0u; row < rows; row++) {
+           auto dst_data = ptr_add(mapped, image * bpi + row * bpr);
+           auto src_data = ptr_add(pInitialData[sub.SubresourceId].pSysMem, image * bpi_read + row * bpr_read);
+-          memcpy(dst_data, src_data, std::min(bpr, bpr_read));
++          memcpy(dst_data, src_data, row_bytes);
+         }
+       }
+     }
+diff --git a/src/d3d11/d3d11_texture_linear.cpp b/src/d3d11/d3d11_texture_linear.cpp
+index 15c6d15..e952883 100644
+--- a/src/d3d11/d3d11_texture_linear.cpp
++++ b/src/d3d11/d3d11_texture_linear.cpp
+@@ -60,12 +60,16 @@ TDynamicLinearTexture(
+     D3D11_ASSERT(_.ptr() == nullptr);
+ 
+     if (pInitialData) {
+-      if (pInitialData->SysMemPitch != bytes_per_row_) {
++      // A 1D texture's data has no row pitch (SysMemPitch is ignored, often 0); a game's pitch may also be wider
++      // than the texture's row here, which must not write into the next row or past the end.
++      size_t pitch = (tag_texture::dimension == D3D11_RESOURCE_DIMENSION_TEXTURE1D || !pInitialData->SysMemPitch)
++                       ? bytes_per_row_ : pInitialData->SysMemPitch;
++      if (pitch != bytes_per_row_) {
+         for (unsigned row = 0; row < this->texture_->height(); row++) {
+           memcpy(
+               ptr_add(allocation->mappedMemory, row * bytes_per_row_),
+-              ptr_add(pInitialData->pSysMem, row * pInitialData->SysMemPitch),
+-              pInitialData->SysMemPitch);
++              ptr_add(pInitialData->pSysMem, row * pitch),
++              std::min(pitch, bytes_per_row_));
+         }
+       } else {
+         memcpy(allocation->mappedMemory, pInitialData->pSysMem, bytes_per_image);

@@ -177,3 +177,14 @@ struct SteamExitTests {
         #expect(!DLSSSafety.shouldTurnOff(after: SteamExit.normalised(.exited(code: 42), launcherIsSteam: true), ranFor: 20))
     }
 }
+
+@Test func installerRefusedAtTopOfMacDisk() throws {
+    for line in [#"0124:trace:msgbox:MSGBOX_OnInit L"Setup was unable to create the directory \"Z:\\Games\".\n\nError 5: Toegang geweigerd.""#,
+                 #"0124:trace:msgbox:MSGBOX_OnInit L"An error occurred when unpacking!\nUnarc.dll returned an error code: -11\nERROR: can't open file Z:\\Games\\Hogwarts Legacy\\CrashReportClient.pak""#] {
+        let f = try #require(DiagnosticService.analyze(log: line).first { $0.kind == .gameMessage })
+        #expect(f.title == "The installer can't write to the top of your Mac's disk")
+        #expect(f.suggestion.contains("C:\\Games"))
+    }
+    let home = try #require(DiagnosticService.analyze(log: #"0124:trace:msgbox:MSGBOX_OnInit L"Setup was unable to create the directory \"Z:\\Users\\someone\\Games\".\n\nError 5""#).first { $0.kind == .gameMessage })
+    #expect(home.title != "The installer can't write to the top of your Mac's disk")
+}

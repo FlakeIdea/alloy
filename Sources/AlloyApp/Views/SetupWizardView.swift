@@ -8,8 +8,19 @@ import AlloyCore
 struct SetupWizardPanel: View {
     @EnvironmentObject var model: AppModel
     @State private var page: WizardPage
+    /// The room the window leaves for the panel: the terms page grows into it, so they are read at a comfortable size.
+    let room: CGSize
 
-    init(start: WizardPage) { _page = State(initialValue: start) }
+    init(start: WizardPage, room: CGSize = CGSize(width: 680, height: 620)) {
+        _page = State(initialValue: start)
+        self.room = room
+    }
+
+    /// 680 × 620 for the short pages; the terms take as much of the window as reads well.
+    private var size: CGSize {
+        guard page == .terms else { return CGSize(width: 680, height: 620) }
+        return CGSize(width: max(680, min(940, room.width - 80)), height: max(620, min(920, room.height - 56)))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,6 +32,7 @@ struct SetupWizardPanel: View {
                 switch page {
                 case .welcome: welcome
                 case .terms: terms
+                case .location: location
                 case .install: install
                 case .done: done
                 }
@@ -29,7 +41,7 @@ struct SetupWizardPanel: View {
             Rectangle().fill(.white.opacity(0.06)).frame(height: 1)
             footer.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 20)
         }
-        .frame(width: 680, height: 620)
+        .frame(width: size.width, height: size.height)
         .onAppear {
             model.refreshSetupStates()
             if model.manifest == nil, model.settings.componentsURL != nil { model.loadManifest() }
@@ -58,32 +70,99 @@ struct SetupWizardPanel: View {
 
     var terms: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(model.acceptedOlderTerms ? "Our terms and privacy policy have changed" : Terms.title).font(.display(28))
-                Text("Version \(Terms.version), last updated \(Terms.updated)").font(.callout).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.acceptedOlderTerms ? "Our terms and privacy policy have changed" : Terms.title).font(.display(30))
+                Text("Version \(Terms.version), last updated \(Terms.updated)").font(.system(size: 15)).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 28).padding(.top, 20).padding(.bottom, 8)
-            if model.acceptedOlderTerms {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("What changed").font(.headline)
-                    ForEach(Terms.changes, id: \.self) { Text($0).font(.callout).fixedSize(horizontal: false, vertical: true) }
-                    Toggle("Send diagnostics to Flake when a game doesn't run well", isOn: Binding(
-                        get: { model.settings.sendDiagnosticsWhenGamesRunBadly },
-                        set: { model.settings.sendDiagnosticsWhenGamesRunBadly = $0; model.saveSettings() }))
+            .padding(.horizontal, 36).padding(.top, 24).padding(.bottom, 14)
+            // What changed and the terms scroll together, at reading size: the box used to take the whole page and
+            // leave the terms a strip two lines high.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if model.acceptedOlderTerms {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("What changed").font(.system(size: 18, weight: .bold))
+                            ForEach(Terms.changes, id: \.self) {
+                                Text($0).font(.system(size: 16)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Toggle(isOn: Binding(
+                                get: { model.settings.sendDiagnosticsWhenGamesRunBadly },
+                                set: { model.settings.sendDiagnosticsWhenGamesRunBadly = $0; model.saveSettings() })) {
+                                Text("Send diagnostics to Flake when a game doesn't run well").font(.system(size: 16))
+                            }
+                            .padding(.top, 4)
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 16).fill(.white.opacity(0.06)))
+                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.1)))
+                    }
+                    TermsText(reading: true)
                 }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 14).fill(.white.opacity(0.06)))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.1)))
-                .padding(.horizontal, 28).padding(.bottom, 6)
+                .padding(.horizontal, 36).padding(.top, 4).padding(.bottom, 24)
             }
-            ScrollView { TermsText().padding(.horizontal, 28).padding(.vertical, 12) }
+            .scrollBounceBehavior(.basedOnSize)
         }
+    }
+
+    /// Where games and their Windows files are kept: a page of its own, before anything is installed, so someone
+    /// short on space picks an external drive first. It can be changed later in Settings › Locations.
+    var location: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Where should games be kept?").font(.title2.bold())
+                Text("Games that stores install, and each game’s Windows files and saves, go here. They take the most space, often 50 GB or more a game.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(alignment: .center, spacing: 14) {
+                Icon("square.and.arrow.down").font(.title).foregroundStyle(Theme.gradient).frame(width: 40)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.storageSummary).font(.headline)
+                    Text(model.settings.prefixStorageLocation.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                }
+                Spacer()
+                Button("Choose Another Place…") {
+                    if let dir = AppModel.chooseFolder(prompt: "Keep Games Here") { model.planEnvironmentMove(to: dir) }
+                }
+                .buttonStyle(GlassCapsule(height: 32))
+            }
+            .padding(16)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.08)))
+            VStack(alignment: .leading, spacing: 10) {
+                numbered(1, "This Mac is the default", "Nothing to do: press Continue.")
+                numbered(2, "An external drive or another folder", "Choose it here. The drive must be Mac formatted (APFS or Mac OS Extended) and connected whenever you play.")
+                numbered(3, "You can change it later", "Settings › Locations moves everything; a game’s page has Move for one game. Alloy checks a drive’s speed and warns about slow ones.")
+            }
+            HStack(alignment: .center, spacing: 14) {
+                Icon("cpu").font(.title).foregroundStyle(Theme.gradient).frame(width: 40)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Alloy’s game engine (about 1 GB)").font(.headline)
+                    Text(model.engineLocationSummary + " Best left on this Mac: on another drive, no game starts without that drive.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    EngineMoveProgress()
+                }
+                Spacer()
+                Button("Choose Another Place…") { model.chooseEngineFolder() }
+                    .buttonStyle(GlassCapsule(height: 32)).disabled(model.engineMove != nil)
+            }
+            .padding(16)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.08)))
+            .modifier(EngineMoveQuestion())
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 28).padding(.vertical, 22)
     }
 
     var install: some View {
         let states = model.setupStates
-        return VStack(alignment: .leading, spacing: 18) {
+        // The list scrolls when it is taller than the sheet (long texts, large text sizes), so the steps above and
+        // the buttons below always keep their place; what the person must see (diagnostics, the licence) stays put.
+        return VStack(alignment: .leading, spacing: 14) {
+          ScrollView {
+           VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(allDone ? "Everything is installed" : "Install what games need").font(.title2.bold())
                 Text(allDone ? "Your Mac is ready for Windows games." : "One click installs everything below. Already installed items are skipped.")
@@ -92,7 +171,10 @@ struct SetupWizardPanel: View {
             ForEach(SetupRunner.Step.allCases) { step in
                 SetupStepRow(step: step, state: states[step] ?? .waiting, detail: detail(for: step))
             }
-            Spacer(minLength: 0)
+           }
+           .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .scrollBounceBehavior(.basedOnSize)
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Send diagnostics to Flake when a game doesn't run well", isOn: Binding(
                     get: { model.settings.sendDiagnosticsWhenGamesRunBadly },
@@ -109,7 +191,7 @@ struct SetupWizardPanel: View {
                 .font(.callout).foregroundStyle(.secondary)
             }
         }
-        .padding(28)
+        .padding(.horizontal, 28).padding(.vertical, 20)
     }
 
     var done: some View {
@@ -147,7 +229,7 @@ struct SetupWizardPanel: View {
             case .welcome:
                 if !model.termsAccepted { Button("Quit") { NSApplication.shared.terminate(nil) } }
                 Spacer()
-                Button("Continue") { page = model.termsAccepted ? .install : .terms }
+                Button("Continue") { page = model.termsAccepted ? .location : .terms }
                     .keyboardShortcut(.defaultAction).primaryAction()
             case .terms:
                 Button("Back") { page = .welcome }
@@ -158,9 +240,13 @@ struct SetupWizardPanel: View {
                     let upgrading = model.acceptedOlderTerms
                     model.acceptTerms()
                     // Someone updating Alloy who already has everything installed goes straight back to their games.
-                    if upgrading && allDone { model.sheet = nil } else { page = .install }
+                    if upgrading && allDone { model.sheet = nil } else { page = .location }
                 }
                     .keyboardShortcut(.defaultAction).primaryAction()
+            case .location:
+                Button("Back") { page = .welcome }
+                Spacer()
+                Button("Continue") { page = .install }.keyboardShortcut(.defaultAction).primaryAction()
             case .install:
                 if model.runningSetup {
                     Text("Setup keeps going if you hide this. The Setup tab shows its progress.")
@@ -233,11 +319,17 @@ private struct SetupStepRow: View {
                     Spacer()
                     badge
                 }
-                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                // Once a step is ready its result says what is there; the description of what would be installed
+                // is left out, which also keeps the whole list on one page.
+                if !isDone {
+                    Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 status
             }
         }
     }
+
+    var isDone: Bool { if case .done(let text) = state { return !text.isEmpty } else { return false } }
 
     var title: String {
         switch step {

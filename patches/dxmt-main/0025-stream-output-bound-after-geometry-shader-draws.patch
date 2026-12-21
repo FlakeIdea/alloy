@@ -1,0 +1,56 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: stream output targets stay marked through draws that can't write to them.
+
+DXMT emulates stream output from a vertex shader (CreateGeometryShaderWithStreamOutput with a vertex shader and no
+rasterized stream, as Unity's GPU skinning makes) by having the vertex shader write to the targets, which are bound
+at the next draw after they change. A draw with a real geometry shader (or tessellation) while targets were bound took
+that turn: it logged "unimplemented stream output from geometry pipeline", bound nothing and cleared the mark. The
+next stream output draw in the pass then wrote through the targets bound before (into the previous target), or
+through no binding at all when none had been bound earlier in the pass. Targets stay bound in Direct3D until the game
+unbinds them, so every pass with a geometry shader draw logged the error (KSP: 1774 lines in 7 minutes).
+
+Now only a draw that writes stream output (an ordinary pipeline with a stream output layout) binds the targets and
+clears the mark; other draws leave it, as nothing in Direct3D writes there for them (DXMT makes geometry shaders
+without their stream output declaration, and says so when they are made). Stream output from a tessellation pipeline
+is still not emulated and is logged once.
+
+Tested with Tests/engine/sotargets.cpp (in the Alloy repository): stream output into A, the targets changed to B, a
+geometry shader draw, stream output into B, in one pass. Before: A held the second draw's values and B nothing, with
+the error logged. After: A and B each hold their own draw's values, no error.
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -5080,14 +5080,24 @@
+     if (!state_.StreamOutput.Targets.any_dirty())
+       return;
+ 
+-    auto offset = PreAllocateArgumentBuffer(16 /* size of two pointer */ * kStreamOutputSlots, 32);
++    // Alloy: only a draw through the emulated stream output (a stream output layout in the geometry stage: an
++    // ordinary pipeline) writes to the targets, so only it binds them. A draw with a real geometry shader writes none,
++    // as in Direct3D (DXMT makes geometry shaders without their stream output declaration), and leaves the targets
++    // marked. Clearing the mark there left the next stream output draw in the pass without its binding: it wrote
++    // through what the pass had bound before (another buffer, or nothing at the start of a pass), and the log had
++    // "unimplemented stream output from geometry pipeline" for every such draw (KSP: 1774 lines in 7 minutes).
++    if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady) {
++      static std::atomic_flag logged = ATOMIC_FLAG_INIT;
++      if (com_cast<IMTLD3D11StreamOutputLayout>(state_.ShaderStages[PipelineStage::Geometry].Shader.ptr()) &&
++          !logged.test_and_set())
++        ERR("unimplemented stream output from tessellation pipeline");
++      return;
++    }
++    if (cmdbuf_state != CommandBufferState::RenderPipelineReady)
++      return;
+ 
+-    if (cmdbuf_state == CommandBufferState::RenderPipelineReady)
+-      EmitST([=](ArgumentEncodingContext &enc) { enc.encodeStreamOutputBuffers<PipelineKind::Ordinary>(offset); });
+-    else if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady)
+-      EmitST([=](ArgumentEncodingContext &enc) { enc.encodeStreamOutputBuffers<PipelineKind::Tessellation>(offset); });
+-    else if (cmdbuf_state == CommandBufferState::GeometryRenderPipelineReady)
+-      EmitST([=](ArgumentEncodingContext &enc) { enc.encodeStreamOutputBuffers<PipelineKind::Geometry>(offset); });
++    auto offset = PreAllocateArgumentBuffer(16 /* size of two pointer */ * kStreamOutputSlots, 32);
++    EmitST([=](ArgumentEncodingContext &enc) { enc.encodeStreamOutputBuffers<PipelineKind::Ordinary>(offset); });
+ 
+     state_.StreamOutput.Targets.clear_dirty();
+   }

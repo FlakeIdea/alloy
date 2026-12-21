@@ -70,6 +70,34 @@ public enum VisualCppRuntime {
         return bytes == Data("Wine builtin DLL".utf8)
     }
 
+    /// A Windows file's version from its VS_FIXEDFILEINFO (for example [14, 44, 35211, 0]), or nil when it has none.
+    static func fileVersion(of url: URL) -> [Int]? {
+        guard let data = try? Data(contentsOf: url, options: .alwaysMapped),
+              let found = data.range(of: Data([0xBD, 0x04, 0xEF, 0xFE])), found.lowerBound + 16 <= data.endIndex else { return nil }
+        let word: (Int) -> Int = { at in (0..<4).reduce(0) { $0 | Int(data[at + $1]) << (8 * $1) } }
+        let high = word(found.lowerBound + 8), low = word(found.lowerBound + 12)
+        return [high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF]
+    }
+
+    /// Microsoft's runtime that a game's or Steam's own installer put in the environment: Wine went on loading its own
+    /// copies, which say 14.42, because Alloy switched to Microsoft's only after installing them itself. Newer Unreal
+    /// games' starters read the version of msvcp140_2 and vcruntime140_1, and said "Microsoft Visual C++ 2015-2022
+    /// Redistributable (x64)" was missing (VOIN, players' reports), while Alloy hid Install Visual C++ because the
+    /// runtime was there. Microsoft's copies are used then, as after Alloy installs them, when they are at least as new
+    /// as Wine's own (an old 2015 runtime stays unused). `engineDLLs` is the engine's lib/wine folder. Nil: nothing to
+    /// change. Wine lets a later entry for the same DLL win, so this goes first.
+    public static func launchOverride(in prefix: WinePrefix, engineDLLs: URL) -> String? {
+        let use = Architecture.allCases.contains { arch in
+            guard hasMicrosoftDLLs(arch, in: prefix) else { return false }
+            let folder = prefix.path.appendingPathComponent(arch == .x64 ? "drive_c/windows/system32" : "drive_c/windows/syswow64")
+            guard let microsofts = fileVersion(of: folder.appendingPathComponent("msvcp140.dll")) else { return false }
+            let wines = fileVersion(of: engineDLLs.appendingPathComponent(arch == .x64 ? "x86_64-windows/msvcp140.dll"
+                                                                                        : "i386-windows/msvcp140.dll")) ?? [14, 42, 34433, 0]
+            return !microsofts.lexicographicallyPrecedes(wines)
+        }
+        return use ? nativeDLLs.joined(separator: ",") + "=n,b" : nil
+    }
+
     static func installedVersion(_ arch: Architecture, registryText text: String) -> String? {
         let header = "[\(arch.registryKey.lowercased())]"
         var inKey = false, installed = false

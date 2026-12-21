@@ -14,7 +14,7 @@ extension AppModel {
         }
         // Stores sign in over HTTPS, which needs an engine with GnuTLS.
         let usable = runtimes.filter(\.hasGnuTLS)
-        let candidates = usable.isEmpty ? runtimes : usable
+        let candidates = newGameEngines(usable.isEmpty ? runtimes : usable)
         let choice = GraphicsDefaults.choose(usage: [.d3d11], machine: .x64, runtimes: candidates,
                                              preferredRuntime: candidates.first { $0.id == settings.defaultRuntimeID }, backend: backend)
         guard let runtime = choice.runtime else { offerEngine(orExplain: "No game engine"); return }

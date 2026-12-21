@@ -1,0 +1,20 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] mshtml: no crash when a load fails after the document object is gone.
+
+A load can fail while a window closes, after the browser's document object was released. handle_navigation_error()
+then read through a NULL document. EA's installer crashed here as it closed and showed "error code 39-100E" even
+after a good install.
+
+--- a/dlls/mshtml/navigate.c	2026-12-20 18:32:44
++++ b/dlls/mshtml/navigate.c	2026-12-20 18:32:44
+@@ -1458,7 +1458,9 @@
+ 
+     outer_window = This->bsc.window->base.outer_window;
+     doc = outer_window->browser->doc;
+-    if(!doc->doc_object_service || !doc->client)
++    /* Alloy: a load that fails while the window closes can arrive after the document object is gone (EA's installer
++       crashed here as it closed, showing "39-100E" after a good install). */
++    if(!doc || !doc->doc_object_service || !doc->client)
+         return;
+ 
+     hres = IDocObjectService_IsErrorUrl(doc->doc_object_service,

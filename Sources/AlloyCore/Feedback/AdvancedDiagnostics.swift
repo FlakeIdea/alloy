@@ -56,10 +56,12 @@ public enum AdvancedDiagnostics {
         "MTL_DEBUG_LAYER_WARNING_MODE": "ignore",
         "DXMT_LOG_LEVEL": "debug",
     ]
-    /// Wine's exception and library-loading channels, added to what the log level already asks for.
+    /// Wine's exception and library-loading channels, added to what the log level already asks for; and, for
+    /// controller reports, the devices Wine finds (`+plugplay`) and its controller warnings (`warn+hid`: not `+hid`,
+    /// which writes a line for every input a controller sends).
     public static func wineDebug(adding base: String) -> String {
         var parts = base.split(separator: ",").map(String.init)
-        for channel in ["+loaddll", "+seh"] where !parts.contains(channel) { parts.append(channel) }
+        for channel in ["+loaddll", "+seh", "+plugplay", "warn+hid"] where !parts.contains(channel) { parts.append(channel) }
         return parts.joined(separator: ",")
     }
     public static let checkedRunNote = "A checked test run (advanced diagnostics): Apple's graphics checks and extra error logging are on, so the game runs slower than usual. The report is sent when the game closes."
@@ -259,25 +261,30 @@ public enum AdvancedDiagnostics {
     }
 }
 
-/// What people who used Alloy before this update see once, the first time it opens: thanks for testing the day-one
-/// engine, where the fixes are listed, and an invitation to try Alloy's engine again.
+/// What people who used Alloy before this update see once, the first time it opens: thanks for staying with Alloy, how
+/// to see whether their own report was fixed (the notice board), and an invitation to move games back to Alloy's engine.
 public enum TestersThanks {
-    /// The update this belongs to; `AppSettings.thankedForVersion` holds it once the person has seen it.
-    public static let version = "3.0.2"
+    /// The update this belongs to; `AppSettings.thankedForVersion` holds it once the person has seen it. A new value
+    /// shows it once more to everyone who used Alloy before, including those who saw the 3.0.2 one.
+    public static let version = "3.1"
     public static let noticeBoard = URL(string: "https://flake.co.in/#notices")!
 
-    public static let title = "Thank you for testing Alloy's new engine"
+    public static let title = "Thank you for staying with Alloy"
     public static let paragraphs = [
-        "Alloy 3.0 came with a brand-new game engine, and you were the first people to play on it. A lot went wrong on day one, and you told me about it: hundreds of reports about games that crashed, stuttered or wouldn't start.",
-        "I've read every one of them. This update is built from what you sent. Alloy wouldn't be possible without you, and I mean that. Thank you.",
-        "What your reports fixed is listed on the Alloy notice board and on Reddit.",
+        "You stuck with Alloy through a bumpy start, and I'm really grateful. Your reports and diagnostics shaped this whole update: Alloy 3.1 fixes a long list of crashes, black screens, store problems and games that wouldn't start.",
+        "If you sent a report or diagnostics from Alloy, look for your game on the Alloy notice board. It lists what each report led to and whether it's fixed now.",
     ]
     public static let signature = "Flake"
-    public static let noticeBoardButton = "See What Was Fixed"
+    public static let noticeBoardButton = "Check the Notice Board"
 
-    public static let trialTitle = "Will you try Alloy's engine again?"
-    public static let trialText = "A lot has changed in Alloy's engine since that first day. If you moved a game to another engine, I'd be grateful if you gave Alloy's engine one more try and told me how it goes. You can switch a game back on its page at any time."
-    public static let noTrialText = "A lot has changed in Alloy's engine since that first day. Your games are already on it, so just play, and please tell me how it goes."
+    public static let trialTitle = "Will you switch back to Alloy's engine?"
+    public static let noTrialTitle = "Your games are on Alloy's engine"
+    /// Above the games: the one thing to take away.
+    public static let performanceTitle = "For maximum performance, use Alloy's engine"
+    public static let performanceText = "It's Alloy's own engine, and every fix lands there first."
+    public static let trialText = "Many of the problems that made people move a game to another engine are fixed in 3.1. Tick the games you'd like to switch back, and tell me how it goes. You can change a game back on its page at any time."
+    public static let noTrialText = "Many problems are fixed in Alloy's engine in 3.1, and all your games are already on it. Just play, and please tell me how it goes."
+    public static let onAlloyEngine = "On Alloy's engine"
     public static let reportText = "After you play, answer “Did the game work well?”. That answer is what reaches me."
 
     public static func switchButton(_ count: Int) -> String {

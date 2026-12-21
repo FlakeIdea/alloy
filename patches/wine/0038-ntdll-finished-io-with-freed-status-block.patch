@@ -1,0 +1,58 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] ntdll: a finished I/O whose status block is gone no longer kills the thread.
+
+When an overlapped read or write finishes, the result is stored into the program's IO_STATUS_BLOCK from the
+system APC, which runs on the signal stack. A program that has already freed that memory (Steam's updater does,
+at about 232 MB of its download) made the store fault there: "virtual_setup_exception nested exception on signal
+stack", the thread (usually the main one) is ended, and the process stays behind as an empty shell: the update
+window frozen or "Update complete" for ever (four reports). Windows drops such a store. The block is now written
+with virtual_uninterrupted_write_memory(), which checks the pages first, and a result that can't be stored is
+dropped with one line in the log.
+
+Test: Tests/engine/staleiosb.c (64- and 32-bit): before, no "RESULT" line and the log line above; after,
+"RESULT: survived".
+
+Wine is LGPL 2.1+; this patch is under the same licence.
+---
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -417,7 +417,38 @@
+             result->async_io.status = status;
+             result->async_io.total = info;
+             /* the server will pass us NULL if a call failed synchronously */
+-            set_async_iosb( call->async_io.sb, result->async_io.status, info );
++            /* Alloy: the program may have freed the memory its status block was in before the I/O finished
++             * (an overlapped read cancelled by closing the handle, then the buffer released). This runs on the
++             * signal stack, where a fault ends the thread and leaves the process as an empty shell ("nested
++             * exception on signal stack": Steam's updater at about 232 MB, 4 reports). Windows drops such a
++             * store; so does this: the block is written through the page tables' own check, Information
++             * first and Status last as set_async_iosb() does. */
++            if (call->async_io.sb)
++            {
++                NTSTATUS io_status = result->async_io.status, failed;
++
++                if (in_wow64_call())
++                {
++                    IO_STATUS_BLOCK32 *io = wine_server_get_ptr( call->async_io.sb );
++                    ULONG info32 = info;
++
++                    if (!(failed = virtual_uninterrupted_write_memory( &io->Information, &info32, sizeof(info32) )))
++                        failed = virtual_uninterrupted_write_memory( &io->Status, &io_status, sizeof(io_status) );
++                }
++                else
++                {
++                    IO_STATUS_BLOCK *io = wine_server_get_ptr( call->async_io.sb );
++
++                    if (!(failed = virtual_uninterrupted_write_memory( &io->Information, &info, sizeof(info) )))
++                        failed = virtual_uninterrupted_write_memory( &io->Status, &io_status, sizeof(io_status) );
++                }
++                if (failed)
++                {
++                    static int once;
++                    if (!once++) ERR( "status block %s of a finished I/O is no longer writable, result dropped\n",
++                                      wine_dbgstr_longlong( call->async_io.sb ));
++                }
++            }
+         }
+         else result->async_io.status = STATUS_PENDING; /* restart it */
+         break;

@@ -16,6 +16,22 @@ import Testing
         #expect(first("wine: Unhandled stack overflow at address 0000000140012345")?.subject == "crash-stack")
     }
 
+    @Test func shaderModelFindingsOfferTheOtherModel() throws {
+        let gap = try #require(first("err:  dxil: 64-bit atomic compare-exchange (Metal has no 64-bit compare-and-swap)"))
+        #expect(gap.kind == .shaderNotConverted && gap.fixes == [.olderShaderModel, .addD3DMetal])
+        let old = try #require(first("Your graphics card does not support Shader Model 6.6"))
+        #expect(first("this video card does not support Shader Model 6,6")?.kind == .shaderModelTooOld)
+        #expect(old.kind == .shaderModelTooOld && old.fixes.first == .newerShaderModel)
+        var game = Game(name: "G", folder: URL(fileURLWithPath: "/tmp/g"), executableRelativePath: "g.exe", prefixID: UUID())
+        game.graphics.backend = .dxmt
+        let none = { (fix: DiagnosticFix) in fix.applies(to: game, capabilities: nil, traits: nil, visualCppInstalled: true, dotNetInstalled: true, hasD3DMetal: true) }
+        #expect(none(.olderShaderModel) && none(.newerShaderModel))
+        #expect(DiagnosticFix.olderShaderModel.apply(to: &game) && game.graphics.shaderModel == .older)
+        #expect(none(.newerShaderModel) && !none(.olderShaderModel))
+        game.graphics.backend = .d3dMetal
+        #expect(!none(.newerShaderModel))
+    }
+
     @Test func aSpecificCauseReplacesTheGeneralCrash() throws {
         let findings = DiagnosticService.analyze(log: "wine: Unhandled illegal instruction at address 0000000140012345 (thread 0124)")
         #expect(findings.map(\.kind) == [.illegalInstruction])
@@ -31,6 +47,9 @@ import Testing
         let probe = (0..<12).map { "0ad8:err:virtual:allocate_virtual_memory out of memory for allocation, base 0x0 size \(String(0x8000_0000 >> $0, radix: 16))" }
         let played = probe + (0..<40).map { "info:  line \($0) of the game playing" } + ["[Alloy] Stopped (signal 15)"]
         #expect(!DiagnosticService.analyze(log: played.joined(separator: "\n"), exitState: .terminatedBySignal(15)).contains { $0.kind == .outOfMemory })
+        // Frozen right after start (Deadlock's Settings, 18 Dec): nothing logged after the probe, still not memory.
+        let frozen = probe + ["info:  two lines", "info:  of the game", "[Alloy] Stopped (signal 9)"]
+        #expect(!DiagnosticService.analyze(log: frozen.joined(separator: "\n"), exitState: .terminatedBySignal(9)).contains { $0.kind == .outOfMemory })
         #expect(DiagnosticService.analyze(log: "[S_API FAIL] SteamAPI_Init() failed; no appID found.").first?.kind == .storeRequired)
     }
 

@@ -37,7 +37,7 @@ struct DiagnosticsView: View {
                             if findings.isEmpty {
                                 Label { Text("No problems detected") } icon: { Icon("checkmark.seal.fill") }.foregroundStyle(Theme.accent)
                             }
-                            ForEach(findings) { FindingRow(finding: $0); Divider() }
+                            ForEach(findings) { FindingRow(finding: $0.offering(fixes: model.fixes(for: $0, game: game).count)); Divider() }
                         }
                         SendDiagnosticsCard(game: game).id(game.id)
                         Panel("Last session log") {
@@ -129,7 +129,7 @@ private struct SendDiagnosticsCard: View {
                         Text(reason).font(.callout).foregroundStyle(Theme.warning)
                         Spacer()
                         Button("Email Instead") { model.emailDiagnostics(for: game, note: note) }.secondaryAction()
-                        Button("Try Again") { model.sendDiagnostics(for: game, note: note) }.primaryAction()
+                        Button("Try Again") { model.sendDiagnostics(for: game, note: note, sentBy: .player) }.primaryAction()
                     }
                 case nil:
                     TextField("What happened? (optional)", text: $note, axis: .vertical)
@@ -155,7 +155,7 @@ private struct SendDiagnosticsCard: View {
                                 preview = model.supportReport(for: game, note: note).body
                             }
                         }.secondaryAction()
-                        Button("Send to Alloy") { model.sendDiagnostics(for: game, note: note) }.primaryAction()
+                        Button("Send to Alloy") { model.sendDiagnostics(for: game, note: note, sentBy: .player) }.primaryAction()
                     }
                 }
             }

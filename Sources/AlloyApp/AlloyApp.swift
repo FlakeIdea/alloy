@@ -19,7 +19,13 @@ struct AlloyApp: App {
                 .buttonStyle(SolidGlassButton())
                 .preferredColorScheme(.dark)
                 .frame(minWidth: 1000, minHeight: 640)
+                // A game's shortcut in Applications (`alloy://play/<game id>`): this window starts the game, no new one.
+                .onOpenURL { model.open(link: $0) }
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
+        .handlesExternalEvents(matching: ["*"])
+        // A first window big enough for the library's art and the setup pages; macOS shrinks it on smaller screens.
+        .defaultSize(width: 1360, height: 860)
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .appInfo) { AboutMenuItem(); CheckForUpdatesMenuItem() }
@@ -42,15 +48,24 @@ struct AlloyApp: App {
                 Divider()
                 Button("Add DLL to This Game or App…") { if let game = model.game(model.selectedGameID) { model.chooseDLLs(for: game) } }
                     .disabled(model.selectedGameID == nil)
+                // The same as the game page's … menu (GameShortcut).
+                if let game = model.game(model.selectedGameID), model.shortcut(for: game) != nil {
+                    Button("Remove This Game from Applications") { model.removeShortcut(for: game) }
+                } else {
+                    Button("Add This Game to Applications") { if let game = model.game(model.selectedGameID) { model.addShortcut(for: game) } }
+                        .disabled(model.selectedGameID == nil)
+                }
             }
         }
 
         Window("Software Update", id: "updates") { UpdateView().environmentObject(model).buttonStyle(SolidGlassButton()) }
+            .handlesExternalEvents(matching: [])
             .windowStyle(.hiddenTitleBar)
             .windowResizability(.contentSize)
             .defaultPosition(.center)
 
         Window("About Alloy", id: "about") { AboutAlloyView().background(CenteredOnOpen()) }
+            .handlesExternalEvents(matching: [])
             .windowStyle(.hiddenTitleBar)
             .windowResizability(.contentSize)
             .defaultPosition(.center)
@@ -76,6 +91,8 @@ enum Theme {
     static let steel = Color(white: 0.56)
     static let success = Color(red: 0.36, green: 0.85, blue: 0.60)
     static let warning = Color(red: 1.0, green: 0.82, blue: 0.20)
+    /// Orange: something the person should do soon, such as installing the engine this Alloy was made for.
+    static let urgent = Color(red: 1.0, green: 0.56, blue: 0.20)
     static let danger = Color(red: 1.0, green: 0.30, blue: 0.36)
     /// For symbols and thin strokes.
     static let gradient = LinearGradient(colors: [Color(white: 0.98), Color(white: 0.76)], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -185,9 +202,16 @@ struct RootView: View {
             case .licences: LicencesSheet()
             case .wizard: EmptyView()
             case .storeGame: StoreGameSheet()
+            case .advancedDiagnostics:
+                // Back to the conversation it was opened from, whichever way it is answered.
+                AdvancedDiagnosticsQuestion(takesEffect: "It takes effect at once. You can turn it off under Advanced, then Settings, at any time.",
+                                            keepOff: { model.sheet = nil; model.showingMessages = true },
+                                            turnOn: { model.set(.advancedDiagnostics, to: true); model.sheet = nil; model.showingMessages = true })
             }
         }
         .alert(item: $model.alert) { Alert(title: Text($0.title), message: Text($0.message)) }
+        .modifier(EpicPreviewQuestion(model: model))
+        .modifier(EngineChangeQuestion(model: model))
         .alert("Install what games need?", isPresented: $model.offeringSetup) {
             Button(model.setupNeedsRosetta ? "Agree and Install" : "Install") { model.installEverything() }
             if model.setupNeedsRosetta { Button("Read Apple's Licence") { NSWorkspace.shared.open(Rosetta.licenceURL) } }
@@ -228,13 +252,37 @@ private struct WizardOverlay: View {
                 GraphiteBackdrop()
             }
             .ignoresSafeArea()
-            SetupWizardPanel(start: page)
-                .background(Color(red: 0.085, green: 0.085, blue: 0.09).opacity(0.97), in: shape)
-                .clipShape(shape)
-                .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.18), .white.opacity(0.04)],
-                                                           startPoint: .top, endPoint: .bottom)))
-                .shadow(color: .black.opacity(0.55), radius: 40, y: 16)
-                .id(page)
+            GeometryReader { geo in
+                SetupWizardPanel(start: page, room: geo.size)
+                    .background(Color(red: 0.085, green: 0.085, blue: 0.09).opacity(0.97), in: shape)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.18), .white.opacity(0.04)],
+                                                               startPoint: .top, endPoint: .bottom)))
+                    .shadow(color: .black.opacity(0.55), radius: 40, y: 16)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .id(page)
+            }
+        }
+        .onAppear { MainWindow.enlargeForReading() }
+    }
+}
+
+/// Alloy's main window, for the pages that are long reads.
+@MainActor
+enum MainWindow {
+    /// The terms and the thank-you after an update open in a window most of the screen's size: a window left at its
+    /// smallest made them a cramped read. Only ever grows the window, never in full screen, and without animation.
+    static func enlargeForReading() {
+        DispatchQueue.main.async {
+            let windows = NSApplication.shared.windows.filter { $0.isVisible && $0.sheetParent == nil && $0.canBecomeMain }
+            guard let window = windows.first(where: { $0.title == "Alloy" }) ?? windows.first,
+                  !window.styleMask.contains(.fullScreen),
+                  let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+            let width = max(window.frame.width, min(visible.width * 0.9, 1480))
+            let height = max(window.frame.height, min(visible.height * 0.92, 980))
+            guard width > window.frame.width + 1 || height > window.frame.height + 1 else { return }
+            window.setFrame(CGRect(x: visible.midX - width / 2, y: visible.midY - height / 2, width: width, height: height),
+                            display: true, animate: false)
         }
     }
 }
@@ -344,6 +392,46 @@ enum SnapshotMode {
             model.waitingQuestions = [PendingFeedback(gameID: UUID(), gameName: "Example Game", setup: "")]
             model.showingMessages = true
         }))
+        // Conversations with Flake: the list, a talk, Flake's boxes and a new message. Made-up conversations, never saved.
+        let chatGames = model.gamesForCards
+        let now = Date()
+        let stamp: (TimeInterval) -> String = { ISO8601DateFormatter().string(from: now.addingTimeInterval(-$0)) }
+        var talk = SupportThread(id: 9001, key: "example", game: chatGames.first?.name ?? "Example Game", gameID: chatGames.first?.id,
+                                 sentAt: now.addingTimeInterval(-7200))
+        talk.messages = [
+            SupportMessage(id: 1, from: "flake", body: "Thanks for the report. You sent it from Alloy 3.0.2, and the newest is 3.1. We get many reports and fix a lot with each release, so this may already be fixed. Please update Alloy and try again.",
+                           createdAt: stamp(7000), card: SupportCard(type: .update, version: "9.9.9"), auto: true),
+            SupportMessage(id: 2, from: "player", body: "Updated, it still stutters in the first area.", createdAt: stamp(3600)),
+            SupportMessage(id: 3, from: "flake", body: "Thanks. Could you send me its diagnostics after a run? That shows me what the engine was doing.",
+                           createdAt: stamp(1800), card: SupportCard(type: .diagnostics)),
+            SupportMessage(id: 4, from: "player", body: "Sent diagnostics for \(talk.game).", createdAt: stamp(1700),
+                           card: SupportCard(type: .report, report: 512)),
+        ]
+        var boxes = SupportThread(id: 9002, key: "example", game: chatGames.dropFirst().first?.name ?? talk.game,
+                                  gameID: chatGames.dropFirst().first?.id ?? talk.gameID, sentAt: now.addingTimeInterval(-900), kind: .chat)
+        boxes.messages = [
+            SupportMessage(id: 1, from: "player", body: "How do I turn on advanced diagnostics? And the game is slow for me.", createdAt: stamp(900)),
+            SupportMessage(id: 2, from: "flake", body: "It's this switch. It is off unless you turn it on.", createdAt: stamp(600),
+                           card: SupportCard(type: .setting, setting: AppSwitch.advancedDiagnostics.rawValue)),
+            SupportMessage(id: 3, from: "flake", body: "For the speed, try it on D3DMetal.", createdAt: stamp(500),
+                           card: SupportCard(type: .engine, backend: GraphicsBackendKind.d3dMetal.rawValue)),
+            SupportMessage(id: 4, from: "flake", body: "And these settings should help. I'd like to see the next run.", createdAt: stamp(400),
+                           card: SupportCard(type: .settings, changes: ["dlss": .bool(true), "frameRateCap": .number(60), "arguments": .text("-dx11")], sendAfter: true)),
+        ]
+        var quiet = SupportThread(id: 9003, key: "example", game: "", gameID: nil, sentAt: now.addingTimeInterval(-90_000), kind: .chat)
+        quiet.messages = [SupportMessage(id: 1, from: "player", body: "Will there be controller settings in Alloy?", createdAt: stamp(90_000)),
+                          SupportMessage(id: 2, from: "flake", body: "Yes, they're planned. Thanks for asking!", createdAt: stamp(86_000))]
+        quiet.seenThrough = 2
+        let chats = { (open: String?) in
+            home(); model.nudges = []; model.messages = []; model.waitingQuestions = []
+            model.supportThreads = [talk, boxes, quiet]
+            model.openThread = open
+            model.showingMessages = true
+        }
+        pages.append(("chat-list", { chats(nil) }))
+        pages.append(("chat-talk", { chats(talk.ref) }))
+        pages.append(("chat-boxes", { chats(boxes.ref) }))
+        pages.append(("chat-new", { chats(ChatView.new) }))
         // The Messages badge for several counts, each on its own, for measuring that the number is centred.
         pages.append(("badges", {
             for n in [1, 2, 3, 4, 7, 9, 12] {
@@ -363,6 +451,10 @@ enum SnapshotMode {
             title: "A faster engine is available for Example Game",
             message: "Example Game runs on D3DMetal. Alloy Engine, Alloy's own engine, runs DirectX 10 and 11 games faster. You can switch back on the game's page.",
             action: "Switch to Alloy Engine")] }))
+        pages.append(("nudge-engine-behind", { home(); model.nudges = [Nudge(id: "engineBehind:example", kind: .installEngine,
+            title: AppModel.engineBehindTitle,
+            message: AppModel.engineBehindMessage(engineName: "Alloy Game Engine DirectX 1–12 3.1", installed: "game engine 3.0.1", megabytes: "244 MB"),
+            action: AppModel.engineBehindAction)] }))
         pages.append(("terms-changed", { model.nudges = []; model.settings.acceptedTermsVersion = Terms.version - 1; model.sheet = .wizard(.terms) }))
         // ALLOY_SNAPSHOT_GAME picks which game's page is captured; otherwise the first in the library.
         let pick = ProcessInfo.processInfo.environment["ALLOY_SNAPSHOT_GAME"]
@@ -428,8 +520,8 @@ enum SnapshotMode {
             // The main window's capture includes an open sheet and the wizard; a sheet window on its own does not capture.
             guard let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) else { continue }
             let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
-            if name == "messages", let popover = NSApplication.shared.windows.first(where: { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }) {
-                _ = capture(window: popover, to: URL(fileURLWithPath: dir).appendingPathComponent("messages-popover.png"))
+            if name == "messages" || name.hasPrefix("chat-"), let popover = NSApplication.shared.windows.first(where: { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }) {
+                _ = capture(window: popover, to: URL(fileURLWithPath: dir).appendingPathComponent("\(name)-popover.png"))
             }
             if let sheet = window.attachedSheet, compose(behind: behind, window: window, sheet: sheet, to: url) { continue }
             if capture(window: window, to: url) { continue }
@@ -782,7 +874,7 @@ struct LaunchConfirmationSheet: View {
                 row("Architecture", "\(pending.info.machine.rawValue), \(pending.info.subsystem.rawValue)")
                 row("Runtime", pending.runtime.displayName + (pending.runtime.requiresRosetta ? " (Rosetta 2)" : ""))
                 row("Environment", pending.prefix.name)
-                row("Graphics", "\(pending.game.graphics.backend.displayName) (requested)")
+                row("Graphics", "\(pending.game.graphics.backend.runLabel(on: pending.runtime)) (requested)")
                 row("Arguments", pending.game.arguments.isEmpty ? "None" : ArgumentParser.join(pending.game.arguments))
                 row("Privileges", "Standard user (never administrator)")
             }

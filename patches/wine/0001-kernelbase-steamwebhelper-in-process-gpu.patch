@@ -7,16 +7,25 @@ compositing in the process that owns the window and renders in software, the sam
 switches Proton gives steamwebhelper.exe. Child processes (--type=...) are left alone;
 Chromium passes them what they need. Ubisoft Connect's web view (UplayWebCore.exe, also
 Chromium) gets the same: its window stayed blank ("cross-process swapchain not supported").
+The Paradox launcher (Electron, started by Steam before Cities: Skylines II and other Paradox
+games) gets the same: it closed before the game could start.
+The Rockstar Games Launcher (Chromium Embedded Framework; Steam starts it before Grand Theft
+Auto V and Red Dead Redemption 2) gets the same: its helper, SocialClubHelper.exe, failed with
+"cross-process swapchain not supported" and the launcher's window never showed. It is named
+Launcher.exe, so it is recognised by its folder, "\Rockstar Games\Launcher\", as CrossOver's
+own hack for it does.
 
 Applies to the Wine tree in CrossOver's source release (26.3.0). Wine is LGPL 2.1+;
 this patch is under the same licence.
 
 --- a/dlls/kernelbase/process.c
 +++ b/dlls/kernelbase/process.c
-@@ -545,6 +545,31 @@
+@@ -543,6 +543,42 @@
+     {
+         if (!(tidy_cmdline = get_file_name( cmd_line, name, ARRAY_SIZE(name) ))) return FALSE;
          app_name = name;
-     }
- 
++    }
++
 +    /* Alloy: Chromium's GPU process draws into the browser's window from another process, which the
 +     * macOS driver cannot show, so Steam's web views stay black. Keep the compositor in the browser
 +     * process and render in software, as Proton does. Only the browser process gets the switches;
@@ -24,7 +33,18 @@ this patch is under the same licence.
 +    {
 +        const WCHAR *exe = wcsrchr( app_name, '\\' );
 +        exe = exe ? exe + 1 : app_name;
-+        if ((!wcsicmp( exe, L"steamwebhelper.exe" ) || !wcsicmp( exe, L"UplayWebCore.exe" )) && !wcsstr( tidy_cmdline, L"--type=" )
++        BOOL rockstar = FALSE;
++
++        /* The Rockstar Games Launcher: its name alone says nothing, so its folder is checked too. */
++        if (!wcsicmp( exe, L"Launcher.exe" ))
++        {
++            static const WCHAR dir[] = L"\\Rockstar Games\\Launcher\\";
++            const WCHAR *p;
++
++            for (p = app_name; *p && !rockstar; p++) rockstar = !wcsnicmp( p, dir, ARRAY_SIZE(dir) - 1 );
++        }
++        if ((!wcsicmp( exe, L"steamwebhelper.exe" ) || !wcsicmp( exe, L"UplayWebCore.exe" ) ||
++             !wcsicmp( exe, L"Paradox Launcher.exe" ) || rockstar) && !wcsstr( tidy_cmdline, L"--type=" )
 +            && !wcsstr( tidy_cmdline, L"--in-process-gpu" ))
 +        {
 +            static const WCHAR extra[] = L" --no-sandbox --in-process-gpu --disable-gpu";
@@ -40,8 +60,6 @@ this patch is under the same licence.
 +                tidy_cmdline = buf;
 +            }
 +        }
-+    }
-+
+     }
+ 
      /* CW Hack 24938 */
-     if (cmd_line && wcsstr(cmd_line, L"EpicGamesLauncher.exe"))
-     {

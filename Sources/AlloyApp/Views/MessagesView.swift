@@ -73,22 +73,27 @@ struct ReplyFromFlakeCard: View {
                 Spacer(minLength: 0)
                 MessagesBadge(count: unread)
             }
-            Text("About \(thread.game)").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            if !thread.game.isEmpty {
+                Text("About \(thread.game)").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            }
             Text(message.body).font(.system(size: 12)).lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Spacer()
                 Button("Later") { model.replyCardPutOff = message.id }
-                Button("Read") { model.showingMessages = true }.buttonStyle(SolidGlassButton(prominent: true))
+                Button("Read") { model.openThread = thread.ref; model.showingMessages = true }.buttonStyle(SolidGlassButton(prominent: true))
             }
             .controlSize(.small)
         }
         .padding(14)
         .frame(width: 300)
         .glassCard(cornerRadius: 18)
+        // Solid graphite, not glass: the card floats over the game art, where see-through glass let the art show
+        // through the text.
+        .environment(\.glassCards, false)
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Reply from Flake about \(thread.game)")
+        .accessibilityLabel(thread.game.isEmpty ? "Reply from Flake" : "Reply from Flake about \(thread.game)")
     }
 }
 
@@ -110,12 +115,50 @@ struct MessagesPopover: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
+        Group {
+            if let ref = model.openThread, ref == ChatView.new || model.thread(ref) != nil {
+                ChatView(ref: ref).id(ref)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else {
+                list.transition(.move(edge: .leading).combined(with: .opacity))
+            }
+        }
+        .frame(width: 440)
+        .task {
+            await model.checkForReplies(soon: true)
+            markSeen()
+        }
+        .onChange(of: model.unreadReplies) { _, unread in if unread > 0 { markSeen() } }
+        .onChange(of: model.openThread) { _, _ in markSeen() }
+        // Frosted rather than clear glass, so the art behind tints the panel without showing through the text.
+        .presentationBackground { ZStack { Rectangle().fill(.thinMaterial); Color.black.opacity(0.25) } }
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// What is on screen counts as seen: the open conversation, or, in the list, nothing yet (its rows keep their counts
+    /// until opened).
+    private func markSeen() {
+        if let ref = model.openThread { model.markRepliesSeen(in: ref) }
+    }
+
+    private var list: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Messages from Alloy").font(.system(size: 15, weight: .semibold))
-                Text("Replies from Flake to diagnostics you sent, and questions you put off with Not Now.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Messages").font(.system(size: 15, weight: .semibold))
+                    Text("Your conversations with Flake, and questions you put off with Not Now.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Button { withAnimation(.snappy) { model.openThread = ChatView.new } } label: {
+                    HStack(spacing: 6) {
+                        GlyphView(glyph: .add, size: 12)
+                        Text("Message Flake").font(.system(size: 12, weight: .medium))
+                    }
+                }
+                .buttonStyle(GlassCapsule(prominent: true, height: 32))
+                .help("Write to Flake")
             }
             .padding(16)
             Divider()
@@ -129,7 +172,7 @@ struct MessagesPopover: View {
             } else {
                 ScrollView {
                     VStack(spacing: 10) {
-                        ForEach(model.visibleThreads) { ConversationRow(thread: $0) }
+                        ForEach(model.visibleThreads, id: \.ref) { ConversationListRow(thread: $0) }
                         ForEach(model.waitingQuestions) { QuestionRow(question: $0) }
                         ForEach(model.messages) { MessageRow(message: $0) }
                     }
@@ -141,15 +184,6 @@ struct MessagesPopover: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(width: 440)
-        .task {
-            await model.checkForReplies(soon: true)
-            model.markRepliesSeen()
-        }
-        .onChange(of: model.unreadReplies) { _, unread in if unread > 0 { model.markRepliesSeen() } }
-        // Frosted rather than clear glass, so the art behind tints the panel without showing through the text.
-        .presentationBackground { ZStack { Rectangle().fill(.thinMaterial); Color.black.opacity(0.25) } }
-        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -187,7 +221,7 @@ private struct MessageRow: View {
                 if message.kind == .crashing, let game = model.game(message.gameID) {
                     Button("Email Instead") {
                         model.decline(message)
-                        model.emailDiagnostics(for: game, note: "\(game.name) didn't open several times in a row.")
+                        model.emailDiagnostics(for: game, note: "\(game.name) closed with an error soon after starting, or didn't open, several times in a row.")
                     }
                 }
                 Button(message.action) { model.accept(message) }.buttonStyle(SolidGlassButton(prominent: true))
@@ -207,7 +241,7 @@ private struct QuestionRow: View {
         MessageCard(glyph: .play) {
             Text(question.directX12 == true ? "How did \(question.gameName) run on DirectX 12?" : "Did \(question.gameName) work well?")
                 .font(.system(size: 13, weight: .semibold))
-            Text("Your answer goes to Flake with the game's name\(question.directX12 == true ? " and that it ran DirectX 12" : "")\(writing ? " and what you write" : "")\(writing && model.settings.sendDiagnosticsWhenGamesRunBadly ? ", with the game's diagnostic report" : ". Nothing else is sent").")
+            Text("Your answer goes to Flake with the game's name, Alloy's version and the engine's name\(question.directX12 == true ? ", and that it ran DirectX 12" : "")\(writing ? ", what you write and a random key that lets Flake answer you under Messages" : "")\(writing && model.settings.sendDiagnosticsWhenGamesRunBadly ? ", with the game's diagnostic report" : ". Nothing else is sent").")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if writing {
@@ -227,63 +261,6 @@ private struct QuestionRow: View {
                     Button(question.directX12 == true ? "Something Was Wrong" : "No") { withAnimation(.snappy) { writing = true } }
                     Button(question.directX12 == true ? "Ran Well" : "Yes") { model.answerFeedback(question, worked: true, review: nil) }
                         .buttonStyle(SolidGlassButton(prominent: true))
-                }
-            }
-            .controlSize(.small)
-        }
-    }
-}
-
-/// A conversation with Flake about diagnostics sent from this Mac, with a box to answer.
-struct ConversationRow: View {
-    @EnvironmentObject var model: AppModel
-    let thread: SupportThread
-    @State private var reply = ""
-    @State private var sending = false
-    @State private var problem: String?
-
-    var body: some View {
-        MessageCard(glyph: .message) {
-            Text("Flake about \(thread.game)").font(.system(size: 13, weight: .semibold))
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(thread.messages) { message in
-                    VStack(alignment: message.fromFlake ? .leading : .trailing, spacing: 2) {
-                        Text(message.fromFlake ? "Flake" : "You").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                        Text(message.body).font(.system(size: 12)).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 10).padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(message.fromFlake ? Color.white.opacity(0.12) : Color(red: 0.35, green: 0.55, blue: 1.0).opacity(0.32)))
-                    }
-                    .frame(maxWidth: .infinity, alignment: message.fromFlake ? .leading : .trailing)
-                }
-            }
-            if thread.closed {
-                Text("This conversation has ended.").font(.system(size: 12)).foregroundStyle(.secondary)
-            } else {
-                TextField("Reply to Flake", text: $reply, axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(1...5)
-                    .onChange(of: reply) { _, text in
-                        if text.count > SupportReplies.maxMessageLength { reply = String(text.prefix(SupportReplies.maxMessageLength)) }
-                    }
-                if let problem { Text(problem).font(.system(size: 12)).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true) }
-            }
-            HStack(spacing: 8) {
-                Text("Only this Mac can read this conversation.").font(.system(size: 12)).foregroundStyle(.tertiary)
-                Spacer()
-                Button("Remove") { model.removeConversation(thread) }
-                if !thread.closed {
-                    Button(sending ? "Sending\u{2026}" : "Send") {
-                        sending = true
-                        problem = nil
-                        Task {
-                            problem = await model.sendReply(reply, in: thread)
-                            if problem == nil { reply = "" }
-                            sending = false
-                        }
-                    }
-                    .buttonStyle(SolidGlassButton(prominent: true))
-                    .disabled(sending || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .controlSize(.small)

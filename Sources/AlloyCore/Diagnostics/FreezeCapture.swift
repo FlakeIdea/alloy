@@ -96,7 +96,17 @@ public enum FreezeCapture {
             if block.count > limit { out.append("[… \(block.count - limit) more frames left out …]") }
             out.append("")
         }
-        return out.isEmpty ? nil : out.joined(separator: "\n")
+        // Neither thread is in the capture (the debugger couldn't stop a program held under Wine's loader lock:
+        // Forza Horizon 5, 17 Dec, whose report then had no backtrace section at all): what the capture does hold
+        // says so, and is still the only trace of where the program was.
+        if out.isEmpty {
+            let kept = text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            guard !kept.isEmpty else { return "The capture file is empty: the debugger attached to nothing." }
+            out.append("Neither thread \(String(format: "%04x", waiting)) nor \(String(format: "%04x", holder)) is in the capture. Its first lines:")
+            out += kept.prefix(limit)
+            if kept.count > limit { out.append("[… \(kept.count - limit) more lines left out …]") }
+        }
+        return out.joined(separator: "\n")
     }
 
     /// winedbg's "bt all": each thread starts with "Backtracing for thread 0820 in process 0510 (…):".

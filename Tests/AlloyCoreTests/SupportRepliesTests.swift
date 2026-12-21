@@ -102,6 +102,18 @@ import Testing
         #expect(GameOwnLog.find(executable: steam, prefix: prefix, since: Date().addingTimeInterval(600)) == nil)
     }
 
+    @Test func aStoreGameNeverGetsAnotherGamesLog() throws {
+        let dir = TempDir()
+        let steam = dir.write("prefix/drive_c/Program Files (x86)/Steam/steam.exe", Data())
+        let prefix = dir.url.appendingPathComponent("prefix")
+        // Assetto Corsa Competizione's Unreal log (project AC2), written after The Last of Us Part I was started.
+        dir.write("prefix/drive_c/users/crossover/AppData/Local/AC2/Saved/Logs/AC2.log",
+                  Data("LogInit: Base Directory: C:/Program Files (x86)/Steam/steamapps/common/Assetto Corsa Competizione/AC2/Binaries/Win64/\nLogKsUI: Adding Tyres".utf8))
+        let since = Date().addingTimeInterval(-600)
+        #expect(GameOwnLog.find(executable: steam, prefix: prefix, since: since, gameName: "The Last of Us™ Part I") == nil)
+        #expect(GameOwnLog.find(executable: steam, prefix: prefix, since: since, gameName: "Assetto Corsa Competizione")?.kind == "Unreal Engine log")
+    }
+
     @Test func oldLogsAreLeftOut() throws {
         let dir = TempDir()
         let exe = dir.write("game/Proj/Binaries/Win64/Proj-Win64-Shipping.exe", Data())

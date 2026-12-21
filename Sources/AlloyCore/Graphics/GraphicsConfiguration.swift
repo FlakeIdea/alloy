@@ -145,6 +145,15 @@ public enum MetalFXSpatialUpscaling {
     public static func configValue(_ factor: Double) -> String { String(format: "%g", factor) }
 
     public static func displayName(_ factor: Double) -> String { configValue(factor) + "×" }
+
+    /// True when the setting would do nothing: Alloy's engine enlarges the finished picture in its DirectX 9–11
+    /// swapchain only, and a game that renders with DirectX 12 alone presents through the DirectX 12 engine, which
+    /// leaves the picture as it is. Such a game was offered Upscaling and the Sharp mode anyway, and Sharp also turned
+    /// DLSS → MetalFX off (Cyberpunk 2077, a player's report: 2× on, no effect). `usage` nil (not scanned yet): offered.
+    public static func hasNoEffect(usage: DirectXUsage?, backend: GraphicsBackendKind) -> Bool {
+        guard backend == .dxmt, let usage else { return false }
+        return usage.contains(.d3d12) && usage.isDisjoint(with: [.d3d9, .d3d10, .d3d11])
+    }
 }
 
 /// Per-game graphics/launch configuration. Only options the selected runtime supports are applied.
@@ -187,6 +196,12 @@ public struct GraphicsConfiguration: Codable, Hashable, Sendable {
     public var frameGenerator: FrameGenerator?
     /// Megabytes of the game's memory the engine keeps in RAM (`MemoryKeeper`): nil = Alloy's pick, 0 = off.
     public var keepMemoryMB: Int?
+    /// The shader model DirectX 12 games are told on Alloy's engine (`ShaderModel`). Automatic unless chosen.
+    public var shaderModel: ShaderModel.Setting
+    /// The graphics card games are told on Alloy's engine (`ReportedGraphicsCard`). Automatic unless chosen.
+    public var graphicsCard: ReportedGraphicsCard.Setting = .automatic
+    /// Games see the display's pixels instead of the size it looks like (`FullResolution`). Off unless chosen.
+    public var fullResolution: Bool
 
     public init(backend: GraphicsBackendKind = .wined3dOpenGL,
                 preset: QualityPreset = .balanced,
@@ -204,7 +219,8 @@ public struct GraphicsConfiguration: Codable, Hashable, Sendable {
                 metalFXFrameGeneration: Bool = false,
                 generatedFramesLowDelay: Bool = false,
                 videoMemoryMB: Int? = nil, keepMemoryMB: Int? = nil,
-                frameGenerator: FrameGenerator? = nil) {
+                frameGenerator: FrameGenerator? = nil, shaderModel: ShaderModel.Setting = .automatic,
+                fullResolution: Bool = false, graphicsCard: ReportedGraphicsCard.Setting = .automatic) {
         self.backend = backend
         self.preset = preset
         self.targetFPS = targetFPS
@@ -223,6 +239,9 @@ public struct GraphicsConfiguration: Codable, Hashable, Sendable {
         self.videoMemoryMB = videoMemoryMB
         self.frameGenerator = frameGenerator
         self.keepMemoryMB = keepMemoryMB
+        self.shaderModel = shaderModel
+        self.fullResolution = fullResolution
+        self.graphicsCard = graphicsCard
     }
 
     public init(from decoder: Decoder) throws {
@@ -252,6 +271,9 @@ public struct GraphicsConfiguration: Codable, Hashable, Sendable {
         videoMemoryMB = try c.decodeIfPresent(Int.self, forKey: .videoMemoryMB)
         frameGenerator = try c.decodeIfPresent(FrameGenerator.self, forKey: .frameGenerator)
         keepMemoryMB = try c.decodeIfPresent(Int.self, forKey: .keepMemoryMB)
+        shaderModel = try c.decodeIfPresent(ShaderModel.Setting.self, forKey: .shaderModel) ?? .automatic
+        graphicsCard = try c.decodeIfPresent(ReportedGraphicsCard.Setting.self, forKey: .graphicsCard) ?? .automatic
+        fullResolution = try c.decodeIfPresent(Bool.self, forKey: .fullResolution) ?? false
         // 1.5× was offered until build 78; it reads as 2× now (see MetalFXSpatialUpscaling.factors).
         metalFXSpatialFactor = try c.decodeIfPresent(Double.self, forKey: .metalFXSpatialFactor).map(MetalFXSpatialUpscaling.wholePixels)
         // Up to Alloy 1.0 this was "lowInputDelay", on (one frame) by default. On was nearly always the default rather

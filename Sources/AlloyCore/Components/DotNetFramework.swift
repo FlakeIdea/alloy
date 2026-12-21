@@ -103,9 +103,16 @@ public enum DotNetFramework {
         let previous = WindowsVersion.current(in: prefix) ?? .win10
 
         progress("Removing Wine Mono from \(prefix.name)…")
-        let list = try run(["uninstaller", "--list"], timeout: 120)
-        let monoIDs = monoEntries(inUninstallerList: list.fullLog)
-        for id in monoIDs { try run(["uninstaller", "--remove", id], timeout: 300) }
+        // The list is read again before each removal: removing "Wine Mono Runtime" takes "Wine Mono Windows Support"
+        // with it, and asking Wine to remove an entry that is gone puts up an error box ("The application with GUID
+        // ... was not found") that waits for a click and held the whole install up (19 Dec).
+        var monoIDs: [String] = []
+        while true {
+            let list = try run(["uninstaller", "--list"], timeout: 120)
+            guard let id = monoEntries(inUninstallerList: list.fullLog).first(where: { !monoIDs.contains($0) }) else { break }
+            monoIDs.append(id)
+            try run(["uninstaller", "--remove", id], timeout: 300)
+        }
         if !monoIDs.isEmpty {
             for key in [#"HKLM\Software\Microsoft\NET Framework Setup\NDP\v3.5"#, #"HKLM\Software\Microsoft\NET Framework Setup\NDP\v4"#] {
                 try run(["reg", "delete", key, "/f"], timeout: 60)

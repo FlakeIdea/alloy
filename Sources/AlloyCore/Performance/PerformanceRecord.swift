@@ -207,7 +207,7 @@ public enum PerformanceRecord {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(500))
         timer.setEventHandler { [weak session] in
-            guard let session, session.state.isRunning else { timer.cancel(); return }
+            guard let session, session.state.isRunning, !session.isLetGo else { timer.cancel(); return }
             if let row = recorder.tick(conditions: (ProcessInfo.processInfo.thermalState, ProcessInfo.processInfo.isLowPowerModeEnabled)) {
                 session.note(row)
             }

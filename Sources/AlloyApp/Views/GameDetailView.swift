@@ -87,17 +87,21 @@ struct GameDetailView: View {
                     .padding(16).glassCard()
                 }
                 ProblemsCard(game: game)
-                AntiCheatNote(names: model.antiCheat[game.id] ?? [])
+                AntiCheatNote(names: model.antiCheat[game.id] ?? [],
+                              hint: CompatDatabase.bundled.hint(steamID: CoverArt.steamAppID(of: game).flatMap(UInt32.init), name: game.name))
                 if model.needsDirectX12(game), !model.runsDirectX12(game), !model.canUseD3DMetal(game) {
                     DirectX12Note(game: game)
                 }
                 GraphicsCard(game: game)
+                ShortcutCard(game: game)
+                GameLocationCard(game: game)
 
                 // The page ends here for most people: Play, and how the game should look and run. Everything else
                 // (scrolling, controllers, Windows components, the editor, the log) is one click away.
                 Disclosure(title: "More settings", isExpanded: $showAdvanced) {
                     VStack(spacing: 18) {
                         EditorSaveBar(actions: editorActions).id("editor-save-bar")
+                        ArtworkCard(game: game)
                         ScrollingCard(game: game)
                         if !game.isApp { ControllersCard(game: game) }
                         if let prefix = model.prefix(game.prefixID) {
@@ -141,6 +145,9 @@ struct GameDetailView: View {
             if GameStore.store(for: g) == nil {
                 model.antiCheat[g.id] = await Task.detached { AntiCheat.detect(in: g.folder) }.value
                 // Shown before the first start too: a launcher often just stops at its first picture (SWAT 4).
+                if let finding = await Task.detached(operation: { RockstarLauncher.finding(for: g, prefix: prefix?.path) }).value {
+                    model.showLauncherFinding(finding, for: g.id)
+                }
                 if let program = await Task.detached(operation: { GameLauncherStub.realProgram(for: g) }).value {
                     model.showLauncherFinding(GameLauncherStub.finding(for: g, program: program), for: g.id)
                 }
@@ -163,6 +170,7 @@ struct GameDetailView: View {
     @ViewBuilder var storeSections: some View {
         StoreBanner(game: game, onlyProblems: true)
         StoreGamesShelf(store: game)
+        StoreGameLocations(store: game).padding(.top, 8)
         StoreSteps(store: game).padding(.top, 8)
         ProblemsCard(game: game)
         Disclosure(title: "Advanced", isExpanded: $showAdvanced) {
@@ -175,11 +183,21 @@ struct GameDetailView: View {
 
     @ViewBuilder func controls(_ state: LaunchState) -> some View {
         HStack(spacing: 10) {
-            if state.isRunning {
+            if state.isRunning, model.offersShow(game) {
+                // A running store: its window may be hidden (closed to the Windows notification area).
+                Button { model.show(game) } label: { Label { Text("Show") } icon: { GlyphView(glyph: .play, size: 11) }.padding(.horizontal, 10) }
+                    .buttonStyle(GlassCapsule(prominent: true))
+                    .keyboardShortcut(.defaultAction)
+                Button { model.stop(game) } label: { Label { Text("Stop") } icon: { GlyphView(glyph: .stop, size: 11) } }
+                    .buttonStyle(GhostCapsule())
+            } else if state.isRunning {
                 Button { model.stop(game) } label: { Label { Text("Stop") } icon: { GlyphView(glyph: .stop, size: 11) } }
                     .buttonStyle(PrimaryCapsule(tint: Theme.danger))
                 Button { model.restart(game) } label: { Label { Text("Restart") } icon: { GlyphView(glyph: .restart, size: 12) } }
                     .buttonStyle(GhostCapsule())
+            } else if let move = model.gameMoves[game.id] {
+                Button {} label: { Label { Text(move.buttonLabel) } icon: { GlyphView(glyph: .wait, size: 12) } }
+                    .buttonStyle(PrimaryCapsule()).disabled(true)
             } else if model.preparing.contains(game.id) {
                 Button {} label: { Label { Text(model.steamUpdate(for: game)?.buttonLabel ?? "Getting Ready…") } icon: { GlyphView(glyph: .wait, size: 12) } }
                     .buttonStyle(PrimaryCapsule()).disabled(true)
@@ -194,6 +212,12 @@ struct GameDetailView: View {
             Button {
                 popUpMenu([
                     MenuChoice(title: isStorePage ? "Show in Finder" : "Show Game Files in Finder") { NSWorkspace.shared.activateFileViewerSelecting([game.executableURL]) },
+                    model.shortcut(for: game) == nil
+                        ? MenuChoice(title: "Add to Applications") { model.addShortcut(for: game) }
+                        : MenuChoice(title: "Remove from Applications") { model.removeShortcut(for: game) },
+                    isStorePage
+                        ? MenuChoice(title: "Install Games on Another Drive…", enabled: GameStore.store(for: game) == .steam) { model.addSteamLibrary(for: game) }
+                        : MenuChoice(title: "Move to Another Drive…", enabled: model.gameMoves[game.id] == nil) { model.moveGame(game) },
                     MenuChoice(title: "Diagnostics") { model.selectedGameID = game.id; model.showAdvanced(.diagnostics) },
                     MenuChoice(title: "Add DLL…") { model.chooseDLLs(for: game) },
                     MenuChoice(title: "Environment", enabled: model.prefix(game.prefixID) != nil,
@@ -205,7 +229,8 @@ struct GameDetailView: View {
                         model.save(changed)
                     },
                     MenuChoice(title: "Remove from Alloy…", destructive: true, separatorBefore: true) { model.pendingRemoval = game },
-                ].filter { !isStorePage || !["Add DLL…", "Move to Games", "Move to Apps"].contains($0.title) })
+                ].filter { !isStorePage || !["Add DLL…", "Move to Games", "Move to Apps"].contains($0.title) }
+                 .filter { $0.title != "Install Games on Another Drive…" || GameStore.store(for: game) == .steam })
             } label: { GlyphView(glyph: .more, size: 15) }
                 .buttonStyle(GlassCircle())
                 .help("More")
@@ -228,17 +253,21 @@ struct GameHero<Controls: View>: View {
             HStack(alignment: .bottom, spacing: 26) {
                 CoverArtView(images: images, name: game.name, isStore: GameStore.store(for: game) != nil && !StoreLibraryScanner.startsAGame(game))
                     .frame(width: 128, height: 192)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.15)))
+                    .clipShape(MacIconShape())
+                    .overlay(MacIconShape().strokeBorder(.white.opacity(0.15)))
                     .shadow(color: .black.opacity(0.5), radius: 18, y: 8)
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
                         StatusPill(state: state)
                         if model.offersRayTracing(game) { RayTracingTag() }
                     }
-                    if let logo = CoverImages.image(images.logo) {
-                        Image(nsImage: logo).resizable().aspectRatio(contentMode: .fit)
-                            .frame(maxWidth: 360, maxHeight: 110, alignment: .leading)
+                    if let art = CoverImages.logo(images.logo) {
+                        // Sized to the logo's own shape, and left by its frayed edge, so its solid left edge lines
+                        // up with the buttons below it.
+                        let shape = art.shape, width = min(360, 110 * shape)
+                        Image(nsImage: art.image).resizable().aspectRatio(shape, contentMode: .fit)
+                            .frame(width: width, height: width / shape)
+                            .offset(x: -art.leadingInset * width)
                             .shadow(color: .black.opacity(0.5), radius: 12)
                             .accessibilityLabel(game.name)
                     } else {
@@ -319,21 +348,44 @@ struct StoreBanner: View {
 
 /// Anti-cheat the game ships, so a refused online mode is not a surprise.
 struct AntiCheatNote: View {
+    /// Anti-cheat found in the game's own files.
     let names: [String]
+    /// What the bundled open datasets say about the game (`CompatDatabase`); known before the game is installed.
+    var hint = CompatDatabase.Hint()
+
+    private var antiCheat: (title: String, detail: String)? {
+        if let entry = hint.antiCheat { return CompatDatabase.antiCheatText(entry) }
+        guard !names.isEmpty else { return nil }
+        return ("Uses \(names.joined(separator: " and "))",
+                "Online modes protected by anti-cheat may refuse to run on a Mac; offline and single-player modes usually still work.")
+    }
 
     var body: some View {
-        if !names.isEmpty {
-            HStack(alignment: .top, spacing: 12) {
-                Icon("shield.lefthalf.filled").font(.title3).foregroundStyle(Theme.gradient).frame(width: 26)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Uses \(names.joined(separator: " and "))").font(.headline)
-                    Text("Online modes protected by anti-cheat may refuse to run on a Mac; offline and single-player modes usually still work.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        // Only what holds on a Mac is shown. Reports from Mac players (`hint.mac`) show when there are some; with
+        // none, the row isn't there at all. ProtonDB's reports are from Linux and are not shown.
+        let mac = hint.mac.flatMap(CompatDatabase.macText)
+        if antiCheat != nil || mac != nil {
+            VStack(alignment: .leading, spacing: 12) {
+                if let antiCheat {
+                    row(icon: "shield.lefthalf.filled", title: antiCheat.title, detail: antiCheat.detail)
                 }
-                Spacer()
+                if let mac {
+                    row(icon: "laptopcomputer", title: "How it runs on Macs", detail: mac)
+                }
             }
             .padding(16)
             .glassCard(cornerRadius: 18)
+        }
+    }
+
+    private func row(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Icon(icon).font(.title3).foregroundStyle(Theme.gradient).frame(width: 26)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
         }
     }
 }
@@ -351,7 +403,7 @@ struct DirectX12Note: View {
                 Text("The graphics path it's set to doesn't run DirectX 12. Alloy's engine runs DirectX 12 as an experimental feature: choose Alloy Game Engine DirectX 1–12 under More settings › Graphics backend. Or add Apple's D3DMetal, which comes with Apple's Game Porting Toolkit (Alloy isn't allowed to include it): download the toolkit from Apple, open its “Evaluation environment” disk image, accept Apple's licence, then choose the mounted volume.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Link("Get the Game Porting Toolkit", destination: URL(string: "https://developer.apple.com/games/game-porting-toolkit/")!)
+                    Link("Get It from Apple", destination: D3DMetalVersion.downloadPage)
                     Spacer()
                     if model.importingD3DMetal { ProgressView().controlSize(.small) }
                     Button("Add D3DMetal…") { model.chooseBackend(.d3dMetal, for: game) }.disabled(model.importingD3DMetal).secondaryAction()
@@ -433,10 +485,10 @@ struct ProblemsCard: View {
                     Label { Text(note) } icon: { Icon("checkmark.circle.fill") }.foregroundStyle(Theme.accentAlt)
                 }
                 ForEach(issues.prefix(3)) { finding in
+                    let fixes = model.fixes(for: finding, game: game)
                     HStack(alignment: .top) {
-                        FindingRow(finding: finding)
+                        FindingRow(finding: finding.offering(fixes: fixes.count))
                         Spacer()
-                        let fixes = model.fixes(for: finding, game: game)
                         if let first = fixes.first {
                             VStack(alignment: .trailing, spacing: 6) {
                                 Button(first.title) { model.apply(first, for: finding, game: game) }.primaryAction(Theme.accent)
@@ -477,7 +529,8 @@ struct GraphicsCard: View {
     /// The modes for this game and display, plus the game's current mode if this display would not offer it (Battery
     /// Saver chosen on a faster display), so the page still shows what is set.
     func playModes(caps: BackendCapabilities, current: PlayMode?) -> [PlayMode] {
-        var modes = PlayMode.available(for: game.graphics.backend, capabilities: caps, displayRefreshRate: DisplayInfo.refreshRate())
+        var modes = PlayMode.available(for: game.graphics.backend, capabilities: caps, displayRefreshRate: DisplayInfo.refreshRate(),
+                                       usage: model.traits[game.id]?.usage)
         if let current, !modes.contains(current) { modes.insert(current, at: 0) }
         return modes
     }
@@ -490,7 +543,7 @@ struct GraphicsCard: View {
     }
 
     private func upscalingNote(_ caps: BackendCapabilities) -> String {
-        var parts = ["MetalFX enlarges every frame by a whole factor before the display shows it. For more FPS, lower the resolution in the game and choose a factor here."]
+        var parts = ["MetalFX enlarges every frame by a whole factor before the display shows it. For more FPS, lower the resolution in the game and choose a factor here. With the game at your display's own resolution, 2× already fills every pixel of a Retina display; 3× is for a game set to about a third of it, and otherwise only slows the game."]
         if caps.fsrOnMetalFX.contains(game.graphics.backend) {
             parts.append("In a game with AMD FSR 3, choose FSR 3 in the game's own settings instead: this engine runs it with MetalFX, which looks better than enlarging the finished picture.")
         } else if caps.metalFXUpscaling.contains(game.graphics.backend) {
@@ -545,41 +598,7 @@ struct GraphicsCard: View {
                         .buttonStyle(.flat).foregroundStyle(Theme.accentAlt).font(.system(size: 14))
                 }
                 Divider()
-                // The store app itself (Steam's own window) has no game to upscale.
-                if caps.metalFXUpscaling.contains(game.graphics.backend),
-                   GameStore.store(for: game) == nil || StoreLibraryScanner.startsAGame(game) {
-                    let sharp = current == .sharp
-                    // "DLSS upscaling", not "DLSS": on Alloy's engine a game's DLSS Frame Generation works with this
-                    // off, and a player took the switch to mean all of DLSS.
-                    SettingRow(title: "DLSS upscaling",
-                               summary: sharp ? "Off while Sharp is chosen: Sharp already sharpens every picture."
-                                              : "Lets the game's own DLSS upscaling work on your Mac.") {
-                        Toggle("DLSS upscaling", isOn: Binding(get: { game.graphics.dlss && !sharp },
-                                                     set: { model.setMetalFXScaling($0, for: game) }))
-                            .toggleStyle(.switch).labelsHidden().disabled(sharp)
-                    } details: {
-                        Text(metalFXScalingNote(sharp: sharp)).caption().fixedSize(horizontal: false, vertical: true)
-                    }
-                    Divider()
-                }
-                // DLSS, upscaling, frame generation and ray tracing are here, not under More settings: they change
-                // how the game looks and runs more than anything else on this page.
-                if caps.metalFXSpatialUpscaling.contains(game.graphics.backend) {
-                    SettingRow(title: "Upscaling",
-                               summary: "More FPS: the game draws a smaller picture and your Mac enlarges it.") {
-                        GlassPicker("Upscaling", selection: Binding(get: { game.graphics.metalFXSpatialFactor },
-                                                                  set: { model.setSpatialUpscaling($0, for: game) })) {
-                            Text("Off").tag(Double?.none)
-                            ForEach(spatialFactorChoices(current: game.graphics.metalFXSpatialFactor), id: \.self) { factor in
-                                Text("MetalFX " + MetalFXSpatialUpscaling.displayName(factor)).tag(Double?.some(factor))
-                            }
-                        }
-                        .labelsHidden().fixedSize()
-                    } details: {
-                        Text(upscalingNote(caps)).caption().fixedSize(horizontal: false, vertical: true)
-                    }
-                    Divider()
-                }
+                // In order of what changes a game most: frames added, DLSS, ray tracing, upscaling, then the rest.
                 let frameChoices = FrameGenerationChoice.available(for: game.graphics, capabilities: caps)
                 if frameChoices.count > 1 {
                     let frameChoice = FrameGenerationChoice.current(of: game.graphics, capabilities: caps)
@@ -633,6 +652,35 @@ struct GraphicsCard: View {
                         Divider()
                     }
                 }
+                // The store app itself (Steam's own window) has no game to upscale.
+                if caps.metalFXUpscaling.contains(game.graphics.backend),
+                   GameStore.store(for: game) == nil || StoreLibraryScanner.startsAGame(game) {
+                    let sharp = current == .sharp
+                    // "DLSS upscaling", not "DLSS": on Alloy's engine a game's DLSS Frame Generation works with this
+                    // off, and a player took the switch to mean all of DLSS.
+                    SettingRow(title: "DLSS upscaling",
+                               summary: sharp ? "Off while Sharp is chosen: Sharp already sharpens every picture."
+                                              : "Lets the game's own DLSS upscaling work on your Mac.") {
+                        Toggle("DLSS upscaling", isOn: Binding(get: { game.graphics.dlss && !sharp },
+                                                     set: { model.setMetalFXScaling($0, for: game) }))
+                            .toggleStyle(.switch).labelsHidden().disabled(sharp)
+                    } details: {
+                        Text(metalFXScalingNote(sharp: sharp)).caption().fixedSize(horizontal: false, vertical: true)
+                    }
+                    Divider()
+                }
+                // Ray tracing on Alloy's engine isn't there yet: said here, under DLSS, not beside the engine's name.
+                if game.graphics.backend == .dxmt, model.runtime(for: game)?.hasDXMTD3D12 == true,
+                   !caps.rayTracing.contains(game.graphics.backend) {
+                    SettingRow(title: "Ray tracing",
+                               summary: "Coming soon on Alloy’s engine. It works now on D3DMetal: More settings › Graphics backend.",
+                               hasDetails: false) {
+                        Text("Coming soon").font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(Capsule().fill(.white.opacity(0.1)))
+                    } details: { EmptyView() }
+                    Divider()
+                }
                 if caps.rayTracing.contains(game.graphics.backend) {
                     SettingRow(title: "Ray tracing",
                                summary: "Lifelike reflections and shadows in games that have them. Costs FPS.") {
@@ -641,6 +689,54 @@ struct GraphicsCard: View {
                             .toggleStyle(.switch).labelsHidden()
                     } details: {
                         Text(RayTracing.help).caption().fixedSize(horizontal: false, vertical: true)
+                    }
+                    Divider()
+                }
+                // DLSS, upscaling, frame generation and ray tracing are here, not under More settings: they change
+                // how the game looks and runs more than anything else on this page.
+                if caps.metalFXSpatialUpscaling.contains(game.graphics.backend),
+                   !MetalFXSpatialUpscaling.hasNoEffect(usage: model.traits[game.id]?.usage, backend: game.graphics.backend) {
+                    SettingRow(title: "Upscaling",
+                               summary: "More FPS: the game draws a smaller picture and your Mac enlarges it.") {
+                        GlassPicker("Upscaling", selection: Binding(get: { game.graphics.metalFXSpatialFactor },
+                                                                  set: { model.setSpatialUpscaling($0, for: game) })) {
+                            Text("Off").tag(Double?.none)
+                            ForEach(spatialFactorChoices(current: game.graphics.metalFXSpatialFactor), id: \.self) { factor in
+                                Text("MetalFX " + MetalFXSpatialUpscaling.displayName(factor)).tag(Double?.some(factor))
+                            }
+                        }
+                        .labelsHidden().fixedSize()
+                    } details: {
+                        Text(upscalingNote(caps)).caption().fixedSize(horizontal: false, vertical: true)
+                    }
+                    Divider()
+                }
+                // Shown on a Retina display, and wherever it is on so it can be turned off again.
+                if let sizes = FullResolution.sizes() ?? (game.graphics.fullResolution ? ("", "") : nil) {
+                    SettingRow(title: FullResolution.title,
+                               summary: sizes.full.isEmpty ? "Games can use every pixel of a Retina display."
+                                   : FullResolution.summary(usual: sizes.usual, full: sizes.full)) {
+                        Toggle(FullResolution.title, isOn: Binding(get: { game.graphics.fullResolution },
+                                                                   set: { model.setFullResolution($0, for: game) }))
+                            .toggleStyle(.switch).labelsHidden()
+                    } details: {
+                        Text(FullResolution.help).caption().fixedSize(horizontal: false, vertical: true)
+                    }
+                    Divider()
+                }
+                // Input delay is here, not under More settings (asked for on 19 Dec): competitive players look for it.
+                if caps.frameQueue.contains(game.graphics.backend) {
+                    SettingRow(title: "Low input delay",
+                               summary: "Your clicks and keys reach the screen about a frame sooner.") {
+                        GlassPicker("Low input delay", selection: Binding(get: { game.graphics.frameQueue },
+                                                                           set: { model.setFrameQueue($0, for: game) })) {
+                            Text("On").tag(FrameQueue.lowInputDelay)
+                            Text("Off").tag(FrameQueue.standard)
+                            Text("Game's own").tag(FrameQueue.game)
+                        }
+                        .labelsHidden().fixedSize()
+                    } details: {
+                        Text(FrameQueue.help).caption().fixedSize(horizontal: false, vertical: true)
                     }
                     Divider()
                 }
@@ -736,8 +832,149 @@ struct GraphicsCard: View {
     }
 }
 
+/// The game's own icon in the Applications folder (`GameShortcut`), as a switch on the page instead of only in the
+/// … menu, so the game opens from Launchpad, Spotlight or the Dock without opening Alloy first. The Icon button
+/// beside it opens a window that shows the icon both ways and asks whether the choice is for this game or all.
+struct ShortcutCard: View {
+    @EnvironmentObject private var model: AppModel
+    let game: Game
+    @State private var choosingIcon = false
+
+    var body: some View {
+        Panel("Shortcut") {
+            SettingRow(title: "Show in Applications",
+                       summary: "Open \(game.name) from Launchpad, Spotlight or the Dock, without opening Alloy first.",
+                       hasDetails: false) {
+                HStack(spacing: 12) {
+                    Button { choosingIcon = true } label: {
+                        HStack(spacing: 6) {
+                            GlyphView(glyph: .advanced, size: 13)
+                            Text("Icon…")
+                        }
+                    }
+                    .buttonStyle(GlassCapsule(height: 30))
+                    .help("Choose how the shortcut’s icon looks")
+                    .accessibilityLabel("Shortcut icon options")
+                    Toggle("Show in Applications", isOn: Binding(get: { model.shortcut(for: game) != nil },
+                                                                 set: { $0 ? model.addShortcut(for: game) : model.removeShortcut(for: game) }))
+                        .toggleStyle(.switch).labelsHidden()
+                }
+            } details: { EmptyView() }
+        }
+        .sheet(isPresented: $choosingIcon) { ShortcutIconSheet(game: game) { choosingIcon = false } }
+    }
+}
+
+/// The shortcut icon both ways, side by side, and whether the choice is for this game alone or for every game.
+struct ShortcutIconSheet: View {
+    @EnvironmentObject private var model: AppModel
+    let game: Game
+    let close: () -> Void
+    @State private var badge = true
+    @State private var allGames = false
+    @State private var previews: [Bool: NSImage] = [:]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Shortcut icon").font(.title2.bold())
+                Text("How \(game.name) looks in Applications, Launchpad and the Dock.").foregroundStyle(.secondary)
+            }
+            HStack(spacing: 16) {
+                tile(true, title: "With Alloy’s icon", note: "Shows the game opens in Alloy.")
+                tile(false, title: "Game’s picture only", note: "Looks like the game’s own app.")
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Use this for").font(.headline)
+                Picker("Use this for", selection: $allGames) {
+                    Text("This game only").tag(false)
+                    Text("All games").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                Text(allGames ? "Every game’s shortcut gets this icon style, including games that had their own choice."
+                              : "Other games keep the style they have.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
+                Button("Done") {
+                    model.setShortcutBadge(badge, for: allGames ? nil : game)
+                    close()
+                }
+                .keyboardShortcut(.defaultAction).primaryAction()
+            }
+            .controlSize(.large)
+        }
+        .padding(28)
+        .frame(width: 520)
+        .onAppear {
+            badge = model.shortcutBadge(for: game)
+            previews = [true: model.shortcutIconPreview(for: game, badge: true),
+                        false: model.shortcutIconPreview(for: game, badge: false)].compactMapValues { $0 }
+        }
+    }
+
+    private func tile(_ withBadge: Bool, title: String, note: String) -> some View {
+        let selected = badge == withBadge
+        return Button { badge = withBadge } label: {
+            VStack(spacing: 8) {
+                Group {
+                    if let image = previews[withBadge] { Image(nsImage: image).resizable().interpolation(.high) }
+                    else { RoundedRectangle(cornerRadius: 24, style: .continuous).fill(.white.opacity(0.08)) }
+                }
+                .frame(width: 128, height: 128)
+                Text(title).font(.headline)
+                Text(note).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.flat)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(selected ? 0.10 : 0.03)))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Color.white.opacity(0.1)), lineWidth: selected ? 2 : 1))
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Where the game is kept, with a button to move it to another drive or folder (`AppModel.moveGame`). For Steam's
+/// own entry the button adds a Steam library on another drive instead, where Steam then installs games.
+struct GameLocationCard: View {
+    @EnvironmentObject private var model: AppModel
+    let game: Game
+
+    private var isSteamItself: Bool { GameStore.store(for: game) == .steam && !StoreLibraryScanner.startsAGame(game) }
+
+    var body: some View {
+        // A store's own app other than Steam has nothing to move from here.
+        if GameStore.store(for: game) == nil || GameStore.store(for: game) == .steam {
+            Panel("Location") {
+                SettingRow(title: isSteamItself ? "Install games on another drive" : "Move this game",
+                           summary: isSteamItself
+                               ? "Give Steam a folder on another drive or in another place. Steam then offers it when you install a game."
+                               : (GameStore.store(for: game) == nil ? "Now \(AppModel.diskSummary(of: game.folder)). " : "")
+                                   + "Move it to an external drive or another folder; Alloy keeps it playable.",
+                           hasDetails: false) {
+                    if let move = model.gameMoves[game.id] {
+                        Text(move.buttonLabel).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.secondary)
+                    } else {
+                        Button(isSteamItself ? "Choose Folder…" : "Move…") {
+                            if isSteamItself { model.addSteamLibrary(for: game) } else { model.moveGame(game) }
+                        }
+                        .buttonStyle(GlassCapsule(height: 30))
+                    }
+                } details: { EmptyView() }
+            }
+        }
+    }
+}
+
 /// The engine the game runs on, first in the Graphics card: which engine, which DirectX versions it runs, and (on
-/// Alloy's own engine) that ray tracing is still to come. It was a grey footnote under the card before.
+/// (Ray tracing's "coming soon" is a row of its own, under DLSS upscaling.)
 struct EngineHeader: View {
     @EnvironmentObject var model: AppModel
     let game: Game
@@ -756,15 +993,6 @@ struct EngineHeader: View {
                 Text(backend.directXVersions(on: runtime)).font(.system(size: 14)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            if alloyEngine, !game.isApp {
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text("Ray tracing: coming soon").font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(Capsule().fill(.white.opacity(0.1)))
-                    Text("Works now on D3DMetal: More settings › Graphics backend")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-            }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.04)))
@@ -1220,9 +1448,9 @@ struct FrameGenerationBanner: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("\(game.name) supports frame generation").font(.headline)
                 Text((alloyFrames ? "Alloy Frame Generation works with it now: turn it on under More settings. " : "")
-                     + "It also ships NVIDIA DLSS Frame Generation, which Apple's D3DMetal 4 can run as MetalFX frame generation, for up to twice the frames on screen. D3DMetal comes with Apple's Game Porting Toolkit (a version with D3DMetal 4), which Alloy isn't allowed to include: add it, and the game is switched to D3DMetal. D3DMetal 4's frame generation isn't tested in Alloy yet.")
+                     + "It also ships NVIDIA DLSS Frame Generation, which Apple's D3DMetal 4 can run as MetalFX frame generation, for up to twice the frames on screen. D3DMetal comes with Apple's “\(D3DMetalVersion.recommendedDownloadName)”, which Alloy isn't allowed to include: add it, and the game is switched to D3DMetal. D3DMetal 4's frame generation isn't tested in Alloy yet.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Link("Get the Game Porting Toolkit", destination: URL(string: "https://developer.apple.com/games/game-porting-toolkit/")!)
+                Link("Get It from Apple", destination: D3DMetalVersion.downloadPage)
                     .font(.callout)
             }
             Spacer()
@@ -1361,21 +1589,11 @@ struct GameEditor: View {
                         Text("The environment's engine").tag(String?.none)
                         ForEach(model.runtimes) { Text($0.displayName).tag(String?.some($0.id)) }
                     }
-                    Text("Leave this on the environment's engine. To use a graphics path from another engine, pick it under Graphics backend below and Alloy moves the game for you.")
+                    Text("Leave this on the environment's engine. Pick another and Alloy asks before the game next starts, then moves the whole environment to it. To use a graphics path from another engine, pick it under Graphics backend below and Alloy moves the game for you.")
                         .caption()
                     TextField("Launch arguments", text: $argumentText, prompt: Text("e.g. -dx11 -windowed"))
                     Text("Extra words added after the program's name when it starts, as a game's shortcut would on Windows. Leave empty unless a guide tells you to add one.")
                         .caption()
-                    HStack {
-                        Text("Artwork")
-                        Spacer()
-                        Button("Choose Image…") {
-                            if let url = AppModel.chooseFile(types: ["png", "jpg", "jpeg", "webp", "ico", "bmp"], prompt: "Use Image") {
-                                draft.artwork = url
-                            }
-                        }
-                        if draft.artwork != nil { Button("Clear") { draft.artwork = nil } }
-                    }
                 }
             }
 
@@ -1398,8 +1616,8 @@ struct GameEditor: View {
                         })) {
                             ForEach(options, id: \.kind) { entry in
                                 switch entry.option {
-                                case .here: Text(entry.kind.pathLabel(on: model.runtime(for: draft))).tag(entry.kind)
-                                case .otherEngine(let runtime): Text("\(entry.kind.displayName(on: runtime)), \(entry.kind.directXVersions(on: runtime)) (on \(runtime.displayName))").tag(entry.kind)
+                                case .here: Text(entry.kind.settingsMenuLabel(on: model.runtime(for: draft))).tag(entry.kind)
+                                case .otherEngine(let runtime): Text("\(entry.kind.settingsMenuLabel(on: runtime)) (on \(runtime.displayName))").tag(entry.kind)
                                 case .addD3DMetal: Text("\(entry.kind.displayName), \(entry.kind.directXVersions) (add from Apple's Game Porting Toolkit)").tag(entry.kind)
                                 }
                             }
@@ -1435,15 +1653,19 @@ struct GameEditor: View {
                                 .caption()
                         }
                         if draft.graphics.backend != .d3dMetal {
-                            Toggle("Force DirectX 11 (-dx11, Unreal Engine)", isOn: $draft.graphics.forceDX11)
-                            Text("Asks the game to use DirectX 11 instead of 12. Many Unreal Engine games then run on Alloy's engine with DirectX 11, which is often faster and steadier than DirectX 12. Not used on D3DMetal, which runs DirectX 12.")
+                            Toggle("Force DirectX 11 (Unreal and Unity games)", isOn: $draft.graphics.forceDX11)
+                            Text("Asks the game to use DirectX 11 instead of 12 (-dx11 for Unreal Engine, -force-d3d11 for Unity). Many games then run on Alloy's engine with DirectX 11, which is often faster and steadier than DirectX 12. Not used on D3DMetal, which runs DirectX 12.")
                                 .caption()
                         }
-                        if caps.frameQueue.contains(draft.graphics.backend) {
-                            GlassPicker("Frames prepared ahead", selection: $draft.graphics.frameQueue) {
-                                ForEach(FrameQueue.allCases) { Text($0.displayName).tag($0) }
+                        if draft.graphics.backend == .dxmt {
+                            Picker("Shader Model (DirectX 12)", selection: $draft.graphics.shaderModel) {
+                                ForEach(ShaderModel.Setting.allCases, id: \.self) { Text($0.title).tag($0) }
                             }
-                            Text(FrameQueue.help).caption()
+                            Text(ShaderModel.help).caption()
+                            Picker("Graphics card shown to the game", selection: $draft.graphics.graphicsCard) {
+                                ForEach(ReportedGraphicsCard.Setting.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }
+                            Text(ReportedGraphicsCard.help).caption()
                         }
                         if caps.supportsMetalHUD {
                             Toggle("Show metrics when the game starts", isOn: $draft.graphics.metalHUD)
@@ -1458,6 +1680,11 @@ struct GameEditor: View {
                                 .caption()
                         }
                         // Shown for 32-bit games, and when the traits aren't known yet.
+                        // Only where it applies: the folder has such a file, or the switch is off for this game.
+                        if !draft.loadsFolderModFiles || !ModLoaderDLLs.present(beside: draft.executableURL).isEmpty {
+                            Toggle(ModLoaderDLLs.settingTitle, isOn: $draft.loadsFolderModFiles)
+                            Text(ModLoaderDLLs.settingHelp).caption()
+                        }
                         if caps.largeAddressSpace && (traits.map { $0.machine == .x86 } ?? true) {
                             Toggle("More memory for 32-bit games", isOn: $draft.largeAddressSpace)
                             Text(LargeAddressSpace.help).caption()
@@ -1559,8 +1786,9 @@ struct GameEditor: View {
         g.environment = draft.environment
         g.graphics = draft.graphics
         g.largeAddressSpace = draft.largeAddressSpace
+        g.loadsFolderModFiles = draft.loadsFolderModFiles
         g.directDraw = draft.directDraw
-        g.artwork = draft.artwork
+        // Cover and background are set in their own card (`ArtworkCard`), saved straight away, not here.
         g.notes = draft.notes
         return g
     }

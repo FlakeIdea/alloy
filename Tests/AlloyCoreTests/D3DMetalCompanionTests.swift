@@ -110,6 +110,68 @@ import Testing
         #expect(fm.fileExists(atPath: win.appendingPathComponent(StreamlineStandIn.fileName).path))
     }
 
+    /// Game Porting Toolkit 4.0 beta 4 names its DLSS library only `nvngx-on-metalfx`. In the D3DMetal copy it has to
+    /// stand under `nvngx`, in place of the engine's own (DXMT's), also in a copy an older Alloy made.
+    @Test func theD3DMetalCopyUsesD3DMetalsDLSSLibrary() throws {
+        let dir = TempDir()
+        let root = dir.url.appendingPathComponent("Runtimes/engine-1/wine")
+        dir.write("Runtimes/engine-1/wine/lib/wine/x86_64-unix/ntdll.so", Data("engine".utf8))
+        dir.write("Runtimes/engine-1/wine/lib/wine/x86_64-windows/nvngx.dll", Data("MZ dxmt ngx".utf8))
+        let companion = D3DMetalCompanion.location(forEngineRoot: root)
+        dir.write("Runtimes/engine-1/d3dmetal/wine/bin/wine", Data("#!/bin/sh\n".utf8), executable: true)
+        dir.write("Runtimes/engine-1/d3dmetal/wine/lib/external/D3DMetal.framework/D3DMetal", Data())
+        let lib = "Runtimes/engine-1/d3dmetal/wine/lib/wine"
+        dir.write("\(lib)/x86_64-windows/nvngx.dll", Data("MZ dxmt ngx".utf8))
+        dir.write("\(lib)/x86_64-windows/nvngx-on-metalfx.dll", Data("MZ apple ngx".utf8))
+        dir.write("\(lib)/x86_64-unix/nvngx-on-metalfx.so", Data("apple ngx unix".utf8))
+        let now = try #require(D3DMetalCompanion.ntdllStamp(engineRoot: root, fileManager: fm))
+        try JSONFileStore<D3DMetalCompanion.Stamp>(fileURL: companion.deletingLastPathComponent().appendingPathComponent(D3DMetalCompanion.stampName))
+            .save(.init(engineNtdllSize: now.size, engineNtdllModified: now.modified, d3dMetalVersion: "4.0b4", createdAt: Date()))
+        #expect(D3DMetalCompanion.find(forEngineRoot: root, binaryName: "wine") != nil)
+        let copy = dir.url.appendingPathComponent(lib)
+        #expect(try Data(contentsOf: copy.appendingPathComponent("x86_64-windows/nvngx.dll")) == Data("MZ apple ngx".utf8))
+        #expect(try Data(contentsOf: copy.appendingPathComponent("x86_64-unix/nvngx.so")) == Data("apple ngx unix".utf8))
+        // Apple's files stay under their own names, and the engine keeps its own library.
+        #expect(fm.fileExists(atPath: copy.appendingPathComponent("x86_64-windows/nvngx-on-metalfx.dll").path))
+        #expect(try Data(contentsOf: root.appendingPathComponent("lib/wine/x86_64-windows/nvngx.dll")) == Data("MZ dxmt ngx".utf8))
+        // A copy from a toolkit that has no file of that name (or names it nvngx itself) is left as it is.
+        try fm.removeItem(at: copy.appendingPathComponent("x86_64-windows/nvngx-on-metalfx.dll"))
+        dir.write("\(lib)/x86_64-windows/nvngx.dll", Data("MZ gptk 3 ngx".utf8))
+        D3DMetalCompanion.useD3DMetalsDLSSLibrary(wineRoot: companion, fileManager: fm)
+        #expect(try Data(contentsOf: copy.appendingPathComponent("x86_64-windows/nvngx.dll")) == Data("MZ gptk 3 ngx".utf8))
+    }
+
+    @Test func theD3DMetalCopyGetsWinesOwnDirect3D10Core() throws {
+        let dir = TempDir(); let fm = FileManager.default
+        let windows = "copy/lib/wine/x86_64-windows"
+        dir.write("\(windows)/d3d10core.dll", Data("MZ dxmt d3d10core".utf8))
+        let copy = dir.url.appendingPathComponent("copy")
+        // An engine without Wine's file: the copy is left as it is.
+        D3DMetalCompanion.useWinesDirect3D10Core(wineRoot: copy, fileManager: fm)
+        #expect(try Data(contentsOf: dir.url.appendingPathComponent("\(windows)/d3d10core.dll")) == Data("MZ dxmt d3d10core".utf8))
+        dir.write("\(windows)/d3d10core-wine.dll", Data("MZ wine d3d10core".utf8))
+        D3DMetalCompanion.useWinesDirect3D10Core(wineRoot: copy, fileManager: fm)
+        D3DMetalCompanion.useWinesDirect3D10Core(wineRoot: copy, fileManager: fm)
+        #expect(try Data(contentsOf: dir.url.appendingPathComponent("\(windows)/d3d10core.dll")) == Data("MZ wine d3d10core".utf8))
+        #expect(fm.fileExists(atPath: dir.url.appendingPathComponent("\(windows)/d3d10core-wine.dll").path))
+    }
+
+    @Test func steamsConnectionLogLosesAccountAndAddresses() {
+        let line = "[2026-12-19 10:00:01] [Connecting, 4, 7] [U:1:123456789] ConnectFailed('Timeout') (162.254.196.84:27017, WebSocket) ext1-fra1.steamserver.net:443 76561198000000001"
+        let out = SteamConnectionLog.scrub(line)
+        for secret in ["123456789", "162.254", "fra1", "7656119"] { #expect(!out.contains(secret)) }
+        #expect(out.contains("ConnectFailed") && out.contains("WebSocket") && out.contains("Connecting"))
+        // A report about Steam that signed in gets no connection log; one that never did gets it.
+        let exe = URL(fileURLWithPath: "/p/drive_c/Program Files (x86)/Steam/steam.exe")
+        let on = "[2026-12-19 10:00:05] [Logged On, 4, 7] [U:1:1] ok"
+        var zone = TimeZone.current; zone = TimeZone(identifier: "UTC") ?? zone
+        #expect(SteamConnectionLog.belongsInReport(executable: exe, arguments: [], connectionLog: line, since: nil))
+        #expect(!SteamConnectionLog.belongsInReport(executable: exe, arguments: [], connectionLog: on, since: nil))
+        #expect(!SteamConnectionLog.belongsInReport(executable: URL(fileURLWithPath: "/g/Game.exe"), arguments: [], connectionLog: line, since: nil))
+        #expect(GameStore.battlenet.helperOverrides == "systemsurvey.exe=" && GameStore.steam.helperOverrides == nil)
+        #expect(WindowsFontLinks.registryFile(for: []).contains("\"SimSun\"=\"Songti SC\""))
+    }
+
     @Test func aDirectX12OnlyProgramStaysDirectX12() {
         let dir = TempDir()
         var twelve = PEFixture.make(); twelve.append(Data("d3d12.dll dxgi.dll".utf8))
@@ -165,4 +227,38 @@ import Testing
         dir.write("prefix/drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests/A1.item", try JSONSerialization.data(withJSONObject: escaping))
         #expect(StoreGameProgram.game(for: entry, in: prefix) == nil)
     }
+}
+
+@Test func gamesAreToldAnAMDCardUnlessTheyWantAnother() {
+    let game = URL(fileURLWithPath: "/g/Game-Win64-Shipping.exe")
+    #expect(ReportedGraphicsCard.identity(.automatic, program: game, nvidiaMode: false) == .amd)
+    #expect(ReportedGraphicsCard.engineConfig(.automatic, program: game, nvidiaMode: false).contains("dxgi.customVendorId=1002"))
+    // DLSS on: the engine names its own NVIDIA card, so nothing is set.
+    #expect(ReportedGraphicsCard.engineConfig(.automatic, program: game, nvidiaMode: true).isEmpty)
+    #expect(ReportedGraphicsCard.engineConfig(.amd, program: game, nvidiaMode: true).isEmpty)
+    // Frostbite and Naughty Dog games keep Apple, as D3DMetal answers them.
+    #expect(ReportedGraphicsCard.engineConfig(.automatic, program: URL(fileURLWithPath: "/g/BFV.exe"), nvidiaMode: false).isEmpty)
+    #expect(ReportedGraphicsCard.identity(.automatic, program: URL(fileURLWithPath: "/g/tlou-i.exe"), nvidiaMode: false) == .apple)
+    #expect(ReportedGraphicsCard.engineConfig(.apple, program: game, nvidiaMode: false).isEmpty)
+    // A name with spaces is quoted for the engine's settings reader.
+    #expect(ReportedGraphicsCard.engineConfig(.amd, program: game, nvidiaMode: false).contains("dxgi.customDeviceDesc=\"AMD Radeon VII\""))
+    // Settings saved before the choice existed read as Automatic.
+    #expect(GraphicsConfiguration().graphicsCard == .automatic)
+}
+
+@Test func longEngineSettingsGoInAFile() throws {
+    let fm = FileManager.default
+    let prefix = fm.temporaryDirectory.appendingPathComponent("alloy-settings-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: prefix) }
+    let id = UUID()
+    let path = try #require(EngineSettingsFile.write(["dxgi.customDeviceDesc=\"AMD Radeon VII\"", "d3d12.shaderModel=6.6"], gameID: id, prefix: prefix))
+    #expect(path == #"C:\windows\temp\alloy-engine-"# + id.uuidString + ".conf")
+    let text = try String(contentsOf: prefix.appendingPathComponent("drive_c/windows/temp/alloy-engine-\(id.uuidString).conf"), encoding: .utf8)
+    #expect(text == "dxgi.customDeviceDesc = \"AMD Radeon VII\"\nd3d12.shaderModel = 6.6\n")
+    // Never through a link out of the environment.
+    let linked = fm.temporaryDirectory.appendingPathComponent("alloy-settings-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: linked) }
+    try fm.createDirectory(at: linked.appendingPathComponent("drive_c/windows"), withIntermediateDirectories: true)
+    try fm.createSymbolicLink(at: linked.appendingPathComponent("drive_c/windows/temp"), withDestinationURL: fm.temporaryDirectory)
+    #expect(EngineSettingsFile.write(["a=b"], gameID: id, prefix: linked) == nil)
 }

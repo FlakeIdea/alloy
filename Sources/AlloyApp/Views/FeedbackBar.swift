@@ -55,7 +55,7 @@ struct FeedbackBar: View {
                         .primaryAction(Theme.accent)
                 }
             }
-            Text("Your answer goes to Flake with the game's name\(dx12 ? " and that it ran DirectX 12" : "")\(writing ? " and what you write" : "")\(writing && model.settings.sendDiagnosticsWhenGamesRunBadly ? ", with the game's diagnostic report" : ""). \(writing && model.settings.sendDiagnosticsWhenGamesRunBadly ? "" : "Nothing else is sent. ")You can turn this off in Settings.")
+            Text("Your answer goes to Flake with the game's name, Alloy's version and the engine's name\(dx12 ? ", and that it ran DirectX 12" : "")\(writing ? ", what you write and a random key that lets Flake answer you under Messages" : "")\(writing && model.settings.sendDiagnosticsWhenGamesRunBadly ? ", with the game's diagnostic report" : ""). \(writing && model.settings.sendDiagnosticsWhenGamesRunBadly ? "" : "Nothing else is sent. ")You can turn this off in Settings.")
                 .font(.callout).foregroundStyle(.tertiary)
         }
         .padding(16)

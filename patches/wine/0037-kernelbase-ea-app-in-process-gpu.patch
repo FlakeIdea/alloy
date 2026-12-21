@@ -1,0 +1,57 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] kernelbase: the EA app and Amazon Games draw in their own process.
+
+The EA app (EADesktop.exe: Qt with the Chromium Embedded Framework, helpers named EACefSubProcess.exe) hands
+its pages to a separate GPU process, which the macOS driver cannot show: the app ran with no window at all
+(19 Dec, after an install that finished). With --in-process-gpu its sign-in page and main window draw. It does
+not get --disable-gpu as Steam's helper does: with it the EA window stays empty.
+
+Amazon Games' window is "Amazon Games UI.exe" (Electron), started by "Amazon Games.exe": it ran with no window
+either. It gets the switches Steam's helper and the Paradox launcher get, and then shows its sign-in page.
+
+Applies after 0028. Wine is LGPL 2.1+; this patch is under the same licence.
+---
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -582,7 +582,8 @@
+             for (p = app_name; *p && !ubisoft; p++) ubisoft = !wcsnicmp( p, dir, ARRAY_SIZE(dir) - 1 );
+         }
+         if ((!wcsicmp( exe, L"steamwebhelper.exe" ) || !wcsicmp( exe, L"UplayWebCore.exe" ) ||
+-             !wcsicmp( exe, L"Paradox Launcher.exe" ) || rockstar || ubisoft) && !wcsstr( tidy_cmdline, L"--type=" )
++             !wcsicmp( exe, L"Paradox Launcher.exe" ) || !wcsicmp( exe, L"Amazon Games UI.exe" ) ||
++             rockstar || ubisoft) && !wcsstr( tidy_cmdline, L"--type=" )
+             && !wcsstr( tidy_cmdline, L"--in-process-gpu" ))
+         {
+             static const WCHAR extra[] = L" --no-sandbox --in-process-gpu --disable-gpu";
+@@ -594,6 +595,31 @@
+                 memcpy( buf, tidy_cmdline, len * sizeof(WCHAR) );
+                 memcpy( buf + len, extra, sizeof(extra) );
+                 FIXME( "HACK: starting the Steam web helper with%s\n", debugstr_w(extra) );
++                if (tidy_cmdline != cmd_line) RtlFreeHeap( GetProcessHeap(), 0, tidy_cmdline );
++                tidy_cmdline = buf;
++            }
++        }
++    }
++
++    /* Alloy: the EA app (EADesktop.exe, Qt with Chromium Embedded) draws its pages from a separate GPU process too:
++     * it ran with no window at all. It gets only --in-process-gpu: with --disable-gpu as well its window stays
++     * empty (the page is handed over as a texture). Its helpers are EACefSubProcess.exe, so the name is enough. */
++    {
++        const WCHAR *exe = wcsrchr( app_name, '\\' );
++        exe = exe ? exe + 1 : app_name;
++
++        if (!wcsicmp( exe, L"EADesktop.exe" ) && !wcsstr( tidy_cmdline, L"--type=" )
++            && !wcsstr( tidy_cmdline, L"--in-process-gpu" ))
++        {
++            static const WCHAR extra[] = L" --in-process-gpu";
++            SIZE_T len = lstrlenW( tidy_cmdline );
++            WCHAR *buf = RtlAllocateHeap( GetProcessHeap(), 0, (len + ARRAY_SIZE(extra)) * sizeof(WCHAR) );
++
++            if (buf)
++            {
++                memcpy( buf, tidy_cmdline, len * sizeof(WCHAR) );
++                memcpy( buf + len, extra, sizeof(extra) );
++                FIXME( "HACK: starting the EA app with%s\n", debugstr_w(extra) );
+                 if (tidy_cmdline != cmd_line) RtlFreeHeap( GetProcessHeap(), 0, tidy_cmdline );
+                 tidy_cmdline = buf;
+             }

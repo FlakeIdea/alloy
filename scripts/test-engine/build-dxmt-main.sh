@@ -15,11 +15,37 @@ here=${0:A:h}
 [ -f "$src/meson.build" ] || { echo "No DXMT checkout in $src" >&2; exit 2; }
 [ -x "$wine/tools/winebuild/winebuild" ] || { echo "No tools/winebuild/winebuild in $wine" >&2; exit 2; }
 [ -f "$ci" ] || { echo "No such file: $ci" >&2; exit 2; }
-for p in "$here/../../patches/dxmt-main/"*.patch; do
-  if git -C "$src" apply --check "$p" 2>/dev/null; then git -C "$src" apply "$p"; echo "Applied ${p:t}"
-  elif git -C "$src" apply --check --reverse "$p" 2>/dev/null; then echo "Already applied: ${p:t}"
-  else echo "${p:t} does not apply to $src" >&2; exit 1; fi
+patches=("$here/../../patches/dxmt-main/"*.patch)
+# A later patch may change lines an earlier one added, so which patches the checkout already has is decided for the
+# series: its files are compared with HEAD plus the first k patches (all of them first, then fewer), and the patches
+# after those k are applied. A checkout with changes of its own is checked patch by patch, as before.
+touched=(${(u)${(f)"$(for p in $patches; do git -C "$src" apply --numstat "$p" | cut -f3-; done)"}})
+idx=$(mktemp "${TMPDIR:-/tmp}/dxmt-main-index.XXXXXX")
+have=-1
+for (( k = ${#patches}; k >= 0 && have < 0; k-- )); do
+  rm -f "$idx"; GIT_INDEX_FILE=$idx git -C "$src" read-tree HEAD
+  ok=1
+  for p in ${patches[1,k]}; do GIT_INDEX_FILE=$idx git -C "$src" apply --cached "$p" 2>/dev/null || { ok=0; break; }; done
+  for f in $touched; do
+    (( ok )) || break
+    want=$(GIT_INDEX_FILE=$idx git -C "$src" ls-files -s -- ":(literal)$f" | cut -d' ' -f2)
+    got=; [ -e "$src/$f" ] && got=$(git -C "$src" hash-object -- "$src/$f")
+    [ "$want" = "$got" ] || ok=0
+  done
+  (( ok )) && have=$k
 done
+rm -f "$idx"
+if (( have >= 0 )); then
+  for p in ${patches[1,have]}; do echo "Already applied: ${p:t}"; done
+  for p in ${patches[have+1,-1]}; do git -C "$src" apply "$p"; echo "Applied ${p:t}"; done
+else
+  echo "$src has changes of its own besides the patches; checking them one by one"
+  for p in $patches; do
+    if git -C "$src" apply --check "$p" 2>/dev/null; then git -C "$src" apply "$p"; echo "Applied ${p:t}"
+    elif git -C "$src" apply --check --reverse "$p" 2>/dev/null; then echo "Already applied: ${p:t}"
+    else echo "${p:t} does not apply to $src" >&2; exit 1; fi
+  done
+fi
 mkdir -p "$out"; out=${out:A}
 work=$(mktemp -d "${TMPDIR:-/tmp}/dxmt-main-build.XXXXXX")
 trap 'rm -rf "$work"' EXIT

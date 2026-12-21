@@ -77,6 +77,22 @@ extension PageHeader where Trailing == EmptyView {
     init(title: String, subtitle: String) { self.init(title: title, subtitle: subtitle, trailing: { EmptyView() }) }
 }
 
+/// The outline of every icon and cover in Alloy (stores, apps, games): the rounded square of macOS app icons, whose
+/// corner radius is 185 of the icon body's 824 points, measured on the shorter side so a tall cover gets the same
+/// corners as a square tile of its width. One shape, so nothing in Alloy looks rounder or squarer than the Dock.
+struct MacIconShape: InsettableShape {
+    static let cornerRatio: CGFloat = 185.0 / 824.0
+    var inset: CGFloat = 0
+
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: inset, dy: inset)
+        let radius = max(0, min(rect.width, rect.height) * Self.cornerRatio - inset)
+        return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: r)
+    }
+
+    func inset(by amount: CGFloat) -> MacIconShape { MacIconShape(inset: inset + amount) }
+}
+
 struct Panel<Content: View>: View {
     let title: String?
     @ViewBuilder var content: Content

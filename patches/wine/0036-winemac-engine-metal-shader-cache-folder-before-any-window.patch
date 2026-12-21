@@ -1,0 +1,94 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winemac: programs on Alloy's engine get its Metal shader cache folder before any window.
+
+Alloy's engine (DXMT) keeps Metal's shader cache for each program in <user cache folder>/dxmt/<program>/
+com.apple.metal, which Alloy links to the game's own shader cache folder, and asks Metal for that folder (a private
+setter) when dxgi.dll loads. Metal keeps the folder it has once the process has opened a window, and many games and
+launchers open one before they load Direct3D. Their compiled shaders then went to the default folder every Wine
+program shares (outside the game's folder, where macOS may delete them), and the engine logged "Failed to set Metal
+cache path, fallback to system default": 67 of 288 reports with the engine's log, on every chip and macOS version
+(Steam, the Epic Games Launcher, Left 4 Dead 2, GTA V, Space Engineers 2, Deadlock and others).
+
+The Mac driver now asks Metal for the same folder, built the same way, when it starts (before any window), for
+programs Alloy starts on its engine (ALLOY_ENGINE_METAL_CACHE=1, which Alloy sets only for them; D3DMetal keeps its
+own cache). DXMT_USE_DEFAULT_METAL_CACHE=1 keeps Metal's default folder, as in the engine. The setter is looked up by
+name and skipped where macOS lacks it.
+
+Tested with Tests/engine/metalcache.cpp (64- and 32-bit): a program that opens a hidden window and then loads
+Direct3D 11. Before: "Failed to set Metal cache path" (listing the displays first was fine; opening the window made
+the difference). After: no message, and Metal updates its files in the program's own folder during the run. Direct3D
+first, as before.
+
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -282,6 +282,7 @@
+ 
+ extern int macdrv_set_display_mode(CGDirectDisplayID id, CGDisplayModeRef display_mode);
+ extern int macdrv_get_gpus(struct macdrv_gpu** gpus, int* count);
++extern void macdrv_set_engine_metal_cache_path(const unsigned short* program, unsigned int length);
+ extern void macdrv_free_gpus(struct macdrv_gpu* gpus);
+ extern int macdrv_get_adapters(uint64_t gpu_id, struct macdrv_adapter** adapters, int* count);
+ extern void macdrv_free_adapters(struct macdrv_adapter* adapters);
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -301,6 +301,9 @@
+     if ((p = wcsrchr(appname, '\\'))) appname = p + 1;
+     len = lstrlenW(appname);
+ 
++    /* Alloy: before any window, see cocoa_display.m */
++    macdrv_set_engine_metal_cache_path(appname, len);
++
+     if (len && len < MAX_PATH)
+     {
+         HKEY tmpkey;
+--- a/dlls/winemac.drv/cocoa_display.m
++++ b/dlls/winemac.drv/cocoa_display.m
+@@ -26,8 +26,48 @@
+ #import <Metal/Metal.h>
+ #endif
+ #include <dlfcn.h>
++#include <limits.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
+ #include "macdrv_cocoa.h"
++
++
++/***********************************************************************
++ *              macdrv_set_engine_metal_cache_path
++ *
++ * Alloy: the Alloy Game Engine (DXMT) keeps Metal's shader cache for each program in
++ * <user cache folder>/dxmt/<program>/com.apple.metal, which Alloy links to the game's own shader cache, and asks
++ * Metal for that folder when dxgi.dll loads. Metal keeps the folder it has once the process has opened a window, and
++ * many games and launchers open one before they load Direct3D: their compiled shaders then went to Metal's folder
++ * shared by every program, and the engine logged "Failed to set Metal cache path". Alloy sets
++ * ALLOY_ENGINE_METAL_CACHE=1 for programs that run on the engine; ask Metal for the same folder here, when the driver
++ * starts, before any window. DXMT_USE_DEFAULT_METAL_CACHE=1 keeps Metal's default folder, as in the engine.
++ * Metal's setter is private, so it is looked up by name and skipped where it is missing.
++ */
++void macdrv_set_engine_metal_cache_path(const unsigned short* program, unsigned int length)
++{
++@autoreleasepool
++{
++    void (*set_path)(NSString*);
++    const char *wanted = getenv("ALLOY_ENGINE_METAL_CACHE"), *use_default = getenv("DXMT_USE_DEFAULT_METAL_CACHE");
++    char base[PATH_MAX];
++    NSString *path;
+ 
++    if (!program || !length || !wanted || strcmp(wanted, "1")) return;
++    if (use_default && !strcmp(use_default, "1")) return;
++    if (!(set_path = dlsym(RTLD_DEFAULT, "MTLSetShaderCachePath"))) return;
++    if (!confstr(_CS_DARWIN_USER_CACHE_DIR, base, sizeof(base))) return;
++
++    /* The engine's path, built the same way, so its own check finds it set. */
++    path = [NSString stringWithFormat:@"dxmt/%@/com.apple.metal",
++            [NSString stringWithCharacters:(const unichar*)program length:length]];
++    path = [[NSString stringWithUTF8String:base] stringByAppendingPathComponent:path];
++    [[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
++    set_path(path);
++}
++}
++
+ #pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+ 
+ /* CrossOver Hack #20512 */

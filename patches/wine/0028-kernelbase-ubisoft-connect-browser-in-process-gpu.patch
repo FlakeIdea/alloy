@@ -1,0 +1,42 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] kernelbase: Ubisoft Connect's browser (upc.exe) draws in its own process.
+
+Patch 0001 gives UplayWebCore.exe --in-process-gpu, but that is only the Chromium helper, always started with
+--type=, so it never got the switches: Ubisoft Connect's browser runs inside upc.exe, whose window stayed empty
+("CreateSwapChain: cross-process swapchain not supported yet", 17 Dec report). upc.exe in Ubisoft's launcher
+folder now gets them.
+Battle.net's browser, Battle.net.exe in its own folder, gets them too: its GPU helper crashed again and again
+(0x80000003) with the same message, and its window stayed empty (16 Dec report).
+---
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -561,9 +561,28 @@
+             const WCHAR *p;
+ 
+             for (p = app_name; *p && !rockstar; p++) rockstar = !wcsnicmp( p, dir, ARRAY_SIZE(dir) - 1 );
++        }
++        /* Alloy: Ubisoft Connect's browser runs inside upc.exe; UplayWebCore.exe is only its helper, started with
++         * --type=, so the switches have to go to upc.exe (in Ubisoft's launcher folder; the name is short). */
++        BOOL ubisoft = FALSE;
++        if (!wcsicmp( exe, L"upc.exe" ))
++        {
++            static const WCHAR dir[] = L"\\Ubisoft Game Launcher\\";
++            const WCHAR *p;
++
++            for (p = app_name; *p && !ubisoft; p++) ubisoft = !wcsnicmp( p, dir, ARRAY_SIZE(dir) - 1 );
+         }
++        /* Alloy: Battle.net's browser is Battle.net.exe itself (its helpers are Battle.net.exe with --type=); its
++         * GPU helper crashed over and over and the window stayed empty (16 Dec report). */
++        if (!wcsicmp( exe, L"Battle.net.exe" ))
++        {
++            static const WCHAR dir[] = L"\\Battle.net\\";
++            const WCHAR *p;
++
++            for (p = app_name; *p && !ubisoft; p++) ubisoft = !wcsnicmp( p, dir, ARRAY_SIZE(dir) - 1 );
++        }
+         if ((!wcsicmp( exe, L"steamwebhelper.exe" ) || !wcsicmp( exe, L"UplayWebCore.exe" ) ||
+-             !wcsicmp( exe, L"Paradox Launcher.exe" ) || rockstar) && !wcsstr( tidy_cmdline, L"--type=" )
++             !wcsicmp( exe, L"Paradox Launcher.exe" ) || rockstar || ubisoft) && !wcsstr( tidy_cmdline, L"--type=" )
+             && !wcsstr( tidy_cmdline, L"--in-process-gpu" ))
+         {
+             static const WCHAR extra[] = L" --no-sandbox --in-process-gpu --disable-gpu";

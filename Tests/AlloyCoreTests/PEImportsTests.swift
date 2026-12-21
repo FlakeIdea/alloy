@@ -21,6 +21,26 @@ struct PEImportsTests {
         #expect(GameLauncherStub.realProgram(for: Game(name: "O", folder: dir.url.appendingPathComponent("Other"), executableRelativePath: "game.exe")) == nil)
     }
 
+    /// A player's report: Baldur's Gate 3 on Vulkan closed while preparing its shaders; MoltenVK said the Mac's Metal compiler
+    /// refused one. The finding offers the game's DirectX 11 program, which exists beside it.
+    @Test func aRefusedVulkanShaderOffersTheDirectX11Program() throws {
+        let log = """
+        [mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: vkAllocateMemory(): Host-coherent VkDeviceMemory objects cannot be associated with optimal-tiling images.
+        [mvk-error] VK_ERROR_INITIALIZATION_FAILED: Shader library compile failed (Error code 3):
+        program_source:53:18: error: no viable conversion from 'matrix<[...], 4 aka 4, 3 aka 3>' to 'matrix<[...], 3, 4>'
+        """
+        let dir = TempDir()
+        let vulkan = try Data(contentsOf: Self.fixtures.appendingPathComponent("vulkan-only.exe"))
+        dir.write("BG3/bin/bg3.exe", vulkan)
+        dir.write("BG3/bin/bg3_dx11.exe", PEFixture.make())
+        let game = Game(name: "Baldur's Gate 3", folder: dir.url.appendingPathComponent("BG3"), executableRelativePath: "bin/bg3.exe")
+        let found = DiagnosticService.afterRun(game: game, log: log, state: .exited(code: 1), ranFor: 40, requestedGraphics: .dxmt)
+        let finding = try #require(found.first { $0.subject == "moltenvk-shader" })
+        #expect(finding.title == "macOS refused one of the game's Vulkan shaders")
+        #expect(finding.fixes == [.startGameProgram])
+        #expect(DiagnosticFix.startGameProgram.applies(to: game, capabilities: nil, traits: nil, visualCppInstalled: true, dotNetInstalled: true, hasD3DMetal: false))
+    }
+
     @Test func readsTheImportTable() throws {
         let vk = try #require(PEImports.dlls(of: Self.fixtures.appendingPathComponent("vulkan-only.exe")))
         #expect(vk.contains("vulkan-1.dll") && vk.contains("kernel32.dll") && vk.contains("user32.dll"))

@@ -1,0 +1,67 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winecoreaudio: say when the sound ran dry.
+
+Not one of the reports about crackling or stuttering sound had a line about sound in its log. The driver now
+counts the device callbacks in which the program had not delivered enough sound (after it has written some) and
+prints the count from the program's own thread at 1, 2, 4, 8, ... dropouts, and once more when the stream is
+closed: "winecoreaudio: sound ran dry N times so far (...)". Measured with it: Cyberpunk 2077's menu music had 0
+dropouts in a minute on a quiet Mac and over 100 (about a second of silence) with every core kept busy.
+
+Wine is LGPL 2.1+; this patch is under the same licence.
+---
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -99,6 +99,10 @@
+     UINT32 cap_bufsize_frames, cap_offs_frames, cap_held_frames;
+     UINT32 wrap_bufsize_frames;
+     UINT64 written_frames;
++    /* Alloy: how often the device asked for sound and the program had not delivered enough (what a player hears as
++     * crackling or gaps). Counted in the device's callback, printed from the program's own thread. */
++    UINT64 render_calls;
++    UINT32 dropouts, dropout_frames, dropouts_reported;
+     INT32 getbuf_last;
+     WAVEFORMATEX *fmt;
+     BYTE *local_buffer, *cap_buffer, *wrap_buffer, *resamp_buffer, *tmp_buffer;
+@@ -405,6 +409,12 @@
+         to_copy_frames = min(nframes, stream->held_frames);
+         to_copy_bytes = to_copy_frames * stream->fmt->nBlockAlign;
+ 
++        stream->render_calls++;
++        if(to_copy_frames < nframes && stream->written_frames){
++            stream->dropouts++;
++            stream->dropout_frames += nframes - to_copy_frames;
++        }
++
+         chunk_bytes = (stream->bufsize_frames - stream->lcl_offs_frames) * stream->fmt->nBlockAlign;
+ 
+         if(to_copy_bytes > chunk_bytes){
+@@ -907,6 +917,10 @@
+         AudioOutputUnitStop(stream->unit);
+         AudioComponentInstanceDispose(stream->unit);
+     }
++    if(stream->flow == eRender && stream->dropouts)
++        MESSAGE("winecoreaudio: output stream closed after the sound ran dry %u times (%u frames of silence in %s "
++                "device callbacks)\n", (unsigned int)stream->dropouts, (unsigned int)stream->dropout_frames,
++                wine_dbgstr_longlong(stream->render_calls));
+ 
+     if(stream->converter) AudioConverterDispose(stream->converter);
+     free(stream->resamp_buffer);
+@@ -1538,6 +1552,18 @@
+     UINT32 pad;
+ 
+     os_unfair_lock_lock(&stream->lock);
++
++    /* Alloy: say when the sound ran dry, at 1, 2, 4, 8, ... dropouts, so a report about crackling sound has a
++     * line to go by. Printed here, on the program's thread, never from the device's callback. */
++    /* doubling steps (1, 2, 4, ...): at most a few dozen lines however long the game runs */
++    if(stream->dropouts && stream->dropouts >= (stream->dropouts_reported ? stream->dropouts_reported * 2 : 1)){
++        stream->dropouts_reported = stream->dropouts;
++        MESSAGE("winecoreaudio: sound ran dry %u times so far (%u frames of silence in %s device callbacks; %u Hz, "
++                "buffer %u frames, period %u frames)\n", (unsigned int)stream->dropouts,
++                (unsigned int)stream->dropout_frames, wine_dbgstr_longlong(stream->render_calls),
++                (unsigned int)stream->fmt->nSamplesPerSec, (unsigned int)stream->bufsize_frames,
++                (unsigned int)stream->period_frames);
++    }
+ 
+     pad = get_current_padding_nolock(stream);
+ 

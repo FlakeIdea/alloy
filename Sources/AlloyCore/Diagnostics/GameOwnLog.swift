@@ -14,10 +14,20 @@ public enum GameOwnLog {
 
     /// The game's own log if there is one, written in the last `within` seconds (a log from months ago would mislead)
     /// and, when `since` is given (the game's last start), not before it.
-    public static func find(executable: URL, prefix: URL?, since: Date? = nil, now: Date = Date(),
+    ///
+    /// A log found only by looking through the whole environment (a game a store started: its program is the store's)
+    /// must name `gameName` in its folder or its first 64 KB, so another game's log from the same environment is never
+    /// passed off as this one's (17 Dec: The Last of Us Part I's report carried Assetto Corsa Competizione's log, both
+    /// played from one Steam environment the same evening).
+    public static func find(executable: URL, prefix: URL?, since: Date? = nil, gameName: String? = nil, now: Date = Date(),
                             within: TimeInterval = 7 * 86_400, tailLines: Int = 150) -> Found? {
-        let candidates = unityLogs(executable: executable, prefix: prefix).map { ("Unity Player.log", $0) }
-            + unrealLogs(executable: executable, prefix: prefix).map { ("Unreal Engine log", $0) }
+        let candidates = (unityLogs(executable: executable, prefix: prefix).map { ("Unity Player.log", $0) }
+            + unrealLogs(executable: executable, prefix: prefix).map { ("Unreal Engine log", $0) })
+            .filter { _, url in
+                guard let gameName, let users = prefix?.appendingPathComponent("drive_c/users").standardizedFileURL.path,
+                      url.standardizedFileURL.path.hasPrefix(users + "/") else { return true }
+                return mentions(gameName, url: url)
+            }
         let fm = FileManager.default
         let dated = candidates.compactMap { kind, url -> (String, URL, Date)? in
             guard let date = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
@@ -30,6 +40,23 @@ public enum GameOwnLog {
         guard let (kind, url, date) = dated.max(by: { (ownLog($0.1) ? 1 : 0, $0.2) < (ownLog($1.1) ? 1 : 0, $1.2) })
         else { return nil }
         return Found(kind: kind, url: url, modified: date, lines: tail(of: url, lines: tailLines))
+    }
+
+    /// Letters and digits only, lowercased: "The Last of Us™ Part I" → "thelastofuspart1"-like keys that survive
+    /// punctuation, trademark signs and spacing differences.
+    static func key(_ text: String) -> String {
+        String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) && $0.isASCII }.map(Character.init))
+    }
+
+    /// True when the log's folder path or its first 64 KB names the game.
+    static func mentions(_ gameName: String, url: URL) -> Bool {
+        let name = key(gameName)
+        guard name.count >= 3 else { return true }
+        if key(url.deletingLastPathComponent().path).contains(name) { return true }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let head = (try? handle.read(upToCount: 65_536)) ?? Data()
+        return key(String(decoding: head, as: UTF8.self)).contains(name)
     }
 
     /// Windows user folders in the environment (not Public).

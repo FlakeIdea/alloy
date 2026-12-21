@@ -41,6 +41,9 @@ import Testing
 
     @Test func directX12MeansADirect3D12DeviceWasMade() {
         #expect(DirectX12Request.ranOnAlloyEngine(log: "info:  D3D12CreateDevice: Created a Direct3D 12 device"))
+        // Unity looks at DirectX 12 and then draws with DirectX 11 (Timberborn).
+        #expect(!DirectX12Request.ranOnAlloyEngine(log: "info:  D3D12CreateDevice: Created a Direct3D 12 device\ninfo:  Using feature level D3D_FEATURE_LEVEL_11_1"))
+        #expect(DirectX12Request.ranOnAlloyEngine(log: "info:  Using feature level D3D_FEATURE_LEVEL_11_1\ninfo:  D3D12CreateDevice: Created a Direct3D 12 device"))
         // Ori and the Blind Forest on Alloy's engine: Direct3D 11 only.
         #expect(!DirectX12Request.ranOnAlloyEngine(log: "info:  Maximum supported feature level: D3D_FEATURE_LEVEL_11_1\ninfo:  Using feature level D3D_FEATURE_LEVEL_11_0"))
         #expect(!DirectX12Request.ranOnAlloyEngine(log: "err:   D3D12CreateDevice: Failed to create a device: 0x80004005"))

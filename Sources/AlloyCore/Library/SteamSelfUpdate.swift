@@ -107,6 +107,23 @@ public enum SteamHandOff {
     public static let waitingNote = "Steam hasn't started the game yet. It may be waiting for an answer in its own window "
         + "(which way to start the game, or a cloud-sync question). Open Steam's window to check."
 
+    /// Why Steam starts the game, in the run's log, when Steam is open and not signed in.
+    public static let notSignedInReason = "Steam is open but hasn't signed in yet"
+
+    /// Steam open and not signed in (signed out because the account signed in elsewhere, or offline: "No connection").
+    /// Alloy can't start the game itself then, so Steam starts it with Steam's settings, and Steam may ask about cloud
+    /// saves first. Before, this was only a line in the log (21 Dec, Hogwarts Legacy after a "Session Replaced").
+    public static func notSignedInFinding() -> DiagnosticFinding {
+        DiagnosticFinding(
+            kind: .steamWaiting, severity: .warning,
+            title: "Steam isn't signed in",
+            detail: "Steam is open but not connected to your account, so Alloy couldn't start the game itself with "
+                + "its own settings. Steam starts it instead, with the settings Steam was opened with, and may first "
+                + "ask about cloud saves in its own window.",
+            suggestion: "Sign in to Steam, or quit Steam and press Play again so Alloy opens it for you.",
+            subject: "steam-not-signed-in")
+    }
+
     /// Added to the run's log when the game appears after `waitingNote`: whatever Steam was waiting for is answered.
     public static let startedNote = "Steam started the game"
 
@@ -139,4 +156,109 @@ public enum SteamHandOff {
                                          steamUpdating: Bool, alreadyNoted: Bool) -> Bool {
         !alreadyNoted && !gameAppeared && steamRunning && !steamUpdating && waited >= noteAfter
     }
+}
+
+/// The end of Steam's updater log for a report: what the updater did, and when Steam restarted itself or shut down.
+/// Players' reports (3.0.2): Steam restarted itself after its update (code 42), and the new copy closed 30 to 60
+/// seconds later with nothing in Wine's output to say why. Only this log goes into a report: Steam's other logs hold
+/// the account and the store pages visited.
+public enum SteamUpdaterLog {
+    public static let sectionTitle = "Steam's updater log (bootstrap_log.txt, end, redacted)"
+
+    /// Whether a report about this entry gets the log: Steam itself, or a game started through Steam whose run saw
+    /// Steam restart itself.
+    public static func belongsInReport(executable: URL, arguments: [String], log: String) -> Bool {
+        guard executable.lastPathComponent.lowercased() == "steam.exe" else { return false }
+        let startsAGame = arguments.contains { $0.lowercased().hasPrefix("steam://rungameid/") || $0.lowercased() == "-applaunch" }
+        return !startsAGame || log.contains("exited with code 42")
+    }
+
+    /// The last `lines` lines of `<Steam>/logs/bootstrap_log.txt`, redacted; nil when it is missing, empty, or last
+    /// written more than a minute before `since` (the run's start: an older log is about another run).
+    public static func tail(steamFolder: URL, since: Date?, lines: Int = 60) -> [String]? {
+        let log = steamFolder.appendingPathComponent("logs/bootstrap_log.txt")
+        guard let modified = (try? FileManager.default.attributesOfItem(atPath: log.path))?[.modificationDate] as? Date,
+              since.map({ modified >= $0.addingTimeInterval(-60) }) ?? true,
+              let handle = try? FileHandle(forReadingFrom: log) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        let window: UInt64 = 32_000
+        try? handle.seek(toOffset: size > window ? size - window : 0)
+        guard let data = try? handle.readToEnd() else { return nil }
+        var all = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
+        if size > window, !all.isEmpty { all.removeFirst() }          // read from the middle of a line
+        let kept = all.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(lines)
+        return kept.isEmpty ? nil : kept.map { LogRedactor.redact($0) }
+    }
+}
+
+/// The end of Steam's connection log for a report about Steam that never signed in ("can't reach Steam's servers"):
+/// which servers Steam tried and what each attempt ended with. Without it such a report shows only that Steam opened.
+/// The log names the account's number and network addresses, so those are taken out: only the states, the
+/// connection kinds and the result codes stay. Not added once Steam has signed in during the run.
+public enum SteamConnectionLog {
+    public static let sectionTitle = "Steam's connection log (connection_log.txt, end, account and addresses removed)"
+
+    public static func belongsInReport(executable: URL, arguments: [String], connectionLog: String, since: Date?) -> Bool {
+        guard executable.lastPathComponent.lowercased() == "steam.exe" else { return false }
+        return !SteamDirectLaunch.signedIn(connectionLog: connectionLog, since: since ?? .distantPast)
+    }
+
+    /// One line with every account number and network address replaced.
+    public static func scrub(_ line: String) -> String {
+        var out = LogRedactor.redact(line)
+        for (pattern, with) in [(#"\[[A-Za-z]:\d+:\d+(:\d+)?\]"#, "[account]"),
+                                (#"\b7656\d{13}\b"#, "<account>"),
+                                (#"\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b"#, "<address>"),
+                                (#"\[?[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){3,7}\]?(:\d+)?"#, "<address>"),
+                                (#"(?i)\b[a-z0-9.-]+\.(steamserver\.net|valve\.net|steampowered\.com|steamcontent\.com)(:\d+)?\b"#, "<steam server>")] {
+            out = out.replacingOccurrences(of: pattern, with: with, options: .regularExpression)
+        }
+        return out
+    }
+
+    /// The last `lines` lines of `<Steam>/logs/connection_log.txt`, scrubbed, when the log was written during the run
+    /// and Steam has not signed in since `since`; nil otherwise.
+    public static func tail(steamFolder: URL, executable: URL, arguments: [String], since: Date?, lines: Int = 40) -> [String]? {
+        let log = steamFolder.appendingPathComponent("logs/connection_log.txt")
+        guard let modified = (try? FileManager.default.attributesOfItem(atPath: log.path))?[.modificationDate] as? Date,
+              since.map({ modified >= $0.addingTimeInterval(-60) }) ?? true,
+              let handle = try? FileHandle(forReadingFrom: log) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        let window: UInt64 = 32_000
+        try? handle.seek(toOffset: size > window ? size - window : 0)
+        guard let data = try? handle.readToEnd() else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
+        guard belongsInReport(executable: executable, arguments: arguments, connectionLog: text, since: since) else { return nil }
+        var all = text.split(whereSeparator: \.isNewline).map(String.init)
+        if size > window, !all.isEmpty { all.removeFirst() }
+        let kept = all.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(lines)
+        return kept.isEmpty ? nil : kept.map(scrub)
+    }
+}
+
+/// Follows a game Steam started when Alloy had to open Steam for it. Steam is then the run's own process and stays
+/// open after the game, so the run used to end only when Steam was closed: the game looked as if it were still running
+/// and had to be stopped from Alloy ("the game remains open even after you quit", The Witcher 3, a player's report). Alloy
+/// looks at the game's own programs every two seconds; once they have run and then been gone for ten seconds, the game
+/// has closed. Gone for a moment isn't closed: a game's launcher ends before the game shows up, and a game restarting
+/// itself is away for a few seconds.
+public struct GameBehindSteam: Sendable {
+    public static let looksBeforeClosed = 5
+    public private(set) var seen = false
+    private var missing = 0
+
+    public init() {}
+
+    /// One look: whether any of the game's own programs runs. True once the game has run and then been gone for
+    /// `looksBeforeClosed` looks in a row.
+    public mutating func closed(afterLook running: Bool) -> Bool {
+        if running { seen = true; missing = 0; return false }
+        guard seen else { return false }
+        missing += 1
+        return missing >= Self.looksBeforeClosed
+    }
+
+    public static let closedNote = "The game closed. Steam, opened for it, stays open."
 }

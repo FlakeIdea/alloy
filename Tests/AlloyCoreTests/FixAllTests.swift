@@ -93,6 +93,25 @@ import Testing
         #expect(!WineProcesses.onlySteamLeftovers(in: home, among: [process("services.exe")]))
     }
 
+    /// A player's report: "Use DirectX 11" on a game Steam starts reached Steam (`steam.exe steam://rungameid/… -dx11`), so
+    /// the game stayed on DirectX 12. Now it goes to the game through -applaunch.
+    @Test func theDirectX11SwitchReachesAGameSteamStarts() throws {
+        let dir = TempDir()
+        var game = makeGame(in: dir, exe: "steam.exe")
+        game.arguments = ["steam://rungameid/1631270"]
+        let prefix = makeInitializedPrefix(in: dir)
+        let runtime = alloyEngine(in: dir, d3dMetal: false)
+        let backend = WineBackend(installRoots: [], managedRuntimesDirectory: dir.url)
+        guard SystemCheck.isAppleSilicon else { return }
+        game.graphics.backend = .dxmt
+        game.graphics.forceDX11 = true
+        let on = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: LaunchOptions(metalGuardLibrary: nil))
+        #expect(Array(on.arguments.dropFirst()) == ["-applaunch", "1631270", "-dx11"])
+        game.graphics.forceDX11 = false
+        let off = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: LaunchOptions(metalGuardLibrary: nil))
+        #expect(Array(off.arguments.dropFirst()) == ["steam://rungameid/1631270"])
+    }
+
     /// With the overlay on, Steam's own switch keeps it out of DirectX 12 on Alloy's engine; the game's own setting
     /// wins, other graphics paths and "overlay off" are left alone.
     @Test func theOverlayStaysOutOfDirectX12OnAlloysEngine() throws {
@@ -194,7 +213,10 @@ import Testing
     /// GOG's installer is a .NET program (it needs Wine Mono first) that hands over to a second installer.
     @Test func gogsInstallerGetsWineMonoAndIsFollowedPastItsFirstProgram() {
         #expect(GameStore.gog.installerNeedsWineMono)
-        #expect(!GameStore.steam.installerNeedsWineMono && !GameStore.epic.installerNeedsWineMono && !GameStore.ea.installerNeedsWineMono)
+        #expect(!GameStore.steam.installerNeedsWineMono && !GameStore.epic.installerNeedsWineMono)
+        // EA's package runs .NET steps: without Mono it stops with INST-14-1603 (19 Dec email).
+        #expect(GameStore.ea.installerNeedsWineMono)
+        #expect(GameStore.epic.appNeedsWineMono && !GameStore.steam.appNeedsWineMono && !GameStore.gog.appNeedsWineMono)
         // The web installer has ended; the installer it started still runs beside Wine's own programs.
         #expect(StoreInstaller.installerStillWorking(programs: ["services.exe", "explorer.exe", "setup_galaxy.exe"]))
         #expect(!StoreInstaller.installerStillWorking(programs: ["services.exe", "winedevice.exe", "explorer.exe", "rpcss.exe"]))
@@ -202,6 +224,32 @@ import Testing
         // Steam was already open in the same environment: it is not the installer.
         #expect(!StoreInstaller.installerStillWorking(programs: ["services.exe", "steam.exe", "steamwebhelper.exe"], besides: ["steam.exe", "steamwebhelper.exe"]))
         #expect(StoreInstaller.installerStillWorking(programs: ["steam.exe", "galaxyinstaller.exe"], besides: ["steam.exe"]))
+    }
+
+    /// A report about Steam carries the end of Steam's updater log (players' reports: Steam closed a minute after
+    /// updating, and Wine's output can't say why); a game started through Steam gets it only when Steam restarted itself.
+    @Test func steamReportsCarryTheUpdaterLog() throws {
+        let dir = TempDir()
+        let steam = dir.url.appendingPathComponent("Steam/steam.exe")
+        var lines = (1...80).map { "[2026-12-19 10:00:\(String(format: "%02d", $0 % 60))] Verifying all executable checksums \($0)" }
+        lines += ["[2026-12-19 10:01:20] Update complete, launching Steam...", "[2026-12-19 10:01:20] Shutdown", "",
+                  "[2026-12-19 10:01:21] Startup - Steam Client launched with: \"C:\\Program Files (x86)\\Steam\\steam.exe\" -cef-disable-gpu",
+                  "[2026-12-19 10:01:22] Copied from \(FileManager.default.homeDirectoryForCurrentUser.path)/Library/Caches/x"]
+        dir.write("Steam/logs/bootstrap_log.txt", Data(lines.joined(separator: "\r\n").utf8))
+        let tail = try #require(SteamUpdaterLog.tail(steamFolder: steam.deletingLastPathComponent(), since: Date().addingTimeInterval(-30)))
+        #expect(tail.count == 60)
+        #expect(tail.contains("[2026-12-19 10:01:20] Shutdown"))
+        #expect(tail.last == "[2026-12-19 10:01:22] Copied from ~/Library/Caches/x")   // redacted like the rest of a report
+        #expect(!tail.contains(""))
+        // Written before the run started: about another run.
+        #expect(SteamUpdaterLog.tail(steamFolder: steam.deletingLastPathComponent(), since: Date().addingTimeInterval(3600)) == nil)
+        #expect(SteamUpdaterLog.tail(steamFolder: dir.url, since: nil) == nil)
+        // Steam itself: always. A game through Steam: only when Steam restarted itself in the run. Other programs: never.
+        #expect(SteamUpdaterLog.belongsInReport(executable: steam, arguments: ["-cef-disable-gpu"], log: ""))
+        #expect(!SteamUpdaterLog.belongsInReport(executable: steam, arguments: ["-cef-disable-gpu", "steam://rungameid/990080"], log: "[Alloy] Ran for 5 min"))
+        #expect(SteamUpdaterLog.belongsInReport(executable: steam, arguments: ["steam://rungameid/990080"],
+                                                log: "[Alloy] Launcher exited (exited with code 42); the game is still running"))
+        #expect(!SteamUpdaterLog.belongsInReport(executable: dir.url.appendingPathComponent("Game/game.exe"), arguments: [], log: "exited with code 42"))
     }
 
     /// Steam's own update is read from the end of its bootstrap log (lines as Steam wrote them on 17 Dec 2026).

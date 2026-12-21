@@ -1,0 +1,44 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winemac.drv: create the OpenGL contexts Windows games ask for (core 3.2+ without the forward-compatible flag, no_error, release behaviour, reset strategy).
+
+Windows games made with SDL, GLFW or OpenTK ask for a core 3.2–4.1 context without WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB,
+which Windows drivers accept; the Mac driver refused it (ERROR_INVALID_VERSION_ARB) unless CrossOver's
+CX_FWD_COMPAT_GL_CTX=1 was set. A Mac core context is always forward-compatible, so the flag is now added unless
+CX_FWD_COMPAT_GL_CTX=0. WGL_ARB_create_context_no_error is advertised but its attribute, and the release-behaviour and
+reset-notification attributes, were refused with ERROR_INVALID_PARAMETER ("invalid parameter", then "could not create GL
+context"); they are now ignored with a warning. Tested 18 Dec 2026 with a small WGL test program on Alloy's engine:
+3.3 core without the flag and 3.3 core with each of the three attributes now give an OpenGL 4.1 context.
+
+Licence: LGPL-2.1-or-later, like Wine.
+---
+--- a/dlls/winemac.drv/opengl.c
++++ b/dlls/winemac.drv/opengl.c
+@@ -2150,6 +2150,15 @@
+                     return FALSE;
+                 }
+                 profile = value;
++                break;
++
++            /* Alloy: WGL_ARB_create_context_no_error is advertised, and these three only ask for less checking or a
++             * reset/flush behaviour a Mac context already has or doesn't need. Refusing them made SDL, GLFW and OpenTK
++             * games stop with "invalid parameter" / "could not create GL context". */
++            case WGL_CONTEXT_OPENGL_NO_ERROR_ARB:
++            case 0x2097: /* WGL_CONTEXT_RELEASE_BEHAVIOR_ARB */
++            case 0x8256: /* WGL_CONTEXT_RESET_NOTIFICATION_STRATEGY_ARB */
++                WARN("%s ignored\n", debugstr_attrib(attr, value));
+                 break;
+ 
+             default:
+@@ -2163,9 +2172,10 @@
+     if ((major == 3 && (minor == 2 || minor == 3)) ||
+         (major == 4 && (minor == 0 || minor == 1)))
+     {
+-        /* CW Hack 24834 */
++        /* CW Hack 24834. Alloy: on unless CX_FWD_COMPAT_GL_CTX=0. A Mac core context is always forward-compatible,
++         * and Windows games (SDL, GLFW, OpenTK) ask for core 3.2+ without the flag, which Windows drivers accept. */
+         const char *fwd_compat_context = getenv("CX_FWD_COMPAT_GL_CTX");
+-        if (fwd_compat_context && fwd_compat_context[0] == '1')
++        if (!fwd_compat_context || fwd_compat_context[0] != '0')
+         {
+             if (!(flags & WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB))
+                 flags |= WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB;

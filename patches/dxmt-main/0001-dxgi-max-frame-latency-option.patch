@@ -33,7 +33,7 @@ index e109af7..1188fb1 100644
    uint64_t encoder_seq = 1;
    uint64_t frame_count = 0;
    uint32_t max_latency_ = 3;
-+  // dxgi.maxFrameLatency from the config: when set, it replaces what the game asks for.
++  // dxgi.maxFrameLatency from the config: when set, the most frames a game may queue (it may ask for fewer).
 +  uint32_t forced_latency_ = 0;
  
    dxmt::thread encodeThread;
@@ -44,8 +44,8 @@ index e109af7..1188fb1 100644
  
 -  void SetMaxLatency(uint32_t value) { max_latency_ = value; };
 +  void SetMaxLatency(uint32_t value) {
-+    if (!forced_latency_)
-+      max_latency_ = value;
++    // The setting is a ceiling: a game asking for fewer frames (less input delay) gets what it asks for.
++    max_latency_ = forced_latency_ ? std::min(value ? value : 1u, forced_latency_) : value;
 +  };
  
    void

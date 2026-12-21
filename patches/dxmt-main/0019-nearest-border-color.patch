@@ -1,0 +1,46 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: a border colour Metal doesn't have becomes the nearest one it has, not always white.
+
+Metal samplers have three border colours: transparent black, opaque black and opaque white. Direct3D takes any
+colour, and every other one became opaque white. Now the nearest is used, red first: every texture format has a red
+channel, and shadow maps and other one-channel textures (the most common use of border addressing) read only red, so
+a red above 0.5 stays white (Far Cry 5's (1, 1, 1, 0), as before) and a red below it becomes black (Fallout's
+(-3.4e38, 0, 0, 0)), transparent or opaque by alpha. Where red is exactly halfway, alpha decides, then brightness:
+FromSoftware's (0.5, 0.5, 0.5, 0) (Sekiro, Elden Ring, Dark Souls III; reports 365, 463, 512), a see-through grey
+that became solid white, is transparent black. Values above 1 (God of War's 32, Spider-Man's 10000) stay white. The
+log says which is used.
+
+Tested with Tests/engine/border.cpp (in the Alloy repository): (0.5, 0.5, 0.5, 0), (0.2, 0.2, 0.2, 1) and
+(-3.4e38, 0, 0, 0) were white before and are black now; (1, 1, 1, 0) and (1, 0, 0, 0) stay white; the exact colours
+are unchanged.
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/d3d11/d3d11_state_object.cpp b/src/d3d11/d3d11_state_object.cpp
+index f0a61f7..d47d820 100644
+--- a/src/d3d11/d3d11_state_object.cpp
++++ b/src/d3d11/d3d11_state_object.cpp
+@@ -769,9 +769,21 @@ StateObjectCache<D3D11_SAMPLER_DESC, D3D11SamplerState>::CreateStateObject(
+                desc.BorderColor[2] == 1.0f && desc.BorderColor[3] == 1.0f) {
+       info.border_color = WMTSamplerBorderColorOpaqueWhite;
+     } else {
+-      WARN("CreateSamplerState: Unsupported border color (",
+-           desc.BorderColor[0], ", ", desc.BorderColor[1], ", ",
+-           desc.BorderColor[2], ", ", desc.BorderColor[3], ")");
++      // Alloy: Metal has only these three, so the nearest is used. Red first: every texture format has a red channel,
++      // and shadow maps and other one-channel textures (the most common use of border addressing) read only red, so a
++      // red of 1 stays 1 (Far Cry 5's (1, 1, 1, 0)) and a red of 0 or below stays 0 (Fallout's (-3.4e38, 0, 0, 0)).
++      // Where red is exactly halfway, alpha decides (FromSoftware's (0.5, 0.5, 0.5, 0) is transparent black), then
++      // brightness. Larger values (God of War's 32) are white. All-NaN stays white, as before.
++      const float *c = desc.BorderColor;
++      info.border_color = c[0] > 0.5f   ? WMTSamplerBorderColorOpaqueWhite
++                          : c[0] < 0.5f ? (c[3] < 0.5f ? WMTSamplerBorderColorTransparentBlack : WMTSamplerBorderColorOpaqueBlack)
++                          : c[3] < 0.5f ? WMTSamplerBorderColorTransparentBlack
++                          : (c[0] + c[1] + c[2]) < 1.5f ? WMTSamplerBorderColorOpaqueBlack
++                                                        : WMTSamplerBorderColorOpaqueWhite;
++      WARN("CreateSamplerState: Unsupported border color (", c[0], ", ", c[1], ", ", c[2], ", ", c[3], "); using ",
++           info.border_color == WMTSamplerBorderColorTransparentBlack ? "transparent black"
++           : info.border_color == WMTSamplerBorderColorOpaqueBlack    ? "opaque black"
++                                                                      : "opaque white");
+     }
+   }
+ 

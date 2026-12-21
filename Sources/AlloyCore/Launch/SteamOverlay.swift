@@ -9,6 +9,23 @@ public enum SteamOverlay {
     /// Alloy's engine a DirectX 12 game with the overlay hooked drew a few seconds, then stayed black (Hogwarts
     /// Legacy, 17 Dec: the overlay's last log line is its switch to HDR drawing). DirectX 9-11 games keep the overlay.
     public static let noDirectX12Variable = "SteamOverlayDisableDX12"
+
+    /// Steam's overlay is in one of the two threads of a stuck lock (`FreezeCapture.stuckThreads`): its hook sat in the
+    /// game's call. Invokyr (players' reports, on Alloy's engine and on D3DMetal) froze at start: FMOD waited on a
+    /// lock held by the thread starting the sound, and that thread was in mmdevapi's stream_init, called through
+    /// gameoverlayrenderer64. Only said while Steam's overlay is on in Settings, the one way it gets into a game Alloy
+    /// starts.
+    public static func stuckFinding(threads: String?) -> DiagnosticFinding? {
+        guard let threads, threads.range(of: "gameoverlayrenderer", options: .caseInsensitive) != nil else { return nil }
+        let sound = threads.contains("mmdevapi") || threads.localizedCaseInsensitiveContains("fmod")
+        var f = DiagnosticFinding(kind: .freeze, severity: .error,
+            title: "The game got stuck inside Steam's overlay",
+            detail: "A thread of the game stopped and waited for good, and Steam's overlay was in the middle of it\(sound ? ", while the game was starting its sound" : ""). Steam's overlay is on in Alloy's Settings, so Steam adds it to games Alloy starts in Steam's environment.",
+            suggestion: "Click Turn Off Steam Overlay and start the game again. The overlay (Shift-Tab) can be turned back on in Settings; it is off for every game while it's off.",
+            subject: "steam-overlay-stuck", evidence: nil)
+        f.fixes = [.turnOffSteamOverlay]
+        return f
+    }
 }
 
 /// How a session that started `steam.exe` ended.
@@ -80,6 +97,26 @@ public enum WineProcesses {
         }.map(\.programName)
         return mine.contains(where: steamHelpers.contains)
             && mine.allSatisfy { steamHelpers.contains($0) || wineSystem.contains($0) || $0.hasPrefix("wine") }
+    }
+
+    /// Steam added as a game has quit (`steam.exe` gone, its run still open because a helper holds its output), and
+    /// for `SteamLeftovers.looksBeforeStop` looks in a row only Steam's helpers and Wine's own programs are left in its
+    /// environment: Alloy then stops that environment, as it does before starting Steam again. CrossOver's
+    /// steam.exe added as a game left steamwebhelper.exe running after Steam's own Exit (players' reports).
+    public struct SteamLeftovers: Sendable {
+        public static let looksBeforeStop = 4
+        public static let lookInterval: TimeInterval = 3
+        public static let stoppedNote = "Steam had quit, but its helpers (such as steamwebhelper.exe) stayed open in this environment, so Alloy stopped them. Only programs in this environment were stopped."
+        private var inARow = 0
+
+        public init() {}
+
+        /// One look: whether only Steam's leftovers are open. True once that has held `looksBeforeStop` looks in a row
+        /// (a Steam restarting itself, or a game, ends the count).
+        public mutating func shouldStop(afterLook onlyLeftovers: Bool) -> Bool {
+            inARow = onlyLeftovers ? inARow + 1 : 0
+            return inARow >= Self.looksBeforeStop
+        }
     }
 
     /// The game Steam started in this environment after `steam.exe steam://rungameid/…` handed the request on and

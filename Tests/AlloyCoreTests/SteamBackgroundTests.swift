@@ -26,6 +26,7 @@ struct SteamBackgroundTests {
     @Test func onlyWindowsProgramsHaveNames() {
         #expect(WindowsProcesses.programName(#"C:\Program Files (x86)\Steam\Steam.exe"#) == "steam.exe")
         #expect(WindowsProcesses.programName("/usr/bin/yes") == nil)
+        #expect(WindowsProcesses.programName(#"C:\users\crossover\Temp\is-AB12.tmp\GalaxySetup.tmp"#) == "galaxysetup.tmp")
         #expect(WindowsProcesses.parse(Data([1, 0])) == nil)
     }
 

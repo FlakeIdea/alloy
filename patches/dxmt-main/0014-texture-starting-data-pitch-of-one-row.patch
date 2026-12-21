@@ -1,0 +1,51 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] dxmt: a texture's starting data is copied whole when its pitch means nothing (one row, one slice).
+
+ResourceInitializer::initWithData (DEFAULT and IMMUTABLE textures) copied at most SysMemPitch bytes of each row and at
+most SysMemSlicePitch bytes of a 3D texture's slice. A texture one row high or one slice deep may come with a pitch of
+0 there, since D3D11 only uses a pitch to find the next row or slice (Age of Empires II DE's 256x1 UI gradient ramps,
+report 424: menu and victory screen text cut in half): nothing was copied and the texture held whatever the upload
+memory held. Now every row is the texture's whole row, and a pitch is only used as the step to the next row or slice,
+as DXVK reads D3D11 too.
+
+Tested with Tests/engine/texinit.cpp (in the Alloy repository): before, DEFAULT, IMMUTABLE and STAGING 256x1 textures
+with pitch 0 or 4, and 3D textures one slice deep with slice pitch 0, read back 1016-1020 of 1024 bytes wrong; after,
+all twelve cases read back exactly, the padded and tight pitches included.
+
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/dxmt/dxmt_resource_initializer.cpp b/src/dxmt/dxmt_resource_initializer.cpp
+index b961a6a..1703b1f 100644
+--- a/src/dxmt/dxmt_resource_initializer.cpp
++++ b/src/dxmt/dxmt_resource_initializer.cpp
+@@ -266,11 +266,16 @@ ResourceInitializer::initWithData(
+   bool is_3d_tex = texture->textureType() == WMTTextureType3D;
+   size_t texel_size = MTLGetTexelSize(texture->pixelFormat());
+   size_t bytes_per_row_needed = texel_size * align(width_sub, block_size) / block_size;
+-  size_t bytes_per_row_increment = is_1d_tex ? bytes_per_row_needed : row_pitch;
+-  size_t bytes_per_row_valid = is_1d_tex ? bytes_per_row_needed : std::min(row_pitch, bytes_per_row_needed);
+-  size_t bytes_per_image_needed = bytes_per_row_needed * align(height_sub, block_size) / block_size;
+-  size_t bytes_per_image_increment = is_3d_tex ? depth_pitch : bytes_per_image_needed;
+-  size_t bytes_per_image_valid = is_3d_tex ? std::min(depth_pitch, bytes_per_image_needed) : bytes_per_image_needed;
++  size_t rows = align(height_sub, block_size) / block_size;
++  // A pitch only says where the next row (or slice) starts, as D3D11 has it (and DXVK reads it): it means nothing for
++  // a texture one row high or one slice deep, where games often pass 0 (Age of Empires II DE's 256x1 UI gradients), and
++  // every row is the texture's whole row. Copying at most the pitch left those textures with whatever the upload
++  // memory held before.
++  size_t bytes_per_row_increment = (is_1d_tex || rows == 1) ? bytes_per_row_needed : row_pitch;
++  size_t bytes_per_row_valid = bytes_per_row_needed;
++  size_t bytes_per_image_needed = bytes_per_row_needed * rows;
++  size_t bytes_per_image_increment = (is_3d_tex && depth_sub > 1) ? depth_pitch : bytes_per_image_needed;
++  size_t bytes_per_image_valid = bytes_per_image_needed;
+   size_t total_bytes_needed = bytes_per_image_needed * depth_sub;
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+@@ -281,7 +286,7 @@ ResourceInitializer::initWithData(
+ 
+     for (auto depth = 0u; depth < depth_sub; depth++) {
+       if (bytes_per_row_increment != bytes_per_row_needed) {
+-        for (auto row = 0u; row < (align(height_sub, block_size) / block_size); row++) {
++        for (auto row = 0u; row < rows; row++) {
+           auto offset = temp_offset + depth * bytes_per_image_needed + row * bytes_per_row_needed;
+           auto length = bytes_per_row_valid;
+           auto src_data = ptr_add(data, depth * bytes_per_image_increment + row * bytes_per_row_increment);

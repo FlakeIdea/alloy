@@ -314,18 +314,22 @@ private struct GlassEnginePill: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         let ready = model.setupStepsLeft == 0
+        // This Alloy is newer than the engine installed: said here for as long as that is so.
+        let behind = ready && model.engineDownloadUpdate != nil
         // Nothing until the first engine scan has finished, rather than "Engine needed" for a moment at every start.
         if model.runtimesScanned || model.runningSetup {
         Button { if ready { model.selection = .setup } else { model.offerSetupInPlace() } } label: {
             HStack(spacing: 7) {
-                if model.runningSetup { ProgressView().controlSize(.mini) }
+                if model.runningSetup || model.engineProgress != nil { ProgressView().controlSize(.mini) }
+                else if behind { GlyphView(glyph: .alert, size: 12).foregroundStyle(.white) }
                 else { Circle().fill(ready ? Theme.success : Theme.warning).frame(width: 7, height: 7) }
-                Text(model.runningSetup ? "Installing…" : ready ? "Ready" : !model.rosettaInstalled ? "Rosetta needed" : "Engine needed")
-                    .font(.system(size: 12, weight: .medium))
+                Text(model.runningSetup || model.engineProgress != nil ? "Installing…" : behind ? "Update Engine" : ready ? "Ready" : !model.rosettaInstalled ? "Rosetta needed" : "Engine needed")
+                    .font(.system(size: 12, weight: behind ? .semibold : .medium))
             }
         }
-        .buttonStyle(GlassCapsule(height: 32))
-        .help(ready ? "The game engine is installed" : "Click to install what games need")
+        .buttonStyle(GlassCapsule(tint: behind && model.engineProgress == nil && !model.runningSetup ? Theme.urgent.opacity(0.75) : nil, height: 32))
+        .help(behind ? "Alloy was updated, but its game engine wasn't. Install the new engine: until then games miss this update's fixes."
+                     : ready ? "The game engine is installed" : "Click to install what games need")
         }
     }
 }
@@ -379,8 +383,11 @@ struct HeroCarousel: View {
         let shown = games.isEmpty ? nil : games[min(index, games.count - 1)]
         ZStack(alignment: .bottom) {
             if let game = shown {
-                HeroSlide(game: game).id(game.id).transition(.opacity)
+                HeroSlide(game: game, part: .picture).id(game.id).transition(.opacity)
                     .onAppear { model.bannerGameID = game.id }
+                // The words and logo change at once while the picture fades: fading both drew one game's logo
+                // through the other's for most of a second.
+                HeroSlide(game: game, part: .words).id("words-\(game.id)").transition(.identity)
             }
             if games.count > 1 {
                 HStack(spacing: 7) {
@@ -416,21 +423,31 @@ struct HeroCarousel: View {
 }
 
 private struct HeroSlide: View {
+    enum Part { case picture, words }
     @EnvironmentObject var model: AppModel
     let game: Game
+    let part: Part
 
     var body: some View {
         let images = model.cover(for: game)
         let running = model.state(of: game.id).isRunning
+        // A store or an app (shown when the library has no games yet) is opened, not played.
+        let opened = isStoreOrApp
         ZStack(alignment: .bottomLeading) {
-            FadingBanner(images: images, name: game.name)
+            if part == .picture { FadingBanner(images: images, name: game.name) } else { Color.clear }
+            if part == .words {
             VStack(alignment: .leading, spacing: 12) {
-                Text(running ? "PLAYING NOW" : game.lastPlayed == nil ? "READY TO PLAY" : "CONTINUE PLAYING")
+                Text(opened ? (running ? "OPEN NOW" : game.lastPlayed == nil ? "READY TO OPEN" : "RECENTLY OPENED")
+                     : running ? "PLAYING NOW" : game.lastPlayed == nil ? "READY TO PLAY" : "CONTINUE PLAYING")
                     .font(.system(size: 12, weight: .semibold)).tracking(1.6).foregroundStyle(.white.opacity(0.75))
-                if let logo = CoverImages.image(images.logo) {
-                    Image(nsImage: logo).resizable().aspectRatio(contentMode: .fit)
-                        .containerRelativeFrame(.horizontal) { width, _ in min(width * 0.32, 460) }
-                        .frame(maxHeight: 140, alignment: .leading)
+                if let art = CoverImages.logo(images.logo) {
+                    // The frame is the logo's own shape, so its left edge is the text's left edge (a frame wider
+                    // than a logo that is limited by its height centred the logo inside it), and the logo sits
+                    // left by its frayed edge so its solid part meets the text's edge.
+                    let shape = art.shape
+                    Image(nsImage: art.image).resizable().aspectRatio(shape, contentMode: .fit)
+                        .containerRelativeFrame(.horizontal) { width, _ in min(width * 0.32, 460, 140 * shape) }
+                        .visualEffect { content, proxy in content.offset(x: -art.leadingInset * proxy.size.width) }
                         .shadow(color: .black.opacity(0.5), radius: 14)
                         .accessibilityLabel(game.name)
                 } else {
@@ -440,17 +457,22 @@ private struct HeroSlide: View {
                 Text(metadata).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.8))
                 GlassGroup(spacing: 10) {
                     HStack(spacing: 10) {
-                        if running {
+                        if running, model.offersShow(game) {
+                            Button { model.show(game) } label: { Label { Text("Show") } icon: { GlyphView(glyph: .play, size: 11) } }
+                                .buttonStyle(GlassCapsule(prominent: true))
+                            Button { model.stop(game) } label: { Label { Text("Stop") } icon: { GlyphView(glyph: .stop, size: 11) } }
+                                .buttonStyle(GlassCapsule(tint: Theme.danger.opacity(0.55)))
+                        } else if running {
                             Button { model.stop(game) } label: { Label { Text("Stop") } icon: { GlyphView(glyph: .stop, size: 11) } }
                                 .buttonStyle(GlassCapsule(tint: Theme.danger.opacity(0.55)))
                         } else {
                             Button { model.requestLaunch(game) } label: {
-                                Label { Text(model.preparing.contains(game.id) ? (model.steamUpdate(for: game)?.buttonLabel ?? "Getting Ready…") : "Play") } icon: { GlyphView(glyph: .play, size: 11) }
+                                Label { Text(model.preparing.contains(game.id) ? (model.steamUpdate(for: game)?.buttonLabel ?? "Getting Ready…") : opened ? "Open" : "Play") } icon: { GlyphView(glyph: .play, size: 11) }
                             }
                             .buttonStyle(GlassCapsule(prominent: true))
                             .disabled(model.preparing.contains(game.id))
                         }
-                        Button("Game Page") { withAnimation(.smooth) { model.selectedGameID = game.id } }
+                        Button(opened ? (game.isApp ? "App Page" : "Store Page") : "Game Page") { withAnimation(.smooth) { model.selectedGameID = game.id } }
                             .buttonStyle(GlassCapsule())
                         if model.offersRayTracing(game) { RayTracingTag() }
                     }
@@ -460,11 +482,23 @@ private struct HeroSlide: View {
             .padding(.horizontal, 44).padding(.bottom, 64)
             .frame(maxWidth: 1320, alignment: .leading)
             .frame(maxWidth: .infinity)
+            }
         }
+    }
+
+    var isStoreOrApp: Bool {
+        game.isApp || game.isCustomStore || (GameStore.store(for: game) != nil && !StoreLibraryScanner.startsAGame(game))
     }
 
     var metadata: String {
         var parts: [String] = []
+        if isStoreOrApp {
+            // A store's own line: when it was opened and that games come through it; no graphics settings (they are
+            // a game's), and not "Steam · Steam".
+            if let opened = game.lastPlayed { parts.append("Opened \(opened.formatted(.relative(presentation: .named)))") }
+            parts.append(game.isApp ? "App" : "Store")
+            return parts.joined(separator: "  ·  ")
+        }
         if let played = game.lastPlayed { parts.append("Played \(played.formatted(.relative(presentation: .named)))") }
         parts.append(game.graphics.backend.isCompatibilityMode ? "Compatibility mode"
                      : PlayMode.current(of: game.graphics).map { "\($0.displayName) graphics" } ?? "Custom graphics")
@@ -577,7 +611,7 @@ struct NowPlayingBar: View {
             HStack(spacing: 14) {
                 CoverArtView(images: model.cover(for: game), name: game.name)
                     .frame(width: 34, height: 46)
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .clipShape(MacIconShape())
                 VStack(alignment: .leading, spacing: 2) {
                     Text(game.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     HStack(spacing: 5) {
@@ -613,30 +647,37 @@ struct NudgeBar: View {
 
     var body: some View {
         if let nudge = model.nudges.first {
-            HStack(alignment: .center, spacing: 14) {
-                GlyphView(glyph: Self.icon(nudge.kind), size: 18).foregroundStyle(nudge.kind == .crashing ? Theme.warning : .white)
-                    .frame(width: 26)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(nudge.title).font(.system(size: 13, weight: .semibold))
-                    Text(nudge.message).font(.system(size: 12)).foregroundStyle(.white.opacity(0.75))
+            // The engine this Alloy was made for isn't installed: larger, in orange, marked Important. It can still
+            // wait (Later), but it shouldn't read like a passing suggestion.
+            let urgent = nudge.isEngineBehind
+            HStack(alignment: .center, spacing: urgent ? 16 : 14) {
+                GlyphView(glyph: urgent ? .alert : Self.icon(nudge.kind), size: urgent ? 24 : 18)
+                    .foregroundStyle(urgent ? Theme.urgent : nudge.kind == .crashing ? Theme.warning : .white)
+                    .frame(width: urgent ? 32 : 26)
+                VStack(alignment: .leading, spacing: urgent ? 4 : 3) {
+                    if urgent {
+                        Text("IMPORTANT").font(.system(size: 11, weight: .bold)).tracking(1.2).foregroundStyle(Theme.urgent)
+                    }
+                    Text(nudge.title).font(.system(size: urgent ? 16 : 13, weight: urgent ? .bold : .semibold))
+                    Text(nudge.message).font(.system(size: urgent ? 13 : 12)).foregroundStyle(.white.opacity(urgent ? 0.85 : 0.75))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 if nudge.kind != .done {
                     GlassGroup(spacing: 8) {
                         HStack(spacing: 8) {
-                            if nudge.kind == .installEngine, !nudge.isRequiredEngine {
+                            if nudge.kind == .installEngine, !nudge.isRequiredEngine, !nudge.isEngineBehind {
                                 // Starts the game on the engine it has.
                                 Button("Play Anyway") { withAnimation(.snappy) { model.decline(nudge) } }
                                     .buttonStyle(GlassCapsule(height: 32))
                             } else {
-                                Button("Not Now") { withAnimation(.snappy) { model.dismiss(nudge) } }
+                                Button(urgent ? "Later" : "Not Now") { withAnimation(.snappy) { model.dismiss(nudge) } }
                                     .buttonStyle(GlassCapsule(height: 32))
                             }
                             if nudge.kind == .crashing, let game = model.game(nudge.gameID) {
                                 Button("Email Instead") {
                                     withAnimation(.snappy) { model.decline(nudge) }
-                                    model.emailDiagnostics(for: game, note: "\(game.name) didn't open several times in a row.")
+                                    model.emailDiagnostics(for: game, note: "\(game.name) closed with an error soon after starting, or didn't open, several times in a row.")
                                 }
                                 .buttonStyle(GlassCapsule(height: 32))
                             }
@@ -646,9 +687,14 @@ struct NudgeBar: View {
                     }
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .frame(maxWidth: 760)
-            .liquidGlass(RoundedRectangle(cornerRadius: 22, style: .continuous), tint: .black.opacity(0.5))
+            .padding(.horizontal, urgent ? 20 : 16).padding(.vertical, urgent ? 16 : 12)
+            .frame(maxWidth: urgent ? 820 : 760)
+            .liquidGlass(RoundedRectangle(cornerRadius: 22, style: .continuous), tint: urgent ? Theme.urgent.opacity(0.22) : .black.opacity(0.5))
+            .overlay {
+                if urgent {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.urgent.opacity(0.7), lineWidth: 1.5)
+                }
+            }
             .shadow(color: .black.opacity(0.3), radius: 20, y: 8)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .id(nudge.id)

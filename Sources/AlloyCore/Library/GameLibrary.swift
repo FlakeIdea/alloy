@@ -93,6 +93,21 @@ public enum ExecutableScanner {
                                // VRising.exe and every game after "Uni" (17 Dec).
                                "crashhandler", "crashsender", "bugreport", "install"]
 
+    /// Words in the name of a program that watches or reports on the real one. Such a program still counts when it is
+    /// the only one, but loses to any other: after two installs on 17 December the entry started
+    /// "LestaErrorMonitor.exe" (ahead of "lgc.exe" by the alphabet, capital before small) and
+    /// "SilverPalaceMonitorGlobal.exe" (ahead of its 32-bit launcher by being 64-bit), and both closed at once.
+    /// Also overlays: Epic's "EOSOverlayRenderer-Win64-Shipping.exe" (in Launcher/Portal/Extras/Overlay) beat
+    /// EpicGamesLauncher.exe by being one folder higher and "Shipping", and two entries made after installing Epic's
+    /// launcher started it and closed at once with code 255 (players' reports).
+    static let helperWords = ["monitor", "reporter", "watchdog", "errorhandler", "helper", "subprocess", "diagnos", "feedback",
+                              "overlay"]
+
+    public static func isHelper(_ fileName: String) -> Bool {
+        let name = fileName.lowercased()
+        return helperWords.contains { name.contains($0) }
+    }
+
     public static func scan(folder: URL, maxDepth: Int = 6, fileManager: FileManager = .default) -> [Candidate] {
         let base = folder.standardizedFileURL.resolvingSymlinksInPath()
         guard let enumerator = fileManager.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey],
@@ -138,6 +153,7 @@ public enum ExecutableScanner {
         if depth == 0 { score += 20 }
         if name.contains("shipping") { score += 10 }
         if lowerPath.contains("engine/binaries") { score -= 30 }
+        if isHelper(name) { score = min(score - 40, 4) }
         return score
     }
 }

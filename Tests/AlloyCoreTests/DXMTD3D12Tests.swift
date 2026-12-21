@@ -107,19 +107,25 @@ import Testing
         guard SystemCheck.isAppleSilicon else { return }
         let dir = TempDir()
         var game = makeGame(in: dir)
+        game.graphics.graphicsCard = .apple   // this test reads the other engine settings; the card has its own test
         let prefix = makeInitializedPrefix(in: dir)
         let main = engine(in: dir, dxmtD3D12: true)
         game.graphics.backend = .dxmt
         game.graphics.frameRateCap = .fixed(60)
         let at120 = LaunchOptions(displayRefreshRate: 120)
         // That engine is also told the video memory to report: Alloy's pick for this Mac, or the person's.
-        let keep = "d3d12.keepMemoryMB=\(MemoryKeeper.automaticMB())"
+        let keep = "d3d12.keepMemoryMB=\(MemoryKeeper.automaticMB());d3d12.shaderModel=6.0"
         let auto = "dxgi.videoMemoryMB=\(VideoMemory.automaticMB());\(keep)"
         #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: main, options: at120).environment["DXMT_CONFIG"]
                 == "\(auto);d3d11.preferredMaxFrameRate=60;d3d12.preferredMaxFrameRate=60")
         game.graphics.videoMemoryMB = 6144
         #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: main, options: at120).environment["DXMT_CONFIG"]
                 == "dxgi.videoMemoryMB=6144;\(keep);d3d11.preferredMaxFrameRate=60;d3d12.preferredMaxFrameRate=60")
+        // DirectX 12 games are told Shader Model 6.6 only when chosen or when their program asks for it (below).
+        game.graphics.shaderModel = .newest
+        #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: main, options: at120).environment["DXMT_CONFIG"]?
+                    .contains("d3d12.shaderModel=6.6") == true)
+        game.graphics.shaderModel = .automatic
         game.graphics.keepMemoryMB = 0
         #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: main, options: at120).environment["DXMT_CONFIG"]?
                     .contains("d3d12.keepMemoryMB=0;") == true)

@@ -219,6 +219,8 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
     /// The engine's D3DMetal copy (`D3DMetalCompanion`), which programs set to D3DMetal start from. The engine is the
     /// same to environments; only its DirectX libraries differ.
     public var d3dMetalCompanion: URL?
+    /// The version of the D3DMetal this engine starts programs with, as Apple writes it ("4.0b4"); nil without one.
+    public var d3dMetalVersion: String?
 
     public init(kind: RuntimeKind, wineBinary: URL, root: URL, version: String? = nil,
                 architectures: [HostArchitecture] = [], hasMoltenVK: Bool = false, hasD3DMetal: Bool = false,

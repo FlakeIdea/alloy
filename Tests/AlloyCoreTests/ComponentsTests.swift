@@ -163,6 +163,15 @@ import Testing
         // On a 60 Hz display Battery Saver's 60 FPS limit is the same as Balanced.
         #expect(PlayMode.available(for: .dxmt, capabilities: dxmt, displayRefreshRate: 60) == [.balanced, .sharp])
         #expect(GraphicsBackendKind.wined3dOpenGL.isCompatibilityMode && !GraphicsBackendKind.dxmt.isCompatibilityMode)
+        // A game that renders with DirectX 12 alone presents through the DirectX 12 engine, which doesn't enlarge the
+        // picture: no Sharp (it would only turn DLSS → MetalFX off) and no Upscaling picker. A game that also has
+        // DirectX 11, or isn't scanned yet, keeps them.
+        #expect(PlayMode.available(for: .dxmt, capabilities: dxmt, displayRefreshRate: 120, usage: [.d3d12]) == [.batterySaver, .balanced])
+        #expect(PlayMode.available(for: .dxmt, capabilities: dxmt, displayRefreshRate: 120, usage: [.d3d11, .d3d12]).contains(.sharp))
+        #expect(MetalFXSpatialUpscaling.hasNoEffect(usage: [.d3d12], backend: .dxmt))
+        #expect(!MetalFXSpatialUpscaling.hasNoEffect(usage: [.d3d11, .d3d12], backend: .dxmt))
+        #expect(!MetalFXSpatialUpscaling.hasNoEffect(usage: nil, backend: .dxmt))
+        #expect(!MetalFXSpatialUpscaling.hasNoEffect(usage: [.d3d9], backend: .dxmt))
     }
 
     @Test func newSettingsDefaults() throws {

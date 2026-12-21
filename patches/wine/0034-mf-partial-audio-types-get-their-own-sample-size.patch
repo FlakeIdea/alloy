@@ -1,0 +1,185 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] mf, mfreadwrite: a partial float or PCM audio type gets its own sample size.
+
+A game that plays a movie through a Media Foundation media session can describe the audio it wants only partly,
+for example float samples with no bit depth (a sample grabber sink with major type and subtype only). Wine's topology
+loader completes such a type from the format upstream of the converter it inserts. With 16-bit PCM from the decoder
+that made "float, 16 bits per sample, 2-byte blocks", which no converter can produce: the resampler failed to start
+("Failed to find src pad compatible to <'':sink> on <audioresample1>"), the audio stream never ended, and the session
+never reported the end of the movie. A game waiting for its intro movie to end waited forever. The source reader
+completes types with a copy of the same helper.
+
+Now the bit depth, block alignment, byte rate, samples per block and valid bits are copied only between types of the
+same subtype and bit depth. A partial PCM or float type that differs from upstream gets them from its own subtype
+(16-bit PCM, 32-bit float unless it names a depth) and from the channel count and rate it takes from upstream, as
+before. Video attributes and compressed audio types are completed as before.
+
+Tested with Tests/engine/mfsession.cpp (a media session to sample grabbers or the audio renderer, the way Unreal
+Engine 4 plays movies) and Tests/engine/mfread.c (the source reader): float audio from an H.264/AAC MP4 stalled with
+the session's audio stream empty and now plays to the end, twice in a row; 16-bit PCM, NV12 and the audio renderer
+play as before; the source reader plays MP4, VP9/Opus and VP8/Vorbis files with PCM and float audio.
+
+--- a/dlls/mf/topology_loader.c
++++ b/dlls/mf/topology_loader.c
+@@ -229,6 +229,55 @@
+     PropVariantClear(&value);
+ }
+ 
++/* The sample size attributes of an audio type belong to its subtype: a 16-bit PCM type upstream says nothing about
++ * the size of the float samples a partial downstream type asks for. Copying them made types such as "float, 16 bits
++ * per sample", which no converter can produce, and a media session then waited forever for the audio stream's end. */
++static BOOL audio_sample_size_matches(IMFMediaType *media_type, IMFMediaType *upstream_type)
++{
++    UINT32 bits, upstream_bits;
++    GUID subtype, upstream_subtype;
++
++    if (FAILED(IMFMediaType_GetGUID(media_type, &MF_MT_SUBTYPE, &subtype))
++            || FAILED(IMFMediaType_GetGUID(upstream_type, &MF_MT_SUBTYPE, &upstream_subtype)))
++        return TRUE;
++    if (!IsEqualGUID(&subtype, &MFAudioFormat_PCM) && !IsEqualGUID(&subtype, &MFAudioFormat_Float))
++        return TRUE;
++    if (!IsEqualGUID(&subtype, &upstream_subtype))
++        return FALSE;
++    if (SUCCEEDED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &bits))
++            && SUCCEEDED(IMFMediaType_GetUINT32(upstream_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &upstream_bits))
++            && bits != upstream_bits)
++        return FALSE;
++    return TRUE;
++}
++
++/* fill in a partial PCM or float type's sample size from its own subtype and channel count */
++static void media_type_set_audio_sample_size(IMFMediaType *media_type, HRESULT *hr)
++{
++    UINT32 bits, channels, rate, block_alignment;
++    GUID subtype;
++
++    if (FAILED(*hr) || FAILED(IMFMediaType_GetGUID(media_type, &MF_MT_SUBTYPE, &subtype)))
++        return;
++    if (FAILED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &bits)))
++    {
++        bits = IsEqualGUID(&subtype, &MFAudioFormat_Float) ? 32 : 16;
++        if (FAILED(*hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, bits)))
++            return;
++    }
++    if (FAILED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_NUM_CHANNELS, &channels))
++            || FAILED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate)))
++        return;
++    if (FAILED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &block_alignment)))
++    {
++        block_alignment = channels * bits / 8;
++        if (FAILED(*hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, block_alignment)))
++            return;
++    }
++    if (FAILED(IMFMediaType_GetItem(media_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, NULL)))
++        *hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * block_alignment);
++}
++
+ /* update a media type with additional attributes reported by upstream element */
+ /* also present in mfreadwrite/reader.c pipeline */
+ static HRESULT update_media_type_from_upstream(IMFMediaType *media_type, IMFMediaType *upstream_type)
+@@ -255,13 +304,18 @@
+ 
+     /* propagate common audio attributes */
+     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_NUM_CHANNELS, &hr);
+-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &hr);
+-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &hr);
+     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &hr);
+-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &hr);
+     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_CHANNEL_MASK, &hr);
+-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_SAMPLES_PER_BLOCK, &hr);
+-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_VALID_BITS_PER_SAMPLE, &hr);
++    if (!audio_sample_size_matches(media_type, upstream_type))
++        media_type_set_audio_sample_size(media_type, &hr);
++    else
++    {
++        media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &hr);
++        media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &hr);
++        media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &hr);
++        media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_SAMPLES_PER_BLOCK, &hr);
++        media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_VALID_BITS_PER_SAMPLE, &hr);
++    }
+ 
+     return hr;
+ }
+--- a/dlls/mfreadwrite/reader.c
++++ b/dlls/mfreadwrite/reader.c
+@@ -714,6 +714,55 @@
+     PropVariantClear(&value);
+ }
+ 
++/* The sample size attributes of an audio type belong to its subtype: a 16-bit PCM type upstream says nothing about
++ * the size of the float samples a partial downstream type asks for. Copying them made types such as "float, 16 bits
++ * per sample", which no converter can produce, and a media session then waited forever for the audio stream's end. */
++static BOOL audio_sample_size_matches(IMFMediaType *media_type, IMFMediaType *upstream_type)
++{
++    UINT32 bits, upstream_bits;
++    GUID subtype, upstream_subtype;
++
++    if (FAILED(IMFMediaType_GetGUID(media_type, &MF_MT_SUBTYPE, &subtype))
++            || FAILED(IMFMediaType_GetGUID(upstream_type, &MF_MT_SUBTYPE, &upstream_subtype)))
++        return TRUE;
++    if (!IsEqualGUID(&subtype, &MFAudioFormat_PCM) && !IsEqualGUID(&subtype, &MFAudioFormat_Float))
++        return TRUE;
++    if (!IsEqualGUID(&subtype, &upstream_subtype))
++        return FALSE;
++    if (SUCCEEDED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &bits))
++            && SUCCEEDED(IMFMediaType_GetUINT32(upstream_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &upstream_bits))
++            && bits != upstream_bits)
++        return FALSE;
++    return TRUE;
++}
++
++/* fill in a partial PCM or float type's sample size from its own subtype and channel count */
++static void media_type_set_audio_sample_size(IMFMediaType *media_type, HRESULT *hr)
++{
++    UINT32 bits, channels, rate, block_alignment;
++    GUID subtype;
++
++    if (FAILED(*hr) || FAILED(IMFMediaType_GetGUID(media_type, &MF_MT_SUBTYPE, &subtype)))
++        return;
++    if (FAILED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &bits)))
++    {
++        bits = IsEqualGUID(&subtype, &MFAudioFormat_Float) ? 32 : 16;
++        if (FAILED(*hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, bits)))
++            return;
++    }
++    if (FAILED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_NUM_CHANNELS, &channels))
++            || FAILED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate)))
++        return;
++    if (FAILED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &block_alignment)))
++    {
++        block_alignment = channels * bits / 8;
++        if (FAILED(*hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, block_alignment)))
++            return;
++    }
++    if (FAILED(IMFMediaType_GetItem(media_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, NULL)))
++        *hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * block_alignment);
++}
++
+ /* update a media type with additional attributes reported by upstream element */
+ /* also present in mf/topology_loader.c pipeline */
+ static HRESULT update_media_type_from_upstream(IMFMediaType *media_type, IMFMediaType *upstream_type, BOOL advanced)
+@@ -742,13 +791,18 @@
+ 
+     /* propagate common audio attributes */
+     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_NUM_CHANNELS, &hr);
+-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &hr);
+-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &hr);
+     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &hr);
+-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &hr);
+     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_CHANNEL_MASK, &hr);
+-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_SAMPLES_PER_BLOCK, &hr);
+-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_VALID_BITS_PER_SAMPLE, &hr);
++    if (!audio_sample_size_matches(media_type, upstream_type))
++        media_type_set_audio_sample_size(media_type, &hr);
++    else
++    {
++        media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &hr);
++        media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &hr);
++        media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &hr);
++        media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_SAMPLES_PER_BLOCK, &hr);
++        media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_VALID_BITS_PER_SAMPLE, &hr);
++    }
+ 
+     return hr;
+ }

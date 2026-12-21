@@ -306,6 +306,66 @@ enum CoverImages {
         return image
     }
 
+    /// A game's logo ready to line up with text: cut to what is drawn in it, with how far in its solid part starts.
+    struct LogoArt {
+        let image: NSImage
+        /// The part of the picture's width, from the left, that holds only faint or thin ink (the frayed end of a
+        /// brush stroke, a soft glow). The logo is drawn that much to the left, so its solid edge meets the text's.
+        let leadingInset: CGFloat
+        var shape: CGFloat { image.size.width / max(image.size.height, 1) }
+    }
+
+    private static var logoCache: [URL: LogoArt] = [:]
+    /// Logo pictures carry empty margins, more on one side than the other, and many start with a frayed or faded
+    /// edge, so a logo lined up by its picture's edge sat off from the text around it (Hello Neighbor's on the
+    /// library banner, 20 Dec: 35 empty or faint columns, then a brush stroke that takes 45 more to fill out).
+    /// Measured once per picture.
+    static func logo(_ url: URL?) -> LogoArt? {
+        guard let url else { return nil }
+        if let art = logoCache[url] { return art }
+        guard let image = image(url), image.size.width > 0, image.size.height > 0 else { return nil }
+        let art = measuredLogo(image) ?? LogoArt(image: image, leadingInset: 0)
+        logoCache[url] = art
+        return art
+    }
+
+    static func measuredLogo(_ image: NSImage) -> LogoArt? {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0, w * h <= 16_000_000 else { return nil }
+        // Drawn into plain RGBA memory and read by its alpha byte. Bitmap memory starts at the top row, as
+        // CGImage.cropping(to:) counts.
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        guard let context = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var minX = w, maxX = -1, minY = h, maxY = -1
+        var solidPerColumn = [Int](repeating: 0, count: w)
+        var solidTop = h, solidBottom = -1
+        for y in 0..<h {
+            let row = y * w * 4 + 3
+            for x in 0..<w {
+                let alpha = pixels[row + x * 4]
+                guard alpha > 12 else { continue }
+                if x < minX { minX = x }; if x > maxX { maxX = x }; if y < minY { minY = y }; maxY = y
+                if alpha > 128 { solidPerColumn[x] += 1; if y < solidTop { solidTop = y }; solidBottom = y }
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+        let box = CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+        guard let cut = cg.cropping(to: box) else { return nil }
+        // The solid part starts at the first column with ink over a seventh of the logo's height; at most a
+        // seventh of the width is treated as a frayed edge.
+        var inset = 0
+        if solidBottom >= solidTop {
+            let enough = max(2, (solidBottom - solidTop + 1) / 7)
+            let limit = Int(box.width) / 7
+            inset = (0...limit).first { solidPerColumn[minX + $0] >= enough } ?? 0
+        }
+        return LogoArt(image: NSImage(cgImage: cut, size: NSSize(width: box.width, height: box.height)),
+                       leadingInset: CGFloat(inset) / box.width)
+    }
+
     private static var blurredCache: [URL: NSImage] = [:]
     /// The image softly blurred, made once with Core Image rather than blurred live on every redraw.
     static func blurred(_ url: URL?) -> NSImage? {
@@ -530,8 +590,8 @@ struct CoverCard: View {
         VStack(alignment: .leading, spacing: 9) {
             CoverArtView(images: model.cover(for: game), name: game.name)
                 .aspectRatio(2 / 3, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .clipShape(MacIconShape())
+                .overlay(MacIconShape()
                     .strokeBorder(.white.opacity(hovering ? 0.5 : 0.08), lineWidth: hovering ? 1.5 : 1))
                 .overlay(alignment: .bottomTrailing) {
                     if hovering && !running {

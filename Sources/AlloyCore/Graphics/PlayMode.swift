@@ -58,13 +58,15 @@ public enum PlayMode: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Modes that do something on this graphics path and display: a frame limit needs DXMT, DXVK or D3DMetal and a
-    /// display faster than 60 Hz, and MetalFX upscaling needs DXMT.
+    /// display faster than 60 Hz, and MetalFX upscaling needs DXMT and a game that doesn't render with DirectX 12 alone
+    /// (`MetalFXSpatialUpscaling.hasNoEffect`).
     public static func available(for backend: GraphicsBackendKind, capabilities: BackendCapabilities,
-                                 displayRefreshRate: Int) -> [PlayMode] {
+                                 displayRefreshRate: Int, usage: DirectXUsage? = nil) -> [PlayMode] {
         var modes: [PlayMode] = []
         if FrameRateCap.isSupported(by: backend), displayRefreshRate > 60 { modes.append(.batterySaver) }
         modes.append(.balanced)
-        if capabilities.metalFXSpatialUpscaling.contains(backend) { modes.append(.sharp) }
+        if capabilities.metalFXSpatialUpscaling.contains(backend),
+           !MetalFXSpatialUpscaling.hasNoEffect(usage: usage, backend: backend) { modes.append(.sharp) }
         return modes
     }
 }

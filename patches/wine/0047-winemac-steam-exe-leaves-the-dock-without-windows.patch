@@ -1,0 +1,48 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winemac: steam.exe leaves the Dock when it has no window.
+
+steam.exe shows a window only while updating; steamwebhelper.exe draws all of Steam's windows. steam.exe kept
+its Dock icon anyway, so Steam showed twice in the Dock. After two seconds without a visible window it becomes an
+accessory app again; a new window brings it back.
+
+--- a/dlls/winemac.drv/cocoa_window.m	2026-12-20 18:16:15
++++ b/dlls/winemac.drv/cocoa_window.m	2026-12-20 18:16:15
+@@ -1000,7 +1000,30 @@
+     }
+ 
+ @end
++
++
++/* Alloy: programs that show a window only now and then while another program draws the app's real windows. Steam's
++   steam.exe shows its "Updating Steam" window, then steamwebhelper.exe draws every Steam window, but steam.exe kept
++   its own Dock icon: two Steam icons. Once such a program has had no visible window for two seconds it leaves the
++   Dock; showing a window again brings it back (transformProcessToForeground). */
++static void alloy_leave_dock_when_windowless(void)
++{
++    static NSArray *programs;
++    static dispatch_once_t once;
++    NSString *exe;
++
++    dispatch_once(&once, ^{ programs = [@[ @"steam.exe" ] retain]; });
++    exe = [[NSRunningApplication currentApplication].executableURL.lastPathComponent lowercaseString];
++    if (!exe || ![programs containsObject:exe] || [NSApp activationPolicy] != NSApplicationActivationPolicyRegular)
++        return;
+ 
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++        for (NSWindow *window in [NSApp windows])
++            if ([window isKindOfClass:[WineWindow class]] && [window isVisible]) return;
++        if ([NSApp activationPolicy] == NSApplicationActivationPolicyRegular)
++            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
++    });
++}
+ 
+ @implementation WineWindow
+ 
+@@ -1903,6 +1926,7 @@
+             [controller updateFullscreenWindows];
+         [controller adjustWindowLevels];
+         [NSApp removeWindowsItem:self];
++        alloy_leave_dock_when_windowless();
+ 
+         [queue discardEventsMatchingMask:event_mask_for_type(WINDOW_BROUGHT_FORWARD) |
+                                          event_mask_for_type(WINDOW_GOT_FOCUS) |

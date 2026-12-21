@@ -203,7 +203,12 @@ public struct GameTraits: Equatable, Codable, Sendable {
         let unity = fileManager.fileExists(atPath: exeDir.appendingPathComponent("UnityPlayer.dll").path)
             || fileManager.fileExists(atPath: exeDir.appendingPathComponent("\(stem)_Data/Managed").path)
             || fileManager.fileExists(atPath: exeDir.appendingPathComponent("\(stem)_Data/il2cpp_data").path)
-        return GameTraits(usage: DirectXUsage.detect(game: game, fileManager: fileManager),
+        // An Unreal Engine game always draws with Direct3D 11 or 12 on Windows (the few Vulkan ones are caught above),
+        // also where no file names it: the program can be packed (Returnal, 17 Dec: "DirectX: none found", so it was
+        // given OpenGL, where a DirectX 12 game shows "Fatal error!").
+        var usage = DirectXUsage.detect(game: game, fileManager: fileManager)
+        if unreal, !vulkanOnly, usage.isDisjoint(with: [.d3d9, .d3d10, .d3d11, .d3d12]) { usage.formUnion([.d3d11, .d3d12]) }
+        return GameTraits(usage: usage,
                           machine: (try? PEInspector.inspect(game.executableURL).machine) ?? .x64,
                           dlss: DLSSUsage.detect(in: game.folder, fileManager: fileManager), isUnreal: unreal,
                           shipsVisualCppInstaller: VisualCppRuntime.gameShipsInstaller(game, fileManager: fileManager),
@@ -259,6 +264,15 @@ public enum GraphicsDefaults {
         public var frameGeneration = false
     }
 
+    /// The engines a new game's environment may go on. Settings › Engine for new games left on Best (nil), or naming
+    /// an engine that isn't installed any more: all of them, and the fastest graphics path picks. Naming an installed
+    /// engine: only that one, with the best graphics path it has. Before, the choice only applied when no engine had
+    /// a Metal path for the game, so a custom Wine picked there was passed over for Alloy's engine (HoMM 3 ERA, 21 Dec).
+    public static func enginesForNewGames(_ runtimes: [WineRuntime], defaultRuntimeID: String?) -> [WineRuntime] {
+        guard let id = defaultRuntimeID, let chosen = runtimes.first(where: { $0.id == id }) else { return runtimes }
+        return [chosen]
+    }
+
     /// A game that renders only with Direct3D 12. On this Mac only D3DMetal runs it, which people add themselves.
     public static func needsD3DMetal(_ usage: DirectXUsage) -> Bool {
         usage.contains(.d3d12) && usage.isDisjoint(with: [.d3d10, .d3d11])
@@ -301,8 +315,11 @@ public enum GraphicsDefaults {
     /// Remake: "RHI DX11 lack of", 16 Dec). And not games measured on Alloy's DirectX 12 (`KnownGames`), where -dx11
     /// would take away what was measured: ray tracing options and the game's own frame generation (Hogwarts Legacy).
     public static func forcesDX11(_ traits: GameTraits, on backend: GraphicsBackendKind, program: String? = nil) -> Bool {
-        backend == .dxmt && traits.isUnreal && traits.usage.contains(.d3d12) && traits.usage.contains(.d3d11)
-            && !traits.unrealBehindLauncher
+        // Unity games too (-force-d3d11): Unity's DirectX 12 player shares textures between a Direct3D 11 and a 12
+        // device, which the engine can't yet, so the picture stays black (Timberborn: "Got null handle from
+        // IDXGIResource::GetSharedHandle" every frame, music playing).
+        backend == .dxmt && (traits.isUnreal && !traits.unrealBehindLauncher || traits.isUnity)
+            && traits.usage.contains(.d3d12) && traits.usage.contains(.d3d11)
             && !KnownGames.isDirectX12Tested(program)
     }
 
@@ -313,7 +330,10 @@ public enum GraphicsDefaults {
             runtimes.filter { backend.capabilities(of: $0).status(of: kind).isUsable }
         }
         func major(_ r: WineRuntime) -> Int { r.version.flatMap { Int($0.prefix { $0.isNumber }) } ?? 0 }
-        let fallback = preferredRuntime ?? runtimes.first
+        // With Settings › Engine for new games on Best, a program without DirectX 10–12 (DirectX 9, a launcher, a .NET
+        // tool) goes on Alloy's own engine, which has WineD3D too: it went on the first Wine found, which is any Wine
+        // app in /Applications (a 2022 Wine Devel, 21 Dec) before Alloy's engine.
+        let fallback = preferredRuntime ?? usable(.dxmt).max(by: { major($0) < major($1) }) ?? runtimes.first
         let is64 = machine != .x86
 
         let dx11 = !usage.isDisjoint(with: [.d3d10, .d3d11])

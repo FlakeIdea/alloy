@@ -64,6 +64,33 @@ import Testing
         #expect(texts.last == "[Alloy] Closed")
     }
 
+    /// Steam restarting itself after its update: steam.exe starts its new copy and exits with code 42. The session
+    /// follows the new copy (it keeps the output open) and ends as "Closed", not "Exited with code 42" (a player's report).
+    @Test func steamRestartingItselfEndsAsClosedNotCode42() throws {
+        let dir = TempDir()
+        let steam = dir.url.appendingPathComponent("steam.exe")
+        try "(sleep 2; echo new-copy-closed) &\necho first-copy\nexit 42\n".write(to: steam, atomically: true, encoding: .utf8)
+        let command = LaunchCommand(executable: URL(fileURLWithPath: "/bin/sh"), arguments: [steam.path],
+                                    workingDirectory: dir.url, waitsForChildProcesses: true)
+        let session = LaunchSession(command: command, logFile: nil)
+        try session.start()
+        Thread.sleep(forTimeInterval: 1)
+        #expect(session.state.isRunning && session.launcherHasExited)
+        #expect(session.waitUntilExit(timeout: 10) == .closed)
+        let texts = session.lines.map(\.text)
+        #expect(texts.contains("new-copy-closed"))
+        #expect(texts.contains { $0.contains("Steam closed. It had restarted itself earlier (code 42") })
+        #expect(!texts.contains { $0.contains("the game's own exit code isn't known") })
+
+        // Any other program's code 42 is its own.
+        let other = dir.url.appendingPathComponent("launcher.exe")
+        try "(sleep 1; echo child-done) &\nexit 42\n".write(to: other, atomically: true, encoding: .utf8)
+        let second = LaunchSession(command: LaunchCommand(executable: URL(fileURLWithPath: "/bin/sh"), arguments: [other.path],
+                                                          workingDirectory: dir.url, waitsForChildProcesses: true), logFile: nil)
+        try second.start()
+        #expect(second.waitUntilExit(timeout: 10) == .exited(code: 42))
+    }
+
     /// Electron games write to files instead of pipes; the session still runs until the game's last process exits,
     /// with every line read, both streams kept apart, and the files removed afterwards.
     @Test func outputToFilesRunsUntilChildProcessesExit() throws {
@@ -292,6 +319,40 @@ final class Locked<Value>: @unchecked Sendable {
         #expect(missing.first?.title == "Executable path not found by Wine")
     }
 
+    /// Reports of 17 December from the Epic Games Launcher carried its sign-in token inside a web address, a sign-in
+    /// ID, Unreal Engine's machine ID and the computer's name: none had a "token=" or "password=" before it.
+    @Test func redactsBareTokensIdentitiesAndTheComputersName() {
+        let jwt = "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEifQ.eyJhcHAiOiJsYXVuY2hlciIsInN1YiI6IjEyMyJ9.c2lnbmF0dXJlLXBhcnQ"
+        let log = """
+        LogHttp: url=[https://account.example/account/api/oauth/sessions/kill/eg1~\(jwt)]
+        LogWebBrowser: https://www.example.com/id/login?loginId=123ab456-cdef-789a-b1c2-3d4e5f6a7b8c&lang=en
+        LogInit: MachineId=12ab34c56def7abc12345de67f890a1b
+        LogInit: Computer: JANES-MACBOOK-P
+        LogInit: User: jane
+        LogInit: DeviceId=
+        Adapter 0: DeviceId: 0x2684. VendorId: 0x10de
+        -epicusername=JaneDoe77 mail jane.doe@example.com, ask support@flake.co.in
+        Loaded on Janes-MacBook-Pro-2 and on JANES-MACBOOK-P again
+        """
+        let out = LogRedactor.redact(log, homePath: "/Users/jane", account: LogRedactor.userFolderPattern("jane"),
+                                     computerNames: LogRedactor.computerNameForms("Janes-MacBook-Pro-2.local"))
+        for secret in ["eg1~", "eyJ", "123ab456", "12ab34c5", "JANES-MACBOOK", "Janes-MacBook", "JaneDoe77", "jane.doe@", "User: jane"] {
+            #expect(!out.contains(secret), "left in: \(secret)")
+        }
+        #expect(out.contains("sessions/kill/<redacted>]"))
+        #expect(out.contains("loginId=<redacted>&lang=en"))
+        #expect(out.contains("LogInit: MachineId=<redacted>"))
+        #expect(out.contains("LogInit: Computer: <redacted>"))
+        // What helps find a fault stays: the graphics card's IDs, and the address people write to.
+        #expect(out.contains("DeviceId: 0x2684. VendorId: 0x10de"))
+        #expect(out.contains("support@flake.co.in"))
+        #expect(out.contains("Loaded on <computer> and on <computer> again"))
+        // A short host name is never replaced everywhere, and "localhost" is not a name.
+        #expect(LogRedactor.computerNameForms("mac.local").isEmpty)
+        #expect(LogRedactor.computerNameForms("localhost").isEmpty)
+        #expect(LogRedactor.computerNameForms("Janes-MacBook-Pro-2.local") == ["Janes-MacBook-Pro-2", "Janes-MacBook-P"])
+    }
+
     @Test func redactsHomeAndSecrets() {
         let text = "open /Users/alice/Games/x.exe password=hunter2 token: \"abc def\" api_key=XYZ"
         let out = LogRedactor.redact(text, homePath: "/Users/alice")
@@ -324,6 +385,16 @@ final class Locked<Value>: @unchecked Sendable {
         #expect(r.minFPS == 40 && r.maxFPS == 70 && r.averageFPS == 55)
         #expect(r.sceneAverages == [50, 60, 55])
         #expect(SuperpositionResult.parse(log: "Benchmark failed (incorrect settings)") == nil)
+    }
+
+    @Test func redactsSoundDeviceNamesAndTheSignedInPlayer() {
+        let text = "[Software\\\\Wine\\\\Drivers\\\\winecoreaudio.drv\\\\devices\\\\1,0A1B2C3D-EE29-4930-BEEF-000000000001] 1797\n"
+            + "[Software\\\\Wine\\\\Drivers\\\\winecoreaudio.drv\\\\devices\\\\0,AppleUSBAudioEngine:Maker:Sam's Headset:1234:1]\n"
+            + "Steamworks: User running is Sam The Great\nnext line"
+        let out = LogRedactor.redact(text, homePath: "", account: nil, computerNames: [])
+        #expect(!out.contains("0A1B2C3D") && !out.contains("Headset") && !out.contains("Sam The Great"))
+        #expect(out.contains("devices\\\\1,<device>] 1797") && out.contains("devices\\\\0,<device>]"))
+        #expect(out.contains("User running is <redacted>\nnext line"))
     }
 
     @Test func redactsSteamIDs() {

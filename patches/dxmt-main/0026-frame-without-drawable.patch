@@ -1,0 +1,82 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] dxmt: a frame with no drawable is not presented into nothing.
+
+macOS hands out no drawable for a window that is hidden, minimised or on another Space: nextDrawable waits and
+then returns nothing. The present pass was made anyway, with no render target, and "presented" a missing
+drawable. Metal rejects such command buffers, and after enough of them it ignores the queue ("Ignored (for
+causing prior/excessive GPU errors)", 397 times in a Trailmakers report), so a game that was switched away from
+with Cmd+Tab could stay frozen when its window came back (Guild Wars 2, Grim Dawn reports).
+
+The pass still has to run, because it waits for and signals the frame's fences. Without a drawable it now draws
+into a one-pixel texture of the layer's format and nothing is presented for that frame.
+
+Not reproduced in a test program (a hidden test window still gets drawables); the engine suite passes with it.
+---
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1098,7 +1098,9 @@
+       );
+       auto t1 = clock::now();
+       currentFrameStatistics().drawable_blocking_interval += (t1 - t0);
+-      if (data->after > 0)
++      // Alloy: no drawable (hidden or minimised window): nothing to show this frame.
++      if (!drawable) {
++      } else if (data->after > 0)
+         cmdbuf.presentDrawableAfterMinimumDuration(drawable, data->after);
+       else
+         cmdbuf.presentDrawable(drawable);
+--- a/src/dxmt/dxmt_presenter.cpp
++++ b/src/dxmt/dxmt_presenter.cpp
+@@ -170,11 +170,38 @@
+ ) {
+   auto drawable = layer_.nextDrawable();
+ 
++  // Alloy: a window that is hidden, minimised or on another Space gets no drawable (nextDrawable gives up after
++  // its wait and returns nothing). The pass below was then made with no target at all and "presented" nothing:
++  // Metal rejects such buffers and, after enough of them, ignores the whole queue ("Ignored (for causing
++  // prior/excessive GPU errors)"), so the game stays frozen when its window comes back. The pass still has to
++  // run (it waits for and signals the frame's fences), so it draws into a one-pixel texture instead and the
++  // caller skips the present.
++  WMT::Texture target = drawable ? drawable.texture() : WMT::Texture{};
++  bool offscreen = !target;
++  if (offscreen) {
++    if (offscreen_target_format_ != layer_props_.pixel_format) {
++      WMTTextureInfo texture_info;
++      texture_info.type = WMTTextureType2D;
++      texture_info.pixel_format = layer_props_.pixel_format;
++      texture_info.usage = WMTTextureUsageRenderTarget;
++      texture_info.options = WMTResourceStorageModePrivate;
++      texture_info.width = 1;
++      texture_info.height = 1;
++      texture_info.depth = 1;
++      texture_info.mipmap_level_count = 1;
++      texture_info.sample_count = 1;
++      texture_info.array_length = 1;
++      offscreen_target_ = device_.newTexture(texture_info);
++      offscreen_target_format_ = layer_props_.pixel_format;
++    }
++    target = offscreen_target_;
++  }
++
+   WMTRenderPassInfo info;
+   WMT::InitializeRenderPassInfo(info);
+   info.colors[0].load_action = WMTLoadActionDontCare;
+-  info.colors[0].store_action = WMTStoreActionStore;
+-  info.colors[0].texture = drawable.texture();
++  info.colors[0].store_action = offscreen ? WMTStoreActionDontCare : WMTStoreActionStore;
++  info.colors[0].texture = target;
+   auto encoder = cmdbuf.renderCommandEncoder(info);
+   wait_fences(encoder);
+   encoder.setFragmentTexture(backbuffer, 0);
+--- a/src/dxmt/dxmt_presenter.hpp
++++ b/src/dxmt/dxmt_presenter.hpp
+@@ -95,6 +95,9 @@
+   uint64_t gamma_version_ = 0;
+   std::array<float, DXMT_GAMMA_CP_COUNT * 4> gamma_lut_rgba_;
+   WMT::Reference<WMT::Texture> gamma_lut_texture_;
++  // Alloy: what the present pass draws into when macOS hands out no drawable (see encodeCommands).
++  WMT::Reference<WMT::Texture> offscreen_target_;
++  WMTPixelFormat offscreen_target_format_ = WMTPixelFormatInvalid;
+   WMT::Reference<WMT::RenderPipelineState> present_blit_;
+   WMT::Reference<WMT::RenderPipelineState> present_scale_;
+   std::atomic_flag pso_valid = 0;

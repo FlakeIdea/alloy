@@ -11,7 +11,9 @@ public enum AlloyError: Error, LocalizedError, Equatable, Sendable {
     case oldEngine
     case prefixNotFound
     case prefixNotInitialized(name: String)
-    case prefixRuntimeMismatch(prefix: String, created: String, requested: String)
+    /// Only the environment's and the engine's names: the engine it was made with is known here only by its folder,
+    /// which held the person's home folder path. Play asks first (`EngineChange`); this is the check behind it.
+    case prefixRuntimeMismatch(prefix: String, requested: String)
     case invalidEnvironmentKey(String)
     case blockedEnvironmentKey(String)
     case graphicsBackendUnavailable(backend: String, reason: String)
@@ -39,8 +41,8 @@ public enum AlloyError: Error, LocalizedError, Equatable, Sendable {
             return "The compatibility environment (prefix) for this game no longer exists."
         case .prefixNotInitialized(let name):
             return "The environment \(name) isn’t set up yet. Alloy sets it up when a game starts in it."
-        case .prefixRuntimeMismatch(let prefix, let created, let requested):
-            return "\(prefix) was created with \(created). Running it with \(requested) can corrupt it. Create a separate environment for that runtime."
+        case .prefixRuntimeMismatch(let prefix, let requested):
+            return "\(prefix) was made with another game engine, and running it with \(requested) can break it, so Alloy didn't. Press Play on the game to choose whether to move the environment to \(requested) anyway."
         case .invalidEnvironmentKey(let key):
             return "“\(key)” is not a valid environment variable name."
         case .blockedEnvironmentKey(let key):
@@ -72,6 +74,10 @@ public enum AlloyError: Error, LocalizedError, Equatable, Sendable {
             if !canList(drive) {
                 return "macOS isn't letting Alloy read the drive “\(parts[2])”, so \(parts[parts.count - 1]) can't be found. Allow it in System Settings > Privacy & Security > Files and Folders > Alloy > Removable Volumes, then press Play again."
             }
+        }
+        // A store's app that its own update removed (Epic's new launcher can replace the old one, GitHub issue 4).
+        if let store = GameStore.allCases.first(where: { $0.executableNames.contains(URL(fileURLWithPath: path).lastPathComponent.lowercased()) }) {
+            return "\(store.displayName) isn't where it was installed any more: its own update may have moved or removed it. Install it again from its tile under Stores."
         }
         return "The executable could not be found at \(path). It may have been moved, renamed or deleted."
     }

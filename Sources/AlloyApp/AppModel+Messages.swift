@@ -51,8 +51,10 @@ extension AppModel {
         messages.removeAll { $0.id == nudge.id }
         saveMessages()
         if nudge.kind == .libraryDamaged { damagedLibraryWasSeen() }
+        // "Turn off Compatibility mode?" declined: not asked again for this game (`offerLeavingCompatibilityMode`).
+        if nudge.id.hasPrefix("leaveCompatibility:"), let game = game(nudge.gameID) { declineAlloyEngine(for: game) }
         // Play Anyway: the game that was about to start, starts.
-        if nudge.kind == .installEngine, !nudge.isRequiredEngine, let game = game(nudge.gameID) { requestLaunch(game); return }
+        if nudge.kind == .installEngine, !nudge.isRequiredEngine, !nudge.isEngineBehind, let game = game(nudge.gameID) { requestLaunch(game); return }
         if nudge.kind == .oldEngines {
             // Asked again only when an even newer engine arrives.
             settings.keptEngines = Array(Set(settings.keptEngines + nudge.engineIDs)).sorted()
@@ -107,6 +109,9 @@ extension AppModel {
                 return game(message.gameID) == nil
             case .crashing:
                 return game(message.gameID) == nil
+            case .directX12 where message.id.hasPrefix("leaveCompatibility:"):
+                // Gone with the game, or Compatibility mode turned off another way.
+                return game(message.gameID).map { !$0.graphics.backend.isCompatibilityMode } ?? true
             case .directX12:
                 // Gone with the game, or answered by a switch made another way.
                 return game(message.gameID).map { runsDirectX12($0) } ?? true
@@ -118,7 +123,11 @@ extension AppModel {
                 // Gone with the game, moved to Alloy Engine another way, or no longer one to offer it to.
                 return game(message.gameID).map { $0.graphics.backend == .dxmt || !mayOfferAlloyEngine($0) } ?? true
             case .installEngine:
-                return true
+                // The warning that the engine is older than this Alloy stays until the engine is installed (it is
+                // made again each time Alloy opens); the question before Play is never kept.
+                // Only once both the website's list and the installed engines are known: before the engines are read,
+                // "no update" only meant "no engine found yet", and the warning was dropped at launch.
+                return !message.isEngineBehind || (manifest != nil && runtimesScanned && engineProgress == nil && engineDownloadUpdate == nil)
             case .libraryDamaged:
                 // Until answered, or until the kept copy is gone.
                 return message.filePath.map { !fm.fileExists(atPath: $0) } ?? true

@@ -45,7 +45,7 @@ extension AppModel {
     func compatibilityModeHidesDirectX12(_ game: Game) -> Bool {
         guard game.graphics.backend.compatibilityModeHidesDirectX12(on: runtime(for: game)) else { return false }
         // The same choice Turn Off Compatibility Mode makes (`setCompatibilityMode`).
-        let choice = graphicsDefault(for: game, existingPrefixID: nil, traits: traits[game.id])
+        let choice = graphicsDefault(for: game, existingPrefixID: nil, traits: traits[game.id], anyEngine: true)
         return choice.backend == .dxmt && choice.runtime?.hasDXMTD3D12 == true
     }
 
@@ -83,6 +83,8 @@ extension AppModel {
         // A Vulkan game runs through MoltenVK whatever is chosen: D3DMetal can't change it (DOOM Eternal).
         guard game.graphics.backend != .d3dMetal, !game.isApp, !((traits[game.id] ?? scans.saved(for: game))?.vulkanOnly ?? false),
               directX12 || game.graphics.backend != .dxmt,
+              // An OpenGL game that asked for more OpenGL than a Mac has: D3DMetal is for DirectX (Allumeria, 18 Dec).
+              !(findings[game.id]?.contains { $0.subject == "opengl-version" } ?? false),
               // Known traits always decide: D3DMetal can't run a 32-bit game, whatever the log said (Age of Mythology EE).
               (traits[game.id] ?? scans.saved(for: game)).map(Self.d3dMetalCanRun) ?? directX12,
               let option = backendOptions(for: game).first(where: { $0.kind == .d3dMetal })?.option else { return }
@@ -117,14 +119,37 @@ extension AppModel {
         return !traits.usage.isDisjoint(with: [.d3d11, .d3d12]) && [.x64, .arm64ec].contains(traits.machine)
     }
 
-    func acceptCompatibilityModeOff(_ gameID: UUID?) {
+    func acceptCompatibilityModeOff(_ gameID: UUID?, directX12: Bool = true) {
         // Only what the button said: a game taken out of Compatibility mode another way is left as it is.
         guard let game = game(gameID), game.graphics.backend.isCompatibilityMode else { return }
         setCompatibilityMode(false, for: game)
         // Said only when it took: `setCompatibilityMode` explains itself when there is no Metal path to go to.
         guard let now = self.game(gameID), !now.graphics.backend.isCompatibilityMode else { return }
         showDone("Compatibility mode is off for \(game.name)",
-                 state(of: game.id).isRunning ? "Quit the game, then start it again from Alloy." : "Start it again to play it with DirectX 12.")
+                 state(of: game.id).isRunning ? "Quit the game, then start it again from Alloy."
+                     : directX12 ? "Start it again to play it with DirectX 12." : "Start it again to play.")
+    }
+
+    static func leaveCompatibilityModeNudgeID(_ gameID: UUID) -> String { "leaveCompatibility:\(gameID.uuidString)" }
+
+    /// A DirectX 11 or 12 game that crashed in Compatibility mode, or a DirectX 12 one that closed early there
+    /// (`DiagnosticService.compatibilityModeMisfit`, which reads the run's log, so Steam-started runs count too): asks
+    /// once whether to turn Compatibility mode off. Anno 117, Metaphor: ReFantazio and Final Fantasy XV stayed on it
+    /// with nothing said (21 Dec). Not for a game that failed on Alloy's engine (the likely reason it's in
+    /// Compatibility mode) or whose player said Not Now to Alloy's engine; Not Now keeps the question under Messages,
+    /// where it isn't asked again, and declining it there is remembered for the game.
+    func offerLeavingCompatibilityMode(_ gameID: UUID, findings: [DiagnosticFinding]) {
+        guard let game = game(gameID), !game.isApp, game.graphics.backend.isCompatibilityMode,
+              let misfit = findings.first(where: { ["compatibility-dx12", "compatibility-crash"].contains($0.subject) }),
+              mayOfferAlloyEngine(game), !askedAboutDirectX12(game) else { return }
+        // The same choice Turn Off Compatibility Mode makes (`setCompatibilityMode`): only when there is a path to go to.
+        let choice = graphicsDefault(for: game, existingPrefixID: nil, traits: traits[game.id], anyEngine: true)
+        guard [.dxmt, .d3dMetal].contains(choice.backend), choice.runtime != nil else { return }
+        let what = misfit.subject == "compatibility-dx12" ? "uses DirectX 12, which Compatibility mode doesn't have" : "crashed in Compatibility mode"
+        let then = choice.backend == .dxmt ? "it runs on Alloy's engine" : "Alloy picks the faster graphics path for it"
+        show(Nudge(id: Self.leaveCompatibilityModeNudgeID(gameID), kind: .directX12, title: "Turn off Compatibility mode for \(game.name)?",
+                   message: "\(game.name) \(what). Compatibility mode is the older, slower way to run games; with it off, \(then). You can turn it back on from the game's page.",
+                   action: "Turn Off Compatibility Mode", gameID: gameID, turnsOffCompatibilityMode: true))
     }
 
     func acceptDirectX12(_ gameID: UUID?) {

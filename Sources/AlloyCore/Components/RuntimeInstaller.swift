@@ -99,7 +99,7 @@ public enum RuntimeInstaller {
 
     /// Packages installed in the Runtimes folder, by package id.
     public static func installedMarkers(in runtimesDirectory: URL, fileManager: FileManager = .default) -> [String: Marker] {
-        let folders = (try? fileManager.contentsOfDirectory(at: runtimesDirectory, includingPropertiesForKeys: nil)) ?? []
+        let folders = EngineStorage.folders(in: runtimesDirectory, fileManager: fileManager)
         var result: [String: Marker] = [:]
         for folder in folders {
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(markerName)),
@@ -195,7 +195,9 @@ public enum RuntimeInstaller {
         for case let url as URL in walker {
             guard (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true,
                   let destination = try? fileManager.destinationOfSymbolicLink(atPath: url.path) else { continue }
-            let resolved = URL(fileURLWithPath: destination, relativeTo: url.deletingLastPathComponent()).standardizedFileURL.path
+            // From the link's real folder, as `base` is: with the engines folder linked to another drive, the path
+            // walked here goes through that link and every link in the package looked as if it left it.
+            let resolved = URL(fileURLWithPath: destination, relativeTo: url.deletingLastPathComponent().resolvingSymlinksInPath()).standardizedFileURL.path
             if !(resolved + "/").hasPrefix(base) { return url.lastPathComponent + " → " + destination }
         }
         return nil

@@ -33,11 +33,25 @@ public enum MetricsHUD {
         return env
     }
 
-    /// Loads Alloy's library (the one frame generation uses) to name the engine in the HUD. Windows programs only:
-    /// with a library inserted, Wine can't reserve the DOS area that 16-bit programs need (see MetalGuard).
-    static func insertEngineName(_ library: URL, into env: inout [String: String], machine: PEMachine) {
+    /// The name at the top of the HUD: the graphics path the game was started with, so a game on D3DMetal never shows
+    /// "Alloy Game Engine" (a 16 Dec report found that confusing).
+    public static func label(for backend: GraphicsBackendKind) -> String {
+        switch backend {
+        case .dxmt: return engineName
+        case .d3dMetal: return "D3DMetal"
+        case .wined3dOpenGL: return "WineD3D (OpenGL)"
+        case .wined3dVulkan: return "WineD3D (Vulkan)"
+        case .dxvk: return "DXVK"
+        case .vkd3d: return "vkd3d"
+        }
+    }
+
+    /// Loads Alloy's library (the one frame generation uses) to name the graphics path in the HUD. Windows programs
+    /// only: with a library inserted, Wine can't reserve the DOS area that 16-bit programs need (see MetalGuard).
+    static func insertEngineName(_ library: URL, into env: inout [String: String], machine: PEMachine,
+                                 backend: GraphicsBackendKind = .dxmt) {
         guard [.x86, .x64, .arm64, .arm64ec].contains(machine) else { return }
         MetalGuard.insert(library, into: &env)
-        env[engineNameVariable] = engineName
+        env[engineNameVariable] = label(for: backend)
     }
 }

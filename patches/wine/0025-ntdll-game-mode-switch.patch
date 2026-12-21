@@ -1,0 +1,27 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] ntdll: ALLOY_GAME_MODE=0 starts a Windows program without the games-category bundle.
+
+With ALLOY_GAME_MODE=0 in the game's environment the program starts through the plain per-program loader link, so
+macOS does not turn on Game Mode for it. Anything else, or unset, keeps the bundle (patches 0003 and 0016). For a
+per-game switch, and for telling whether Game Mode is behind a difference in how a game feels. Wine's child
+processes inherit the variable, so a launcher and the game it starts agree.
+
+Licence: LGPL-2.1-or-later, like Wine.
+---
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -765,8 +765,13 @@
+     char *app_name = image_path ? extract_exe_name(image_path) : NULL;
+     if (app_name)
+     {
+         char *preloader_path = NULL;
+-        if (!is_system_program(image_path))
++        /* Alloy: ALLOY_GAME_MODE=0 leaves the games-category bundle out, so macOS does not turn on Game Mode for
++         * this program (it starts through the plain link, as under CrossOver). For telling whether Game Mode is
++         * behind a difference from CrossOver, where programs never get it, and for a per-game switch. Wine's
++         * child processes inherit the variable, so a launcher and the game it starts agree. */
++        const char *game_mode = getenv("ALLOY_GAME_MODE");
++        if (!is_system_program(image_path) && !(game_mode && !strcmp(game_mode, "0")))
+             preloader_path = create_game_bundle_link(*wineloader_path, app_name);
+         if (!preloader_path)
+             preloader_path = create_preloader_link(*wineloader_path, app_name);

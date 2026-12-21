@@ -1,0 +1,24 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winemac: a window within one point of the screen covers it.
+
+With an emulated display size the game's rectangle is scaled onto the screen and rounded, and can end up a point
+short of the screen on one side. screen_covered_by_rect() then said no: the window was not treated as full screen,
+it stayed at the normal window level with a line of desktop along the edge, and the pointer was shown over that
+line (a report of F.E.A.R.: the Mac pointer coming through while moving, and a thin line at the bottom).
+
+Not confirmed in the game (no copy). Wine is LGPL 2.1+; this patch is under the same licence.
+---
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -83,7 +83,10 @@
+ {
+     for (NSScreen* screen in screens)
+     {
+-        if (NSContainsRect(rect, [screen frame]))
++        /* Alloy: a window within one point of the screen on every side covers it. A game's size mapped onto the
++           screen by a scale is rounded and can come out a point short; the window then wasn't full screen, a line
++           of desktop showed along an edge and the pointer was shown over it (F.E.A.R. at an emulated size). */
++        if (NSContainsRect(NSInsetRect(rect, -1, -1), [screen frame]))
+             return screen;
+     }
+     return nil;

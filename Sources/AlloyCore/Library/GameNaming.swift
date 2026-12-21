@@ -19,6 +19,13 @@ public enum GameNaming {
         "steamlibrary", "volumes", "users", "library", "home", "temp", "tmp",
     ]
 
+    /// The shared folders nobody names a game after: an entry called "Downloads" was a setup program added from
+    /// the Downloads folder by choosing the folder (18 Dec). ("Home", "Library" and "Common" could be a game.)
+    static let holdsManyThings: Set<String> = [
+        "downloads", "desktop", "documents", "applications", "games", "pc games", "my games", "windows games",
+        "program files", "program files (x86)", "drive_c", "steamapps", "steamlibrary",
+    ]
+
     static func isProgramFolder(_ name: String) -> Bool {
         let lower = name.lowercased()
         // "x64_dx12", "win64_shipping", "bin_dx11"…
@@ -54,6 +61,19 @@ public enum GameNaming {
         let file = URL(fileURLWithPath: executable)
         if looksLikeInstaller(file.lastPathComponent) { return GameInstaller.suggestedName(for: file) }
         return readable(file.deletingPathExtension().lastPathComponent)
+    }
+
+    /// A library entry still named after a folder programs sit in ("Game", "x64", "Binaries"), from before Alloy knew
+    /// better (Elden Ring was "Game", after `ELDEN RING/Game/eldenring.exe`): the name it would get today, or nil
+    /// when the name is fine or no better one is found. A name a person typed is never one of those folder names.
+    public static func betterName(for game: Game, fileManager: FileManager = .default) -> String? {
+        guard isProgramFolder(game.name) || holdsManyThings.contains(game.name.lowercased()) else { return nil }
+        let program = game.executableURL
+        let name = suggestedName(folder: program.deletingLastPathComponent(), executable: program.lastPathComponent, fileManager: fileManager)
+        // Never a drive's name ("/Volumes/T7/x64/game.exe" has no folder of the game's own).
+        let parts = program.standardizedFileURL.pathComponents
+        if parts.count > 2, parts[1] == "Volumes", parts[2] == name { return nil }
+        return name.isEmpty || name == game.name || isProgramFolder(name) || holdsManyThings.contains(name.lowercased()) ? nil : name
     }
 
     /// The game's folder for a program the person chose, and the program's path inside it. A program in

@@ -27,14 +27,15 @@ exist. No Whisky code was copied.
 ## The game engine package
 
 A public release offers one downloadable game engine (`scripts/package-runtime.sh`): an Alloy runtime built from
-CrossOver's source release as described below, with DXMT 0.80 (MIT, from its GitHub release). Publishing it means
+CrossOver's source release as described below, with Flake's branch of DXMT (3Shain's `main` at f0f9000 plus Alloy's
+changes; LGPL-2.1 or later, its older parts MIT). Publishing it means
 distributing LGPL software, so the package carries a `licenses/` folder with the texts of every component, and the
 matching source must be offered. [DISTRIBUTION.md](DISTRIBUTION.md) lists the steps. D3DMetal is never part of it.
 
 | Component in the package | Licence |
 |---|---|
 | Wine 11.0 (CrossOver tree) with `patches/wine`, including its bundled vkd3d | LGPL-2.1+ |
-| DXMT 0.80 (d3d10core, d3d11, dxgi, winemetal, nvapi64, nvngx) | MIT |
+| DXMT, Flake's branch (d3d10core, d3d11, d3d12, dxgi, winemetal, nvapi64, nvngx) | LGPL-2.1+ (older parts MIT) |
 | GStreamer 1.24 (with its gst-libav plugin), GLib 2.78, proxy-libintl | LGPL-2.1+ |
 | FFmpeg 6.1.7, built with only the WMA 1 and WMA 2 decoders, without `--enable-gpl` or `--enable-nonfree` | LGPL-2.1+ |
 | libffi | MIT |

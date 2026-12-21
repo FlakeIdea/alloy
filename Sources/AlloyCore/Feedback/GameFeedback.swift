@@ -1,5 +1,16 @@
 import Foundation
 
+/// Who sent an answer or a diagnostics report (Alloy 3.1 and later), so the admin page can tell what Alloy sent by
+/// itself from what the player chose to send. Says nothing about the player.
+public enum FeedbackSender: String, Codable, Equatable, Sendable {
+    /// Alloy sent it without a click at that moment: diagnostics after the player said a game ran badly (with
+    /// "Send diagnostics when games run badly" on), after a checked test run, after the run the player agreed to on a
+    /// card; and the follow-up note when the player uses a suggestion.
+    case automatic
+    /// The player answered "Did the game work well?" or clicked to send the report.
+    case player
+}
+
 /// What a player sends after playing: the game's name, whether it worked well, and, if it didn't, what went wrong.
 /// Nothing else about the player or the Mac is sent.
 public struct GameReport: Codable, Equatable, Sendable {
@@ -9,6 +20,19 @@ public struct GameReport: Codable, Equatable, Sendable {
     public var game: String
     public var worked: Bool
     public var review: String?
+    /// With a "no" (3.0.3 and later): a random key made on this Mac, so Flake can answer under Messages. Left out of
+    /// a "yes". The key identifies nobody: the server keeps only its hash (`SupportThread`).
+    public var replyKey: String?
+    /// With every answer (3.0.3 and later): Alloy's version and the name of the engine the game ran on ("Alloy
+    /// Engine", "D3DMetal"), so Flake can tell a problem of an older version from one that is still there.
+    public var alloyVersion: String?
+    public var engine: String?
+    /// Alloy 3.1 and later: whether the player answered, or Alloy wrote it by itself (a follow-up note).
+    public var sentBy: FeedbackSender?
+    /// Which game in the library this was about. Kept on this Mac only, never sent.
+    public var gameID: UUID?
+
+    enum CodingKeys: String, CodingKey { case game, worked, review, replyKey, alloyVersion, engine, sentBy }
 
     /// Trimmed and cut to the server's limits. A review is only kept when the game didn't work well.
     public init(game: String, worked: Bool, review: String? = nil) {
@@ -36,6 +60,11 @@ public enum FeedbackPolicy {
 
     /// What a game ran on: an answer for one engine and graphics path says little about another.
     public static func setup(runtimeID: String?, backend: String) -> String { "\(runtimeID ?? "default")|\(backend)" }
+
+    /// The engine's name in a setup, as an answer says it: "Alloy Engine", "D3DMetal". nil for a setup Alloy can't read.
+    public static func engineName(ofSetup setup: String) -> String? {
+        setup.split(separator: "|").last.flatMap { GraphicsBackendKind(rawValue: String($0)) }?.shortName
+    }
 
     /// Ask after a game ends unless the player turned it off or already answered for this game on this setup.
     /// Store apps (Steam and the like) aren't games, and setup programs aren't asked about.
@@ -86,21 +115,27 @@ public struct FeedbackClient: Sendable {
         return request
     }
 
-    public func send(_ report: GameReport) async throws {
+    struct Receipt: Decodable { let chat: Int? }
+
+    /// Sends one answer. Returns the number of the conversation the server opened for it, when the answer carried a
+    /// reply key and the server knows about those.
+    @discardableResult
+    public func send(_ report: GameReport) async throws -> Int? {
         guard let endpoint else { throw SendError.noAddress }
-        let (_, response) = try await session.data(for: Self.request(for: report, to: endpoint))
+        let (data, response) = try await session.data(for: Self.request(for: report, to: endpoint))
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw SendError.rejected(status) }
+        return (try? JSONDecoder().decode(Receipt.self, from: data))?.chat
     }
 
     /// Sends the outbox in order and returns what is left. A report the server refuses as invalid (400, 413, 415, 422)
     /// is dropped, since sending it again won't help. On any other failure, including "not found" while the server
     /// isn't set up yet, the rest waits for the next try.
-    public func flush(_ outbox: [GameReport]) async -> [GameReport] {
+    public func flush(_ outbox: [GameReport], opened: (@Sendable (GameReport, Int) async -> Void)? = nil) async -> [GameReport] {
         var left = outbox
         while let report = left.first {
             do {
-                try await send(report)
+                if let chat = try await send(report) { await opened?(report, chat) }
             } catch SendError.rejected(let status) where [400, 413, 415, 422].contains(status) {
                 // Refused for good: drop it.
             } catch {

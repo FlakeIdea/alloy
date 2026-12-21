@@ -33,7 +33,7 @@ if [ -n "${ALLOY_SIGN_IDENTITY:-}" ]; then
   for LIB in "$APP"/Contents/Frameworks/*.dylib; do
     [ -e "$LIB" ] && codesign --force --options runtime --timestamp --sign "$ALLOY_SIGN_IDENTITY" "$LIB"
   done
-  codesign --force --options runtime --timestamp --sign "$ALLOY_SIGN_IDENTITY" "$APP"
+  codesign --force --options runtime --timestamp --entitlements packaging/Alloy.entitlements --sign "$ALLOY_SIGN_IDENTITY" "$APP"
   codesign --verify --strict --verbose=2 "$APP"
 fi
 

@@ -63,11 +63,12 @@ public enum CoverArt {
 
     /// The game's own artwork when it has some, else Steam's.
     public static func images(for game: Game, prefix: WinePrefix?, fileManager: FileManager = .default) -> Images {
-        var images = Images(portrait: game.artwork)
+        var images = Images(portrait: game.artwork, hero: game.heroArtwork)
         if let id = steamAppID(of: game), let prefix, let cache = steamCache(in: prefix) {
             let steam = steamImages(appID: id, cache: cache, fileManager: fileManager)
             images.portrait = images.portrait ?? steam.portrait
-            images.hero = steam.hero
+            // The person's own background wins over Steam's (it was always replaced by it).
+            images.hero = images.hero ?? steam.hero
             images.logo = steam.logo
         }
         return images

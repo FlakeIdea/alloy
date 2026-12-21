@@ -28,6 +28,8 @@ usage:
   alloyctl crossover-steam [<prefix-id> --add]
   alloyctl install-vcruntime <prefix-id>
   alloyctl install-dotnet <prefix-id>
+  alloyctl install-dotnet-framework <prefix-id>
+  alloyctl d3dmetal-refresh
   alloyctl components <prefix-id> <exe-path>
   alloyctl install-runtime <components.json URL> [package-id]
   alloyctl install-game <prefix-id> <setup.exe|setup.msi> <name>
@@ -111,6 +113,33 @@ do {
         guard args.count == 1, let text = try? String(contentsOfFile: args[0], encoding: .utf8) else { fail(usage) }
         guard let sp = SuperpositionResult.parse(log: text) else { fail("No Superposition result in \(args[0])") }
         print(String(format: "min %.1f  avg %.1f  max %.1f  (%d scenes)", sp.minFPS, sp.averageFPS, sp.maxFPS, sp.sceneAverages.count))
+
+    case "drive-check":
+        // What Alloy would say about keeping its engine or games in a folder: `alloyctl drive-check <folder>`.
+        guard args.count == 1 else { fail("usage: alloyctl drive-check <folder>") }
+        guard let report = DriveCheck.inspect(URL(fileURLWithPath: args[0])) else { print("can't read that folder's drive"); exit(1) }
+        print("format \(report.facts.format), internal \(report.facts.isInternal), says rotational: \(report.facts.rotational.map(String.init) ?? "nothing")")
+        if let speed = report.speed { print(String(format: "writes %.0f MB/s, small read waits %.2f ms", speed.writeMBps, speed.seekMs)) }
+        print(DriveCheck.label(report.verdict))
+        print(DriveCheck.explanation(report.verdict, name: report.facts.volumeName, what: "Alloy's game engine"))
+    case "engine-location":
+        // Where Alloy's game engine is kept; `alloyctl engine-location <folder>` moves it, `--back` returns it.
+        let runtimesDir = support.appendingPathComponent("Runtimes")
+        guard args.count <= 1 else { fail("usage: alloyctl engine-location [<folder> | --back]") }
+        if let where_ = args.first {
+            let destination = where_ == "--back" ? runtimesDir : EngineStorage.destination(for: URL(fileURLWithPath: where_))
+            let needed = EngineStorage.size(runtimesDir)
+            if where_ != "--back" {
+                if let problem = EngineStorage.problem(moving: runtimesDir, to: destination, needed: needed) { fail(problem.localizedDescription) }
+                if let report = DriveCheck.inspect(URL(fileURLWithPath: where_)) {
+                    print(DriveCheck.label(report.verdict) + ": " + DriveCheck.explanation(report.verdict, name: report.facts.volumeName, what: "Alloy's game engine"))
+                    if report.verdict.refuses { exit(1) }
+                }
+            }
+            try EngineStorage.move(runtimesDir, to: destination)
+        }
+        if let missing = EngineStorage.missingDisk(runtimesDir) { print("On “\(missing)”, which isn't connected.") }
+        else { print(EngineStorage.movedTo(runtimesDir).map { "Kept in \($0.path)" } ?? "On this Mac, in Alloy's own folder.") }
 
     case "write-docs":
         // The terms and graphics guide as Markdown for the website, from the same text the app shows.
@@ -274,6 +303,24 @@ do {
                                    downloads: support.appendingPathComponent("Downloads/wine-mono")) { print("[alloy] \($0)") }
         print("[alloy] .NET support (Wine Mono) installed in \(p.name)")
 
+    case "d3dmetal-refresh":
+        // alloyctl d3dmetal-refresh: remakes the D3DMetal copy of every engine that can have one, from the D3DMetal
+        // Alloy kept when it was added (what the app does by itself after an engine changes).
+        guard let kept = D3DMetalImporter.keptCopy(supportDirectory: support) else { fail("No D3DMetal has been added in Setup.") }
+        for engine in backend.discoverRuntimes() where engine.d3dMetalCompanion == nil
+            && D3DMetalCompanion.canHave(engine, managedRuntimesDirectory: support.appendingPathComponent("Runtimes")) {
+            try D3DMetalCompanion.build(for: engine, redist: kept)
+            print("[alloy] D3DMetal copy remade for \(engine.displayName)")
+        }
+
+    case "install-dotnet-framework":
+        // alloyctl install-dotnet-framework <prefix-id>: Microsoft's .NET Framework 4.8, from Microsoft, as the app's
+        // "Install Microsoft .NET" does (it replaces Wine Mono in that environment).
+        guard let id = args.first.flatMap(UUID.init(uuidString:)), let p = prefixes.prefix(id: id) else { fail(usage) }
+        try await DotNetFramework.install(into: p, runtime: runtime(for: p), backend: backend,
+                                          downloads: support.appendingPathComponent("Downloads/dotnet-framework")) { print("[alloy] \($0)") }
+        print("[alloy] Microsoft .NET Framework 4.8 installed in \(p.name): \(DotNetFramework.isInstalled(in: p))")
+
     case "install-dotnet-desktop":
         // alloyctl install-dotnet-desktop <prefix-id> <major> [x86]: Microsoft's .NET Desktop Runtime, from Microsoft.
         guard args.count >= 2, let id = UUID(uuidString: args[0]), let p = prefixes.prefix(id: id),
@@ -332,6 +379,23 @@ do {
             guard let steam = StoreInstaller.executable(of: .steam, in: prefix)?.deletingLastPathComponent() else { fail("Steam isn't installed in \(prefix.name).") }
             print("Added \(try CrossOverSteam.add(found, toSteamFolder: steam)) libraries to \(prefix.name)'s Steam.")
         }
+    case "steam-library":
+        // Gives the Steam in an environment a library folder inside another folder (the Steam page's menu does this).
+        guard args.count == 2, let id = UUID(uuidString: args[0]), let p = prefixes.prefix(id: id),
+              let steam = StoreInstaller.executable(of: .steam, in: p)?.deletingLastPathComponent() else { fail(usage) }
+        let added = try SteamLibraryFolders.addLibrary(at: URL(fileURLWithPath: args[1]), steamFolder: steam, prefix: p.path)
+        print("[alloy] Steam library \(added.isNew ? "added" : "already there"): drive \(added.drive), \(added.folder.path)")
+
+    case "steam-move":
+        // Moves an installed Steam game to the library inside another folder (the game's menu does this).
+        guard args.count == 3, let id = UUID(uuidString: args[0]), let p = prefixes.prefix(id: id), let app = UInt32(args[1]),
+              let steam = StoreInstaller.executable(of: .steam, in: p)?.deletingLastPathComponent() else { fail(usage) }
+        let libraries = SteamLibraryFolders.folders(steamFolder: steam, prefix: p.path)
+        let added = try SteamLibraryFolders.addLibrary(at: URL(fileURLWithPath: args[2]), steamFolder: steam, prefix: p.path)
+        let plan = try GameRelocation.planSteamMove(appID: app, libraries: libraries, to: added.folder)
+        try GameRelocation.run(plan)
+        print("[alloy] Moved app \(app) (\(ByteCountFormatter.string(fromByteCount: plan.needed, countStyle: .file))) to \(added.folder.path)")
+
     case "store-games":
         guard let id = args.first.flatMap(UUID.init(uuidString:)), let p = prefixes.prefix(id: id) else { fail(usage) }
         for store in GameStore.allCases {
@@ -497,7 +561,8 @@ do {
                 fail("DLSS → MetalFX is not available for \(graphics.backend.displayName) in \(r.displayName).")
             }
             let managed = r.root.standardizedFileURL.path.hasPrefix(support.appendingPathComponent("Runtimes").standardizedFileURL.path + "/")
-            try MetalFXDLSS.installShims(from: r, into: p, runtimeIsManaged: managed)
+            // As the app does: on D3DMetal the files come from the engine's D3DMetal copy, not from the engine itself.
+            try MetalFXDLSS.installShims(from: graphics.backend == .d3dMetal ? r.filesForD3DMetal : r, into: p, runtimeIsManaged: managed)
             if !MetalFXDLSS.hasRegistryPath(p) {
                 let reg = LaunchSession(command: MetalFXDLSS.registryCommand(like: cmd), logFile: nil)
                 try reg.start()
@@ -513,10 +578,17 @@ do {
             try reg.start()
             print("[alloy] Crash window turned off in \(p.name) (crashes go to the log): \(reg.waitUntilExit(timeout: 30).summary)")
         }
+        if !WindowsFontLinks.registryIsSet(in: p.path), let fontList = try WindowsFontLinks.registryCommand(like: cmd, prefix: p.path) {
+            let reg = LaunchSession(command: fontList, logFile: nil)
+            try reg.start()
+            print("[alloy] Fonts in C:\\Windows\\Fonts added to Windows' font list in \(p.name): \(reg.waitUntilExit(timeout: 30).summary)")
+        }
         if !ScaledFullscreen.isOn(in: p) {
             let reg = LaunchSession(command: ScaledFullscreen.turnOnCommand(like: cmd), logFile: nil)
             try reg.start()
             print("[alloy] Scaled fullscreen turned on in \(p.name) (no display mode changes): \(reg.waitUntilExit(timeout: 30).summary)")
+            // Wine keeps the screen modes of the session it started with (see AppModel's start): a fresh one for the game.
+            WineServer.waitUntilStopped(p, timeout: 10)
         }
         if !MouseInFullscreen.isSet(true, in: p) {
             let reg = LaunchSession(command: MouseInFullscreen.command(on: true, like: cmd), logFile: nil)

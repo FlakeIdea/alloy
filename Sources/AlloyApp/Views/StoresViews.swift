@@ -12,30 +12,41 @@ struct StoresShelf: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 14)], alignment: .leading, spacing: 14) {
             Group {
                 ForEach(GameStore.allCases) { store in
-                    let entry = model.storeEntry(store)
-                    StoreShelfTile(title: store.displayName,
-                                   subtitle: model.storeInstallStatus[store] != nil ? "Installing…"
-                                       : entry.map { model.state(of: $0.id).isRunning ? "Open" : "Installed" } ?? "Not installed",
-                                   installed: entry != nil) {
-                        StoreLogo(store: store, installed: entry != nil)
-                    }
-                    .onTapGesture {
+                    // A store whose app its own update removed shows as not installed, so a click installs it again.
+                    let found = model.storeEntry(store)
+                    let entry = found.flatMap { model.storeAppIsGone($0) ? nil : $0 }
+                    // A real button, so VoiceOver and the keyboard reach it (a tap gesture alone did not).
+                    Button {
                         if let entry { model.selectedGameID = entry.id }
                         else if model.storeInstallStatus[store] == nil { confirmStore = store }
+                    } label: {
+                        StoreShelfTile(title: store.displayName,
+                                       subtitle: model.storeInstallStatus[store] != nil ? "Installing…"
+                                           : entry.map { model.state(of: $0.id).isRunning ? "Open" : "Installed" }
+                                           ?? (found != nil ? "Not found: install again" : "Not installed"),
+                                       installed: entry != nil) {
+                            StoreLogo(store: store, installed: entry != nil)
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(entry == nil ? "Install \(store.displayName)" : "Open \(store.displayName)")
                     .help(entry == nil ? "Install \(store.displayName)" : "Open \(store.displayName)'s page")
                 }
                 ForEach(model.customStores) { game in
-                    StoreShelfTile(title: game.name, subtitle: model.state(of: game.id).isRunning ? "Open" : "Added by you", installed: true) {
-                        CustomStoreBadge(size: 40)
+                    Button { model.selectedGameID = game.id } label: {
+                        StoreShelfTile(title: game.name, subtitle: model.state(of: game.id).isRunning ? "Open" : "Added by you", installed: true) {
+                            CustomStoreBadge(size: 40)
+                        }
                     }
-                    .onTapGesture { model.selectedGameID = game.id }
+                    .buttonStyle(.plain)
                 }
-                StoreShelfTile(title: "Add Another Store", subtitle: model.customStoreStatus == nil ? "Any launcher" : "Installing…",
-                               installed: true, dashed: true) {
-                    GlyphView(glyph: .add, size: 16).frame(width: 40, height: 40)
+                Button { if model.customStoreStatus == nil { model.addingCustomStore = true } } label: {
+                    StoreShelfTile(title: "Add Another Store", subtitle: model.customStoreStatus == nil ? "Any launcher" : "Installing…",
+                                   installed: true, dashed: true) {
+                        GlyphView(glyph: .add, size: 16).frame(width: 40, height: 40)
+                    }
                 }
-                .onTapGesture { if model.customStoreStatus == nil { model.addingCustomStore = true } }
+                .buttonStyle(.plain)
                 .help("Install a store or launcher that isn't listed")
             }
         }
@@ -64,7 +75,8 @@ struct StoreShelfTile<Logo: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     .foregroundStyle(.white.opacity(installed ? 1 : 0.55))
-                Text(subtitle).font(.system(size: 12)).foregroundStyle(.white.opacity(installed ? 0.65 : 0.45))
+                Text(subtitle).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(.white.opacity(installed ? 0.65 : 0.45))
             }
             Spacer(minLength: 0)
         }
@@ -86,9 +98,9 @@ struct CustomStoreBadge: View {
         GlyphView(glyph: .store, size: size * 0.45)
             .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+            .background(MacIconShape()
                 .fill(LinearGradient(colors: [Color(white: 0.24), Color(white: 0.13)], startPoint: .top, endPoint: .bottom)))
-            .overlay(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous).strokeBorder(.white.opacity(0.1)))
+            .overlay(MacIconShape().strokeBorder(.white.opacity(0.1)))
     }
 }
 

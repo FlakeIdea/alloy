@@ -22,9 +22,9 @@ A separate download, installed from Setup. Its licences/ folder holds every lice
 |---|---|---|
 | [Wine](https://www.winehq.org) | LGPL-2.1 or later | Runs Windows programs. Built from the open-source parts of CrossOver 26.3 that CodeWeavers publishes, with Alloy's patches. |
 | [vkd3d](https://gitlab.winehq.org/wine/vkd3d) | LGPL-2.1 or later | Part of Wine: Direct3D 12 shader support. |
-| [DXMT](https://github.com/3Shain/dxmt) | MIT | Turns Direct3D 10 and 11 into Metal. |
-| [FidelityFX SDK interface headers](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) | MIT | DirectX 12 test engine only: the FSR interface games call. None of AMD's implementation is included; Apple's MetalFX does the upscaling and makes the frames. |
-| [Streamline interface declarations](https://github.com/NVIDIA-RTX/Streamline) | MIT | DirectX 12 test engine only: the interface games use for DLSS Frame Generation. None of NVIDIA's implementation is included; Apple's MetalFX makes the frames. |
+| [DXMT](https://github.com/3Shain/dxmt) | LGPL-2.1 or later (older parts MIT) | Turns Direct3D 10, 11 and 12 into Metal, with Flake's changes. |
+| [FidelityFX SDK interface headers](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) | MIT | The FSR interface DirectX 12 games call. None of AMD's implementation is included; Apple's MetalFX does the upscaling and makes the frames. |
+| [Streamline interface declarations](https://github.com/NVIDIA-RTX/Streamline) | MIT | The interface DirectX 12 games use for DLSS Frame Generation. None of NVIDIA's implementation is included; Apple's MetalFX makes the frames. |
 | [SDL2](https://www.libsdl.org) | zlib | Game controllers: Xbox, PlayStation and other pads reach games as Xbox controllers. |
 | [MoltenVK](https://github.com/KhronosGroup/MoltenVK) | Apache-2.0 | Vulkan on Metal. |
 | [GStreamer](https://gstreamer.freedesktop.org) | LGPL-2.1 or later | Video playback in games. Video is decoded by macOS itself. |
@@ -35,6 +35,8 @@ A separate download, installed from Setup. Its licences/ folder holds every lice
 | [PCRE2](https://github.com/PCRE2Project/pcre2) | BSD-3-Clause | Used by GLib. |
 | [GnuTLS](https://gnutls.org) | LGPL-2.1 or later | Secure connections for Windows programs (HTTPS, certificate checks). |
 | [Nettle, GMP](https://www.lysator.liu.se/~nisse/nettle/) | LGPL-3.0 or later, or GPL-2.0 or later | Cryptography used by GnuTLS. |
+| [libogg, libvorbis](https://xiph.org/vorbis/) | BSD-3-Clause | Ogg Vorbis sound in games, through GStreamer. |
+| [libinotify](https://github.com/libinotify-kqueue/libinotify-kqueue) | MIT | Lets Windows programs see when files change. |
 | [FreeType](https://freetype.org) | FreeType Licence | Font rendering. |
 
 ## Downloaded when needed

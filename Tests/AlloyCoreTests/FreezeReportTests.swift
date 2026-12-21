@@ -32,4 +32,18 @@ struct FreezeReportTests {
         #expect(FreezeCapture.stuckThreads(inLog: [log[0]]) == nil)
         #expect(FreezeCapture.stuckThreads(inLog: ["[Alloy] Saved thread backtraces to /etc/passwd", log[0]]) == nil)
     }
+
+    /// Forza Horizon 5 hung under Wine's loader lock; the capture had neither thread, and the report no section.
+    @Test func aCaptureWithoutTheTwoThreadsStillReachesTheReport() throws {
+        let dir = TempDir()
+        dir.write("Logs/fh5-20261217-115830-threads-115945.txt", Data("winedbg: could not attach to process 0170\nBacktracing for thread 0024 in process 0170:\n=>0 0x1 in ntdll\n".utf8))
+        let path = dir.url.appendingPathComponent("Logs/fh5-20261217-115830-threads-115945.txt").path
+        let log = [
+            "01bc:err:sync:RtlpWaitForCriticalSection section 00006FFFFFC4B440 \"loader.c: loader_section\" wait timed out in thread 01bc, blocked by 01b8, retrying (60 sec)",
+            "[Alloy] Saved thread backtraces to \(path)",
+        ]
+        let text = try #require(FreezeCapture.stuckThreads(inLog: log))
+        #expect(text.contains("Neither thread 01bc nor 01b8 is in the capture"))
+        #expect(text.contains("could not attach"))
+    }
 }

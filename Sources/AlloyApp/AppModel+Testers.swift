@@ -28,19 +28,23 @@ extension AppModel {
 
     // MARK: Alloy's engine, tried again
 
-    /// Games on D3DMetal that Alloy's engine can run where they are: the ones a person moved off it (or that started
-    /// there) and can be asked to try on it again. A DirectX 12-only game needs the engine's own DirectX 12, which
-    /// needs macOS 15.
+    /// Games on another engine (D3DMetal, DXVK, WineD3D, Compatibility mode) that Alloy's engine can run where they
+    /// are: the ones a person moved off it (or that started elsewhere) and can be asked to try on it again. A DirectX
+    /// 12-only game needs the engine's own DirectX 12, which needs macOS 15.
     var alloyEngineTrialCandidates: [Game] {
-        games.filter { game in
-            guard !game.isApp, !game.isCustomStore, game.graphics.backend == .d3dMetal,
-                  GameStore.store(for: game) == nil || StoreLibraryScanner.startsAGame(game),
+        thanksGames.filter { game in
+            guard game.graphics.backend != .dxmt,
                   backendOptions(for: game).contains(where: { $0.kind == .dxmt && $0.option == .here }) else { return false }
             if needsDirectX12(game) {
                 return runtime(for: game)?.hasDXMTD3D12 == true && DirectX12OnAlloy.systemAllows()
             }
             return true
         }
+    }
+
+    /// The games the thank-you lists: games, not apps or store launchers.
+    var thanksGames: [Game] {
+        games.filter { !$0.isApp && !$0.isCustomStore && (GameStore.store(for: $0) == nil || StoreLibraryScanner.startsAGame($0)) }
     }
 
     /// Puts the chosen games on Alloy's engine and remembers where each was, so its page can put it back. A game that
@@ -120,7 +124,7 @@ extension AppModel {
     func checkedRunEnded(_ gameID: UUID) -> Bool {
         guard checkedRuns.remove(gameID) != nil, let game = game(gameID) else { return false }
         guard settings.sendAdvancedDiagnostics else { return true }
-        sendDiagnostics(for: game, note: "Sent by itself after a checked test run (advanced diagnostics).", emailIfOffline: false,
+        sendDiagnostics(for: game, note: "Sent by itself after a checked test run (advanced diagnostics).", sentBy: .automatic, emailIfOffline: false,
                         checkedRun: true)
         showDone("The test run's report is on its way", "Thank you. \(game.name)'s report, with what the graphics checks found, is being sent to Flake. If Flake replies, you'll find it under Messages.")
         return true

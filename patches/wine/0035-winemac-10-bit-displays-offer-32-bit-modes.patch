@@ -1,0 +1,112 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winemac: a display macOS drives in 10-bit colour offers games 32-bit modes.
+
+Wine's Mac driver reported a mode with 10 bits per colour (kIO30BitDirectPixels) as 30 bits per pixel, and skipped
+every such mode except the user's own. On a display that macOS drives in 10-bit colour (some external displays), the
+desktop was a 30-bit one: the emulated mode list Alloy uses has 8, 16 and the desktop's depth, so it had no 32-bit
+mode at all. DXGI then listed no resolutions for 8-bit colour formats, and every 32-bit mode a game set was a bad
+mode (DISP_CHANGE_BADMODE, -2). Sekiro (reports 365 and 367, a 3344x1400 display, D3DMetal and Alloy's engine
+alike) and Dark Souls III crashed when their graphics settings opened. Windows itself reports a 10-bit desktop as
+32 bits per pixel.
+
+Now a 10-bit mode counts as 32 bits per pixel; a 10-bit mode and a 32-bit mode of the same size and rate are one
+mode (the 32-bit one is kept), and a display with only 10-bit modes lists them instead of just the user's own.
+
+Tested with Tests/engine/displaydepth.c on a build that made this Mac's 32-bit modes look 10-bit (a test switch not
+in this patch): before, a 30-bit desktop, 84 modes and none 32-bit, 0 DXGI modes, the 32-bit mode refused (-2);
+after, a 32-bit desktop, 150 modes (50 sizes, as with the real 32-bit display), 50 DXGI modes with the desktop's
+size, the mode accepted. On the real display, the same list as before.
+
+--- a/dlls/winemac.drv/display.c
++++ b/dlls/winemac.drv/display.c
+@@ -104,8 +104,12 @@
+             bits_per_pixel = 64;
+         else if (CFEqual(pixel_encoding, CFSTR(kIO64BitDirectPixels)))
+             bits_per_pixel = 64;
++        /* 10 bits per colour in a 32-bit pixel. Windows reports a 10-bit desktop as 32 bits per pixel, and games
++           look for 32-bit modes: with 30, a display macOS drives in 10-bit colour had no 32-bit modes at all, so
++           DXGI listed no resolutions and every 32-bit mode a game set was a bad mode (Sekiro and Dark Souls III
++           crashed opening their graphics settings). */
+         else if (CFEqual(pixel_encoding, CFSTR(kIO30BitDirectPixels)))
+-            bits_per_pixel = 30;
++            bits_per_pixel = 32;
+         else if (CFEqual(pixel_encoding, CFSTR(IO32BitDirectPixels)))
+             bits_per_pixel = 32;
+         else if (CFEqual(pixel_encoding, CFSTR(IO16BitDirectPixels)))
+@@ -416,6 +420,17 @@
+     CFRelease(mode_pixel_encoding);
+ 
+     return TRUE;
++}
++
++
++static BOOL display_mode_is_30bit(CGDisplayModeRef display_mode)
++{
++    CFStringRef pixel_encoding = CGDisplayModeCopyPixelEncoding(display_mode);
++    BOOL ret = pixel_encoding && CFEqual(pixel_encoding, CFSTR(kIO30BitDirectPixels));
++
++    if (pixel_encoding)
++        CFRelease(pixel_encoding);
++    return ret;
+ }
+ 
+ 
+@@ -453,6 +468,13 @@
+     double refresh_rate = CGDisplayModeGetRefreshRate(display_mode);
+     CFStringRef pixel_encoding = CGDisplayModeCopyPixelEncoding(display_mode);
+     CFNumberRef cf_io_flags, cf_width, cf_height, cf_refresh;
++
++    /* a 10-bit mode is the same mode as a 32-bit one to Windows programs (display_mode_bits_per_pixel) */
++    if (pixel_encoding && CFEqual(pixel_encoding, CFSTR(kIO30BitDirectPixels)))
++    {
++        CFRelease(pixel_encoding);
++        pixel_encoding = CFStringCreateCopy(NULL, CFSTR(IO32BitDirectPixels));
++    }
+ 
+     if (retina_enabled && is_original)
+     {
+@@ -512,7 +534,6 @@
+                               BOOL include_unsupported)
+ {
+     BOOL new_is_supported;
+-    CFStringRef pixel_encoding;
+     size_t width_points, height_points;
+     BOOL new_usable_for_desktop, old_usable_for_desktop;
+     size_t old_width_pixels, old_height_pixels, new_width_pixels, new_height_pixels;
+@@ -527,23 +548,6 @@
+     new_is_supported = display_mode_is_supported(new_mode);
+     if (!new_is_supported && !include_unsupported)
+         return FALSE;
+-
+-    pixel_encoding = CGDisplayModeCopyPixelEncoding(new_mode);
+-    if (pixel_encoding)
+-    {
+-        BOOL bpp30 = CFEqual(pixel_encoding, CFSTR(kIO30BitDirectPixels));
+-        CFRelease(pixel_encoding);
+-        if (bpp30)
+-        {
+-            /* This is an odd pixel encoding.  It seems it's only returned
+-               when using kCGDisplayShowDuplicateLowResolutionModes.  It's
+-               32bpp in terms of the actual raster layout, but it's 10
+-               bits per component.  I think that no Windows program is
+-               likely to need it and they will probably be confused by it.
+-               Skip it. */
+-            return FALSE;
+-        }
+-    }
+ 
+     if (!old_mode)
+         return TRUE;
+@@ -556,6 +560,12 @@
+     if (!new_is_supported && display_mode_is_supported(old_mode))
+         return FALSE;
+ 
++    /* A 10-bit mode and a 32-bit mode of the same size and rate are one mode to Windows programs (create_mode_dict):
++       keep the 32-bit one. 10-bit modes used to be skipped altogether, which left a display that macOS offers only
++       10-bit modes for (some external displays) with just the user's own mode. */
++    if (display_mode_is_30bit(new_mode) != display_mode_is_30bit(old_mode))
++        return display_mode_is_30bit(old_mode);
++
+     /* Prefer modes that are usable for desktop over ones that aren't. */
+     new_usable_for_desktop = CGDisplayModeIsUsableForDesktopGUI(new_mode);
+     old_usable_for_desktop = CGDisplayModeIsUsableForDesktopGUI(old_mode);

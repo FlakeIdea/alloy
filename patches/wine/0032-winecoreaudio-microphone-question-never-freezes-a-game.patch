@@ -1,0 +1,189 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winecoreaudio: macOS's microphone question no longer freezes Steam or a game.
+
+Once Alloy says why a game may use the microphone (patch 0027), macOS asks the player instead of stopping the game.
+While that question is up, opening the microphone waits in coreaudiod until the player answers, and Wine opened it
+just to check a recording format: Steam sat on its loading screen (its main thread in IsFormatSupported for the
+microphone) until someone answered. Wine's own request also waited for the answer forever, in the game's thread.
+
+Now a format check while the question is unanswered doesn't open the microphone (the format is checked against the
+device's rate, as before), and opening a recording stream waits at most 5 seconds for the answer. If there's none
+yet, the game is told recording isn't allowed (E_ACCESSDENIED, what Windows says when the microphone is turned off
+in its privacy settings) and goes on; the question stays up and its answer counts the next time the game opens the
+microphone. Players who have answered before see no change.
+
+Licence: LGPL-2.1-or-later, like Wine.
+---
+--- a/dlls/winecoreaudio.drv/coreaudio_cocoa.h
++++ b/dlls/winecoreaudio.drv/coreaudio_cocoa.h
+@@ -29,6 +29,9 @@
+     AUTHORIZED     = 3
+ };
+ 
++/* Alloy: CoreAudio_request_capture_authorization's answer while the player hasn't answered macOS yet. */
++#define CAPTURE_AUTHORIZATION_PENDING (-2)
++
+ extern int CoreAudio_get_capture_authorization_status(void);
+ extern int CoreAudio_request_capture_authorization(void);
+ 
+--- a/dlls/winecoreaudio.drv/authorization.m
++++ b/dlls/winecoreaudio.drv/authorization.m
+@@ -73,6 +73,12 @@
+  * Returns: 1 if access was granted
+  *          0 if access was denied
+  *         -1 if requesting permission is unsupported (older macOS)
++ *         CAPTURE_AUTHORIZATION_PENDING if the player hasn't answered within a few seconds
++ *
++ * Alloy: this waited for the answer forever, in the game's own thread. A player who doesn't see macOS's question
++ * (behind a full-screen game, or away) had a game that froze for good. Now the question stays up and its answer
++ * counts from the next time the game opens the microphone; until then the game is told recording isn't allowed,
++ * as Windows tells it when the microphone is turned off in its privacy settings.
+  */
+ int CoreAudio_request_capture_authorization(void)
+ {
+@@ -85,16 +91,19 @@
+         [[NSNotificationCenter defaultCenter] postNotificationName:WineWillShowPermissionDialogNotification
+                                                             object:nil];
+         semaphore = dispatch_semaphore_create(0);
++        dispatch_retain(semaphore); /* the answer may come after this function has returned */
+         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
+                                  completionHandler:^(BOOL granted){
+-            dispatch_semaphore_signal(semaphore);
+             ret = granted ? 1 : 0;
++            [[NSNotificationCenter defaultCenter] postNotificationName:WineDidShowPermissionDialogNotification
++                                                                object:nil];
++            dispatch_semaphore_signal(semaphore);
++            dispatch_release(semaphore);
+         }];
+ 
+-        dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
++        if (dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)))
++            ret = CAPTURE_AUTHORIZATION_PENDING;
+         dispatch_release(semaphore);
+-        [[NSNotificationCenter defaultCenter] postNotificationName:WineDidShowPermissionDialogNotification
+-                                                            object:nil];
+     }
+ 
+     [pool release];
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -691,7 +691,51 @@
+ 
+     return S_OK;
+ }
++
++/* Alloy: checks a capture format without opening the microphone, as ca_setup_audiounit would: the format must
++ * convert to a converter from the device's rate. While the player hasn't answered macOS's microphone question,
++ * opening the microphone waits in coreaudiod until they do; Steam sat on its loading screen checking formats. */
++static HRESULT ca_check_capture_format(AudioDeviceID dev_id, const WAVEFORMATEX *fmt)
++{
++    AudioObjectPropertyAddress addr;
++    AudioStreamBasicDescription desc, dev_desc;
++    AudioConverterRef converter;
++    Float64 rate;
++    UInt32 size = sizeof(rate);
++    fenv_t fenv;
++    BOOL fenv_stored = TRUE;
++    OSStatus sc;
++    HRESULT hr;
+ 
++    hr = ca_get_audiodesc(&desc, fmt);
++    if(FAILED(hr))
++        return hr;
++
++    addr.mScope = kAudioDevicePropertyScopeInput;
++    addr.mElement = 0;
++    addr.mSelector = kAudioDevicePropertyNominalSampleRate;
++    sc = AudioObjectGetPropertyData(dev_id, &addr, 0, NULL, &size, &rate);
++    if(sc != noErr){
++        WARN("Unable to get _NominalSampleRate property: %x\n", (int)sc);
++        return osstatus_to_hresult(sc);
++    }
++
++    dev_desc = desc;
++    dev_desc.mSampleRate = rate;
++
++    if(feholdexcept(&fenv))
++        fenv_stored = FALSE;
++    sc = AudioConverterNew(&dev_desc, &desc, &converter);
++    if(fenv_stored && fesetenv(&fenv))
++        WARN("Failed to restore fenv state\n");
++    if(sc != noErr){
++        WARN("Couldn't create audio converter: %x\n", (int)sc);
++        return osstatus_to_hresult(sc);
++    }
++    AudioConverterDispose(converter);
++    return S_OK;
++}
++
+ static AudioDeviceID dev_id_from_device(const char *device)
+ {
+     AudioDeviceID id;
+@@ -753,6 +797,32 @@
+     if(params->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+         stream->bufsize_frames -= stream->bufsize_frames % stream->period_frames;
+ 
++    if (stream->flow == eCapture) {
++        /* On 10.14 and later:
++         * Check the audio capture/microphone authorization status, and explicitly
++         * request it if the user hasn't previously granted or denied permission.
++         * Alloy: asked before the microphone is opened (opening it while the question is up waits in coreaudiod
++         * until the player answers), and the wait for the answer is short: see
++         * CoreAudio_request_capture_authorization.
++         */
++        int authstatus = CoreAudio_get_capture_authorization_status();
++        TRACE("Audio capture authorization status: %d\n", authstatus);
++
++        if (authstatus == NOT_DETERMINED)
++            authstatus = CoreAudio_request_capture_authorization();
++
++        if (authstatus == CAPTURE_AUTHORIZATION_PENDING){
++            ERR_(winediag)("macOS is asking whether this game may use the microphone; recording stays off until "
++                           "the question is answered.\n");
++            params->result = E_ACCESSDENIED;
++            goto end;
++        }
++
++        if (authstatus == 0)
++            ERR_(winediag)("Microphone/audio capture permission was denied. "
++                           "This can be enabled under Security & Privacy in System Preferences.\n");
++    }
++
+     if(!(stream->unit = get_audiounit(stream->flow, stream->dev_id))){
+         params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+         goto end;
+@@ -775,22 +845,6 @@
+         WARN("Couldn't set callback: %x\n", (int)sc);
+         params->result = osstatus_to_hresult(sc);
+         goto end;
+-    }
+-
+-    if (stream->flow == eCapture) {
+-        /* On 10.14 and later:
+-         * Check the audio capture/microphone authorization status, and explicitly
+-         * request it if the user hasn't previously granted or denied permission.
+-         */
+-        int authstatus = CoreAudio_get_capture_authorization_status();
+-        TRACE("Audio capture authorization status: %d\n", authstatus);
+-
+-        if (authstatus == NOT_DETERMINED)
+-            authstatus = CoreAudio_request_capture_authorization();
+-
+-        if (authstatus == 0)
+-            ERR_(winediag)("Microphone/audio capture permission was denied. "
+-                           "This can be enabled under Security & Privacy in System Preferences.\n");
+     }
+ 
+     sc = AudioUnitInitialize(stream->unit);
+@@ -1129,6 +1183,11 @@
+     AudioComponentInstance unit;
+     const AudioDeviceID dev_id = dev_id_from_device(params->device);
+ 
++    if(params->flow == eCapture && CoreAudio_get_capture_authorization_status() == NOT_DETERMINED){
++        params->result = ca_check_capture_format(dev_id, params->fmt_in);
++        return STATUS_SUCCESS;
++    }
++
+     unit = get_audiounit(params->flow, dev_id);
+ 
+     converter = NULL;

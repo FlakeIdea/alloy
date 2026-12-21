@@ -169,7 +169,7 @@ public enum D3DMetalImporter {
     public static func findOnThisMac(fileManager: FileManager = .default) -> D3DMetalRedistributable? {
         candidateFolders(fileManager: fileManager)
             .compactMap { locate(in: $0, maxDepth: 5, fileManager: fileManager) }
-            .max { ($0.version ?? "").compare($1.version ?? "", options: .numeric) == .orderedAscending }
+            .max { D3DMetalVersion.isOlder($0.version, than: $1.version) }
     }
 
     static func frameworkVersion(_ framework: URL) -> String? {

@@ -20,6 +20,31 @@
 #  - winebus.so with SDL2 (zlib licence, its release tarball from GitHub, checksum pinned), so PlayStation, Switch Pro
 #    and other controllers reach games as Xbox (XInput) controllers. Without SDL, games that read only XInput, such as
 #    Dark Souls III, ignore them. With SDL loaded, Wine's IOHID bus leaves game controllers to it.
+#    winebus.sys is built too: patch 0023 leaves DualShock 4 and DualSense controllers to SDL as well (Wine keeps
+#    them as raw HID devices otherwise, which XInput games do not read).
+#  - win32u.so with patch 0026 (the pointer's speed in a game whose display mode is emulated).
+#  - ncrypt.dll, which makes ECDSA keys and keeps named keys (the Epic Games Launcher signs its sign-in with one).
+#  - combase.dll with patch 0031: a thread without COM that asks for a Windows Runtime class gets the multithreaded
+#    apartment started, as on Windows (Marvel's Spider-Man 2 and Ghost of Tsushima ended at once without it).
+#  - winecoreaudio.so with patch 0032: macOS's microphone question no longer freezes Steam or a game while it waits
+#    for the player's answer.
+#  - wined3d.dll (both architectures) with patch 0033: Wine's shader compiler, inside wined3d, builds effects with the
+#    shaders their passes compile (CompileShader in fx_4_0/fx_5_0), as game UI libraries do at start.
+#  - mf.dll and mfreadwrite.dll (both architectures) with patch 0034: a game that asks a media session for float audio
+#    without a bit depth gets 32-bit float, not "float, 16 bits", so the audio converter starts and the movie ends
+#    (before, the session never reported the end and a game waiting for its intro movie waited forever).
+#  - winemac.so also carries patch 0035: a display macOS drives in 10-bit colour offers games 32-bit modes (Sekiro and
+#    Dark Souls III crashed opening their graphics settings when the list had none).
+#  - ntdll.so also carries patches 0038 (a finished I/O whose status block was freed no longer kills the thread:
+#    Steam's updater) and 0039 (a thread out of stack ends the process instead of freezing it).
+#  - xaudio2_*, xactengine*, xapofx* and x3daudio* (both architectures) with patch 0040: FAudio's mixing thread runs
+#    at time-critical priority and its priority call works (sound stuttered when a game was busy).
+#  - winecoreaudio.so also carries patch 0041 (it says in the log when the sound ran dry), and avrt.dll patch 0042
+#    (threads that register a multimedia task get its priority).
+#  - kernelbase also carries patch 0037 (the EA app and Amazon Games draw their windows).
+#    and patch 0043 (a console-type game without a terminal can set its title: Absolum).
+#  - and patch 0036: programs on Alloy's engine get its Metal shader cache folder (linked to the game's own) as the
+#    driver starts; Metal keeps the folder it has once a window is open, and many games open one before Direct3D.
 #
 #   scripts/patch-wine-runtime.sh <crossover-sources-26.3.0.tar.gz> <runtime-dir>...
 #
@@ -48,7 +73,7 @@ export CFLAGS="-O2 -mmacosx-version-min=11.0" OBJCFLAGS="-O2 -mmacosx-version-mi
 
 # Fresh sources every time, so the patches always apply to the release as shipped.
 rm -rf "$work/sources"
-tar -xzf "$tarball" -C "$work" sources/wine sources/gnutls sources/gstreamer sources/glib
+tar -xzf "$tarball" -C "$work" sources/wine sources/gnutls sources/gstreamer sources/glib sources/freetype
 src="$work/sources/wine"
 for p in "$repo"/patches/wine/*.patch; do
     echo "Applying $(basename "$p")"
@@ -112,6 +137,26 @@ sdl_lib="$deps/lib/libSDL2-2.0.0.dylib"
 install_name_tool -id @rpath/libSDL2-2.0.0.dylib "$sdl_lib" 2>/dev/null
 codesign --force --sign - "$sdl_lib" >/dev/null 2>&1
 
+# libinotify (inotify on top of kqueue, MIT licence) for wineserver's file-change notifications, as CrossOver's
+# wineserver has: without it Wine answers "not supported" when a program watches a folder (ReadDirectoryChangesW,
+# FindFirstChangeNotification), and store launchers that wait for a file to change wait for nothing. Static, so it is
+# part of wineserver and no library has to be found at run time.
+inotify_version=20240724
+inotify_tgz="$work/libinotify-$inotify_version.tar.gz"
+inotify_sha=5cc3fb7af407b17b7daa871cc98bb882716c4b5c296fadfb66bfe86c37cc599c
+if [ ! -f "$inotify_tgz" ] || [ "$(shasum -a 256 "$inotify_tgz" | cut -d' ' -f1)" != "$inotify_sha" ]; then
+    echo "Downloading libinotify $inotify_version from GitHub"
+    curl -fsSL --max-time 300 -o "$inotify_tgz.part" \
+        "https://github.com/libinotify-kqueue/libinotify-kqueue/releases/download/$inotify_version/libinotify-$inotify_version.tar.gz"
+    [ "$(shasum -a 256 "$inotify_tgz.part" | cut -d' ' -f1)" = "$inotify_sha" ] || { echo "libinotify checksum mismatch" >&2; exit 1; }
+    mv "$inotify_tgz.part" "$inotify_tgz"
+fi
+tar -xzf "$inotify_tgz" -C "$work/sources"
+# Its makefile names the symbol list relative to the build folder; this build is outside the source folder.
+sed -i '' 's|-export-symbols libinotify.sym|-export-symbols $(srcdir)/libinotify.sym|' "$work/sources/libinotify-$inotify_version/Makefile.in"
+CFLAGS="-O2 -mmacosx-version-min=11.0" \
+dep "libinotify-$inotify_version" "$work/sources/libinotify-$inotify_version" --disable-shared --enable-static
+
 gst="$work/gstreamer/install"
 if [ ! -f "$work/gstreamer/.built" ]; then
     "$repo/scripts/build-gstreamer.sh" "$work/sources" "$work/gstreamer"
@@ -125,6 +170,11 @@ mvk="$work/moltenvk"
 rm -rf "$mvk"; mkdir -p "$mvk"
 for rt in "$@"; do [ -f "${rt%/}/wine/lib/libMoltenVK.dylib" ] && { ln -s "${rt%/}/wine/lib/libMoltenVK.dylib" "$mvk/"; break; }; done
 [ -e "$mvk/libMoltenVK.dylib" ] || { echo "None of the runtimes has lib/libMoltenVK.dylib, which winemac is built against" >&2; exit 1; }
+# win32u loads FreeType for every TrueType font (Tahoma, the Mac's fonts). Built without it, a new environment has no
+# TrueType fonts at all and DirectWrite programs (Ubisoft Connect's browser) recurse until their stack runs out. Link
+# against the runtime's own libfreetype, with the headers of the same FreeType release from the source archive.
+for rt in "$@"; do [ -f "${rt%/}/wine/lib/libfreetype.6.dylib" ] && { ln -s "${rt%/}/wine/lib/libfreetype.6.dylib" "$mvk/libfreetype.dylib"; break; }; done
+[ -e "$mvk/libfreetype.dylib" ] || { echo "None of the runtimes has lib/libfreetype.6.dylib, which win32u is built against" >&2; exit 1; }
 case "$mvk" in *" "*) echo "The work folder $work must not contain spaces (set ALLOY_WINE_WORK)" >&2; exit 1;; esac
 
 echo "Configuring Wine $version (log: $build/configure.log)"
@@ -136,13 +186,15 @@ mkdir -p "$build"
     GSTREAMER_CFLAGS="-I$gst/include/gstreamer-1.0 -I$gst/include/glib-2.0 -I$gst/lib/glib-2.0/include" \
     GSTREAMER_LIBS="-L$gst/lib -lgstvideo-1.0 -lgstaudio-1.0 -lgsttag-1.0 -lgstbase-1.0 -lgstreamer-1.0 -lgobject-2.0 -lglib-2.0" \
     SDL2_CFLAGS="-I$deps/include/SDL2 -D_THREAD_SAFE" SDL2_LIBS="-L$deps/lib -lSDL2" \
+    INOTIFY_CFLAGS="-I$deps/include" INOTIFY_LIBS="-L$deps/lib -linotify" \
+    FREETYPE_CFLAGS="-I$work/sources/freetype/include" FREETYPE_LIBS="-L$mvk -lfreetype" \
     LDFLAGS="-mmacosx-version-min=11.0 -L$mvk -Wl,-rpath,@loader_path/../../ -Wl,-rpath,@loader_path/../../external" \
     "$src/configure" --prefix=/tmp/alloy-build/install --host=x86_64-apple-darwin --enable-archs=i386,x86_64 \
     --disable-tests --without-x --without-wayland --without-alsa --without-oss --without-pulse --without-capi \
     --without-dbus \
     --without-gphoto --without-gssapi --without-krb5 --without-netapi --without-pcap --without-pcsclite \
     --without-sane --without-udev --without-unwind --without-usb --without-v4l2 --with-gstreamer \
-    --with-sdl --without-cups --without-ffmpeg --without-inotify --without-opencl --without-freetype \
+    --with-sdl --without-cups --without-ffmpeg --with-inotify --without-opencl --with-freetype \
     --with-gnutls > configure.log 2>&1)
 grep -q '^#define SONAME_LIBGNUTLS "libgnutls.30.dylib"' "$build/include/config.h" ||
     { echo "Wine's configure did not pick up GnuTLS; see $build/configure.log" >&2; exit 1; }
@@ -150,15 +202,37 @@ grep -q 'checking for gst_pad_new in -lgstreamer-1.0... yes' "$build/configure.l
     { echo "Wine's configure did not pick up GStreamer; see $build/configure.log" >&2; exit 1; }
 grep -q '^#define SONAME_LIBVULKAN "libMoltenVK.dylib"' "$build/include/config.h" ||
     { echo "Wine's configure did not pick up MoltenVK; see $build/configure.log" >&2; exit 1; }
+grep -q '^#define SONAME_LIBFREETYPE "libfreetype.6.dylib"' "$build/include/config.h" ||
+    { echo "Wine's configure did not pick up FreeType; see $build/configure.log" >&2; exit 1; }
+grep -q '^#define HAVE_SYS_INOTIFY_H 1' "$build/include/config.h" ||
+    { echo "Wine's configure did not pick up libinotify; see $build/configure.log" >&2; exit 1; }
+grep -q '^INOTIFY_LIBS = .*-linotify' "$build/Makefile" ||
+    { echo "Wine's configure could not link libinotify; see $build/config.log" >&2; exit 1; }
 grep -q '^#define SONAME_LIBSDL2 "libSDL2-2.0.0.dylib"' "$build/include/config.h" ||
     { echo "Wine's configure did not pick up SDL2; see $build/configure.log" >&2; exit 1; }
 
-echo "Building kernelbase, bcrypt, secur32, winegstreamer, winemac, winebus, ntdll and wineserver (log: $build/make.log)"
+echo "Building kernelbase, bcrypt, secur32, winegstreamer, winemac, winebus, ntdll, win32u, wineserver, ncrypt, combase, winecoreaudio, wined3d, mf and mfreadwrite (log: $build/make.log)"
 products=(dlls/kernelbase/x86_64-windows/kernelbase.dll dlls/kernelbase/i386-windows/kernelbase.dll
           dlls/bcrypt/bcrypt.so dlls/secur32/secur32.so
           dlls/winegstreamer/x86_64-windows/winegstreamer.dll dlls/winegstreamer/i386-windows/winegstreamer.dll
           dlls/winegstreamer/winegstreamer.so dlls/winemac.drv/winemac.so dlls/winebus.sys/winebus.so
-          dlls/ntdll/ntdll.so server/wineserver)
+          dlls/winebus.sys/x86_64-windows/winebus.sys dlls/winebus.sys/i386-windows/winebus.sys
+          dlls/ntdll/ntdll.so server/wineserver dlls/win32u/win32u.so
+          dlls/ncrypt/x86_64-windows/ncrypt.dll dlls/ncrypt/i386-windows/ncrypt.dll
+          dlls/combase/x86_64-windows/combase.dll dlls/combase/i386-windows/combase.dll
+          dlls/winecoreaudio.drv/winecoreaudio.so
+          dlls/wined3d/x86_64-windows/wined3d.dll dlls/wined3d/i386-windows/wined3d.dll
+          dlls/mf/x86_64-windows/mf.dll dlls/mf/i386-windows/mf.dll
+          dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/mfreadwrite/i386-windows/mfreadwrite.dll
+          dlls/avrt/x86_64-windows/avrt.dll dlls/avrt/i386-windows/avrt.dll
+          dlls/d3d10core/x86_64-windows/d3d10core.dll dlls/crypt32/crypt32.so)
+# Every library that carries FAudio (patch 0040: its mixing and streaming threads get their priorities).
+faudio_dlls=()
+for d in "$src"/dlls/xaudio* "$src"/dlls/xactengine* "$src"/dlls/xapofx* "$src"/dlls/x3daudio*; do
+    [ -f "$d/Makefile.in" ] || continue
+    faudio_dlls+=("$(basename "$d")")
+    products+=("dlls/$(basename "$d")/x86_64-windows/$(basename "$d").dll" "dlls/$(basename "$d")/i386-windows/$(basename "$d").dll")
+done
 make -C "$build" -j"$jobs" "${products[@]}" > "$build/make.log" 2>&1 ||
     { grep -m10 -E " error:|\*\*\*" "$build/make.log" >&2; echo "Build failed; see $build/make.log" >&2; exit 1; }
 
@@ -186,9 +260,14 @@ for rt in "$@"; do
     fi
     echo "$(basename "$rt"):"
     install_file "$rt" "$build/dlls/kernelbase/x86_64-windows/kernelbase.dll" lib/wine/x86_64-windows/kernelbase.dll
+    # Wine's own d3d10core, kept beside the engine's: Alloy puts it in the D3DMetal copy, where the engine's can't work
+    # (it needs D3D11CoreCreateDevice, which D3DMetal's d3d11 lacks; Direct2D programs then stop at start).
+    install_file "$rt" "$build/dlls/d3d10core/x86_64-windows/d3d10core.dll" lib/wine/x86_64-windows/d3d10core-wine.dll
     install_file "$rt" "$build/dlls/kernelbase/i386-windows/kernelbase.dll" lib/wine/i386-windows/kernelbase.dll
     install_file "$rt" "$build/dlls/bcrypt/bcrypt.so" lib/wine/x86_64-unix/bcrypt.so
     install_file "$rt" "$build/dlls/secur32/secur32.so" lib/wine/x86_64-unix/secur32.so
+    # crypt32's Unix side with GnuTLS: importing and exporting a certificate with its key (PFX) needs it.
+    install_file "$rt" "$build/dlls/crypt32/crypt32.so" lib/wine/x86_64-unix/crypt32.so
     install_file "$rt" "$gnutls_lib" lib/libgnutls.30.dylib
     install_file "$rt" "$build/dlls/winegstreamer/x86_64-windows/winegstreamer.dll" lib/wine/x86_64-windows/winegstreamer.dll
     install_file "$rt" "$build/dlls/winegstreamer/i386-windows/winegstreamer.dll" lib/wine/i386-windows/winegstreamer.dll
@@ -196,8 +275,29 @@ for rt in "$@"; do
     install_file "$rt" "$build/dlls/winemac.drv/winemac.so" lib/wine/x86_64-unix/winemac.so
     install_file "$rt" "$sdl_lib" lib/libSDL2-2.0.0.dylib
     install_file "$rt" "$build/dlls/winebus.sys/winebus.so" lib/wine/x86_64-unix/winebus.so
+    install_file "$rt" "$build/dlls/winebus.sys/x86_64-windows/winebus.sys" lib/wine/x86_64-windows/winebus.sys
+    install_file "$rt" "$build/dlls/winebus.sys/i386-windows/winebus.sys" lib/wine/i386-windows/winebus.sys
     install_file "$rt" "$build/dlls/ntdll/ntdll.so" lib/wine/x86_64-unix/ntdll.so
+    install_file "$rt" "$build/dlls/win32u/win32u.so" lib/wine/x86_64-unix/win32u.so
     install_file "$rt" "$build/server/wineserver" bin/wineserver
+    install_file "$rt" "$build/dlls/ncrypt/x86_64-windows/ncrypt.dll" lib/wine/x86_64-windows/ncrypt.dll
+    install_file "$rt" "$build/dlls/ncrypt/i386-windows/ncrypt.dll" lib/wine/i386-windows/ncrypt.dll
+    install_file "$rt" "$build/dlls/combase/x86_64-windows/combase.dll" lib/wine/x86_64-windows/combase.dll
+    install_file "$rt" "$build/dlls/combase/i386-windows/combase.dll" lib/wine/i386-windows/combase.dll
+    install_file "$rt" "$build/dlls/winecoreaudio.drv/winecoreaudio.so" lib/wine/x86_64-unix/winecoreaudio.so
+    install_file "$rt" "$build/dlls/wined3d/x86_64-windows/wined3d.dll" lib/wine/x86_64-windows/wined3d.dll
+    install_file "$rt" "$build/dlls/wined3d/i386-windows/wined3d.dll" lib/wine/i386-windows/wined3d.dll
+    install_file "$rt" "$build/dlls/mf/x86_64-windows/mf.dll" lib/wine/x86_64-windows/mf.dll
+    install_file "$rt" "$build/dlls/mf/i386-windows/mf.dll" lib/wine/i386-windows/mf.dll
+    install_file "$rt" "$build/dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll" lib/wine/x86_64-windows/mfreadwrite.dll
+    install_file "$rt" "$build/dlls/mfreadwrite/i386-windows/mfreadwrite.dll" lib/wine/i386-windows/mfreadwrite.dll
+    install_file "$rt" "$build/dlls/avrt/x86_64-windows/avrt.dll" lib/wine/x86_64-windows/avrt.dll
+    install_file "$rt" "$build/dlls/avrt/i386-windows/avrt.dll" lib/wine/i386-windows/avrt.dll
+    for d in "${faudio_dlls[@]}"; do
+        for arch in x86_64-windows i386-windows; do
+            [ -f "$rt/wine/lib/wine/$arch/$d.dll" ] && install_file "$rt" "$build/dlls/$d/$arch/$d.dll" "lib/wine/$arch/$d.dll"
+        done
+    done
     # GLib and GStreamer next to libgnutls (winegstreamer.so's rpath), plugins in lib/gstreamer-1.0, which Alloy
     # passes to GStreamer as its plugin path. Only real files are copied; the libraries refer to each other by name.
     mkdir -p "$rt/wine/lib/gstreamer-1.0"

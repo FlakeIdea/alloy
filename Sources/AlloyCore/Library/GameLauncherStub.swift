@@ -24,8 +24,17 @@ public enum GameLauncherStub {
             let twin = directX11Sibling(of: launcher, fileManager: fileManager)
                 ?? (game.graphics.backend == .dxmt ? directX11Twin(of: launcher, fileManager: fileManager) : nil)
             if let twin, let path = relativePath(of: twin, from: game.folder) { return path }
+            if let vulkan = vulkanTwin(of: launcher, fileManager: fileManager),
+               let path = relativePath(of: vulkan, from: game.folder) { return path }
             if let wide = sixtyFourBitProgram(for: launcher, fileManager: fileManager),
                let path = relativePath(of: wide, from: game.folder) { return path }
+        }
+        if GameStore.store(for: game) == nil, ExecutableScanner.isHelper(launcher.lastPathComponent) {
+            let key = launcher.standardizedFileURL.path
+            if let known = lock.withLock({ answers[key] }) { return known }
+            let found = programBesideHelper(game, fileManager: fileManager)
+            lock.withLock { answers[key] = found }
+            return found
         }
         // CD Projekt's REDprelauncher is skipped with its own argument (LauncherSkip).
         guard stem.contains("launcher"), stem != "redprelauncher", GameStore.store(for: game) == nil else { return nil }
@@ -65,6 +74,19 @@ public enum GameLauncherStub {
         return nil
     }
 
+    /// A game that ships "DOOMx64.exe" for OpenGL and "DOOMx64vk.exe" for Vulkan, added by its OpenGL program (before
+    /// 3.0.2 put the Vulkan one first, or picked by hand): the Vulkan program beside it. Only when the entry's own
+    /// program names no Direct3D, so a DirectX game with some "…vk.exe" beside it stays as it is.
+    static func vulkanTwin(of program: URL, fileManager: FileManager) -> URL? {
+        let stem = program.deletingPathExtension().lastPathComponent
+        guard program.pathExtension.lowercased() == "exe", !stem.lowercased().hasSuffix("vk") else { return nil }
+        let folder = program.deletingLastPathComponent()
+        let wanted = (stem + "vk.exe").lowercased()
+        guard let name = ((try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []).first(where: { $0.lowercased() == wanted }),
+              DirectXUsage.detect(in: program).isDisjoint(with: [.d3d9, .d3d10, .d3d11, .d3d12]) else { return nil }
+        return folder.appendingPathComponent(name)
+    }
+
     /// A small 32-bit program at the top that only starts the 64-bit game below it (BeamNG.drive.exe and
     /// Bin64/BeamNG.drive.x64.exe, 16 Dec): the game's graphics were chosen from the 32-bit starter.
     static func sixtyFourBitProgram(for launcher: URL, fileManager: FileManager) -> URL? {
@@ -85,6 +107,18 @@ public enum GameLauncherStub {
         // On a disk that ignores case, "Bin64" and "bin64" are one folder.
         let unique = Dictionary(grouping: found, by: { $0.standardizedFileURL.path.lowercased() }).compactMap(\.value.first)
         return unique.count == 1 ? unique[0] : unique.min { $0.lastPathComponent.count < $1.lastPathComponent.count }
+    }
+
+    /// An entry that starts a program that only watches or reports on the real one ("…ErrorMonitor.exe",
+    /// "…Monitor….exe"), as two installs chose before the scan learned to put those last: the program the scan
+    /// puts first now, when it is another one and not such a helper itself.
+    static func programBesideHelper(_ game: Game, fileManager: FileManager) -> String? {
+        let current = game.executableRelativePath.lowercased()
+        guard let best = ExecutableScanner.scan(folder: game.folder, fileManager: fileManager)
+            .first(where: { $0.score >= 0 && $0.machine?.isSupportedByWineOnMac == true }),
+              best.relativePath.lowercased() != current,
+              !ExecutableScanner.isHelper((best.relativePath as NSString).lastPathComponent) else { return nil }
+        return best.relativePath
     }
 
     static func search(_ game: Game, launcher: URL, fileManager: FileManager) -> String? {
@@ -131,6 +165,15 @@ public enum GameLauncherStub {
 
     public static func finding(for game: Game, program: String) -> DiagnosticFinding {
         let name = (program as NSString).lastPathComponent
+        if vulkanTwin(of: game.executableURL, fileManager: .default)?.lastPathComponent == name {
+            var f = DiagnosticFinding(kind: .launcherStub, severity: .warning,
+                title: "\(game.name) has a Vulkan version",
+                detail: "\(game.executableURL.lastPathComponent) draws with OpenGL, and macOS stops at OpenGL 4.1, below what this game asks for, so it closes at start. \(name) beside it is the same game on Vulkan, which reaches the Mac through MoltenVK.",
+                suggestion: "Click Start the Game's Own Program: Alloy then starts \(name) instead.",
+                subject: "launcher", evidence: nil)
+            f.fixes = [.startGameProgram]
+            return f
+        }
         if let twin = directX11Twin(of: game.executableURL, fileManager: .default), twin.lastPathComponent == name {
             var f = DiagnosticFinding(kind: .launcherStub, severity: .warning,
                 title: "\(game.name) has a DirectX 11 version",
@@ -144,6 +187,16 @@ public enum GameLauncherStub {
             var f = DiagnosticFinding(kind: .launcherStub, severity: .warning,
                 title: "\(game.name) has a DirectX 11 version",
                 detail: "\(game.executableURL.lastPathComponent) draws with Vulkan, which reaches the Mac through MoltenVK and fails on some macOS versions. \(name) beside it is the same game on DirectX 11, which runs on Alloy's engine.",
+                suggestion: "Click Start the Game's Own Program: Alloy then starts \(name) instead.",
+                subject: "launcher", evidence: nil)
+            f.fixes = [.startGameProgram]
+            return f
+        }
+
+        if ExecutableScanner.isHelper(game.executableURL.lastPathComponent) {
+            var f = DiagnosticFinding(kind: .launcherStub, severity: .warning,
+                title: "\(game.executableURL.lastPathComponent) isn't the game",
+                detail: "By its name, \(game.executableURL.lastPathComponent) is a helper that watches or reports on the real program, and it closes at once when started by itself. The setup also installed \(name), which Alloy would pick today.",
                 suggestion: "Click Start the Game's Own Program: Alloy then starts \(name) instead.",
                 subject: "launcher", evidence: nil)
             f.fixes = [.startGameProgram]

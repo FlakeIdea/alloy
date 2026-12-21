@@ -33,23 +33,51 @@ public enum WindowsProcesses {
         /// Lowercased executable name, such as `steam.exe`.
         public var program: String
         public var prefix: String
+        /// The program's path as Wine was given it, lowercased with `/` separators (`c:/program files/…/steam.exe`).
+        public var path: String = ""
     }
 
     public static func list(in prefix: URL) -> [Process] {
         let wanted = prefix.standardizedFileURL.path
+        // The environment's folder as mapped files show it: links (an environment moved to another drive) resolved.
+        let folders = Array(Set([wanted, prefix.resolvingSymlinksInPath().path])).map { $0 + "/" }
         return allPIDs().compactMap { pid -> Process? in
             guard let raw = arguments(of: pid), let parsed = parse(raw),
-                  let winePrefix = parsed.environment["WINEPREFIX"],
-                  URL(fileURLWithPath: winePrefix).standardizedFileURL.path == wanted,
                   let first = parsed.arguments.first, let program = programName(first) else { return nil }
-            return Process(pid: pid, program: program, prefix: winePrefix)
+            let path = first.lowercased().replacingOccurrences(of: "\\", with: "/")
+            if let winePrefix = parsed.environment["WINEPREFIX"] {
+                guard URL(fileURLWithPath: winePrefix).standardizedFileURL.path == wanted else { return nil }
+                return Process(pid: pid, program: program, prefix: winePrefix, path: path)
+            }
+            // A program another Windows program started (the store app an installer opens, an installer's second
+            // stage) has no Unix environment to read. It belongs to the environment whose files it has mapped: its
+            // own .exe lives in that environment's drive_c.
+            guard path.hasPrefix("c:/") || path.contains(":/"), mapsFile(of: pid, under: folders) else { return nil }
+            return Process(pid: pid, program: program, prefix: wanted, path: path)
         }
     }
 
+    /// Whether any memory region of the process is a file inside one of these folders (each ending in `/`).
+    static func mapsFile(of pid: pid_t, under folders: [String]) -> Bool {
+        var info = proc_regionwithpathinfo()
+        let size = Int32(MemoryLayout<proc_regionwithpathinfo>.size)
+        var address: UInt64 = 0
+        for _ in 0..<50_000 {
+            guard proc_pidinfo(pid, PROC_PIDREGIONPATHINFO, address, &info, size) == size else { return false }
+            let file = withUnsafeBytes(of: &info.prp_vip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            if !file.isEmpty, folders.contains(where: { file.hasPrefix($0) }) { return true }
+            let next = info.prp_prinfo.pri_address &+ info.prp_prinfo.pri_size
+            guard next > address else { return false }
+            address = next
+        }
+        return false
+    }
+
     /// `C:\Program Files (x86)\Steam\steam.exe` → `steam.exe`; nil for anything that isn't a Windows program.
+    /// Inno Setup runs its installer pages as a `.tmp` program (GOG's `GalaxySetup.tmp`), so that counts too.
     public static func programName(_ argument: String) -> String? {
         let name = argument.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init)?.lowercased() ?? ""
-        return name.hasSuffix(".exe") ? name : nil
+        return name.hasSuffix(".exe") || name.hasSuffix(".tmp") ? name : nil
     }
 
     /// Splits a `KERN_PROCARGS2` buffer: argument count, executable path, padding, arguments, environment.

@@ -1,0 +1,278 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] vkd3d-shader: effects compile the shaders in their passes.
+
+Wine's compiler built fx_4_0/fx_5_0 effects without their shaders: a pass with
+SetVertexShader(CompileShader(vs_4_0, Main())) failed with "Unsupported assignment type for state VertexShader" and
+"Unhandled node type for object-typed field". Game UI libraries build their renderer from an effect like that when they
+start (CEGUI's Direct3D 11 renderer in City Car Driving, reports 475 and 478), so the game had nothing to draw its menus
+with.
+
+Now each CompileShader() in a pass is compiled the way Windows' compiler does it: the effect's (preprocessed) source is
+compiled again with the called function as the entry point and the call's profile, and the shader is written to the
+effect as an inline shader (fx_4: shader and stream output declaration; fx_5: the fx_5 form with four stream output
+declarations), counted in the effect's shader and inline shader counts. As the effect and the shader come from the same
+source, the shader finds the effect's variables at the offsets the effect gives them.
+
+Shader variables get their shaders the same way: VertexShader vs = CompileShader(vs_4_0, Main()); is kept among the
+global initializers (a store of the compile expression to a temporary, then to the variable), and the variable's
+blob offset now points at the compiled shader instead of 0, so a pass that sets it by name has a shader.
+
+Not done: shaders that take uniform arguments, and variables made with ConstructGSWithSO() (both reported as not
+implemented, as before).
+
+--- a/libs/vkd3d/libs/vkd3d-shader/hlsl.h
++++ b/libs/vkd3d/libs/vkd3d-shader/hlsl.h
+@@ -1110,6 +1110,8 @@
+ struct hlsl_ctx
+ {
+     const struct hlsl_profile_info *profile;
++    /* Alloy: what this context was made from; an effect compiles its CompileShader() calls with it. */
++    const struct vkd3d_shader_compile_info *compile_info;
+ 
+     struct vkd3d_shader_source_list *source_files;
+     /* Current location being read in the HLSL source, updated while parsing. */
+--- a/libs/vkd3d/libs/vkd3d-shader/hlsl.c
++++ b/libs/vkd3d/libs/vkd3d-shader/hlsl.c
+@@ -5020,6 +5020,7 @@
+     memset(ctx, 0, sizeof(*ctx));
+ 
+     ctx->profile = profile;
++    ctx->compile_info = compile_info;
+ 
+     ctx->message_context = message_context;
+ 
+--- a/libs/vkd3d/libs/vkd3d-shader/fx.c
++++ b/libs/vkd3d/libs/vkd3d-shader/fx.c
+@@ -283,6 +283,7 @@
+     uint32_t object_variable_count;
+     uint32_t shared_object_count;
+     uint32_t shader_count;
++    uint32_t inline_shader_count;
+     uint32_t parameter_count;
+     uint32_t dsv_count;
+     uint32_t rtv_count;
+@@ -2280,8 +2281,67 @@
+ 
+         put_u32_unaligned(buffer, type);
+         put_u32_unaligned(buffer, get_fx_default_numeric_value(data_type, value->value.u[i].u));
++    }
++
++    return offset;
++}
++
++/* Alloy: compiles a CompileShader() call of an effect and writes the shader to the unstructured section the way
++ * Windows' compiler does (its size, then the shader). The effect's source is compiled again with the called function
++ * as the entry point and the call's profile, so the shader finds the effect's variables where the effect has them.
++ * Calls with uniform arguments aren't supported yet. Returns the shader's offset, or 0 (no shader). */
++static uint32_t write_fx_4_compiled_shader(struct hlsl_ir_compile *compile, struct fx_write_context *fx)
++{
++    const struct vkd3d_shader_compile_info *effect_info = fx->ctx->compile_info;
++    struct vkd3d_shader_hlsl_source_info hlsl_info;
++    struct vkd3d_shader_compile_info info;
++    struct hlsl_ir_function_decl *decl;
++    struct hlsl_ctx *ctx = fx->ctx;
++    struct vkd3d_shader_code shader;
++    char *messages = NULL;
++    uint32_t offset;
++    size_t i;
++
++    if (compile->compile_type != HLSL_COMPILE_TYPE_COMPILE || !compile->args_count || !compile->profile
++            || compile->args[0].node->type != HLSL_IR_CALL || !effect_info)
++    {
++        hlsl_fixme(ctx, &compile->node.loc, "Unsupported shader compilation in an effect.");
++        return 0;
++    }
++
++    decl = hlsl_ir_call(compile->args[0].node)->decl;
++    for (i = 0; i < decl->parameters.count; ++i)
++    {
++        if (decl->parameters.vars[i]->storage_modifiers & HLSL_STORAGE_UNIFORM)
++        {
++            hlsl_fixme(ctx, &compile->node.loc, "Uniform arguments for compiled shaders in effects.");
++            return 0;
++        }
++    }
++
++    memset(&hlsl_info, 0, sizeof(hlsl_info));
++    hlsl_info.type = VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO;
++    hlsl_info.entry_point = decl->func->name;
++    hlsl_info.profile = compile->profile->name;
++
++    /* The effect's source has been preprocessed already, so its macros and includes aren't needed again. */
++    info = *effect_info;
++    info.next = &hlsl_info;
++    info.target_type = VKD3D_SHADER_TARGET_DXBC_TPF;
++
++    if (vkd3d_shader_compile(&info, &shader, &messages) < 0)
++    {
++        hlsl_error(ctx, &compile->node.loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED,
++                "Failed to compile \"%s\" for %s: %s", decl->func->name, compile->profile->name,
++                messages ? messages : "no details");
++        vkd3d_shader_free_messages(messages);
++        return 0;
+     }
++    vkd3d_shader_free_messages(messages);
+ 
++    offset = put_u32(&fx->unstructured, shader.size);
++    bytecode_put_bytes_unaligned(&fx->unstructured, shader.code, shader.size);
++    vkd3d_shader_free_shader_code(&shader);
+     return offset;
+ }
+ 
+@@ -2376,7 +2436,32 @@
+ 
+                 default:
+                     hlsl_fixme(ctx, &var->loc, "Complex array index expressions in RHS values are not implemented.");
++            }
++            break;
++        }
++        case HLSL_IR_COMPILE:
++        {
++            uint32_t shader_offset = write_fx_4_compiled_shader(hlsl_ir_compile(value), fx);
++            unsigned int i;
++
++            value_offset = put_u32(unstructured, shader_offset);
++            if (ctx->profile->major_version == 5)
++            {
++                for (i = 0; i < 4; ++i)
++                    put_u32(unstructured, 0); /* SODecl offset */
++                put_u32(unstructured, 0); /* SODecl count */
++                put_u32(unstructured, 0); /* Rasterized stream */
++                put_u32(unstructured, 0); /* Interface bindings count */
++                put_u32(unstructured, 0); /* Interface bindings offset */
++                assignment_type = FX_5_ASSIGNMENT_INLINE_SHADER;
++            }
++            else
++            {
++                put_u32(unstructured, 0); /* SODecl offset */
++                assignment_type = FX_4_ASSIGNMENT_INLINE_SHADER;
+             }
++            ++fx->shader_count;
++            ++fx->inline_shader_count;
+             break;
+         }
+         default:
+@@ -2926,6 +3011,9 @@
+ 
+                 break;
+             }
++            case HLSL_IR_COMPILE:
++                break;
++
+             default:
+                 hlsl_fixme(ctx, &ctx->location, "Unhandled node type for object-typed field.");
+         }
+@@ -3174,18 +3262,81 @@
+         count_offset = put_u32(buffer, 0);
+         count = write_state_block(var, i, fx);
+         set_u32(buffer, count_offset, count);
++    }
++}
++
++/* The value last stored to the whole of "var" before "before", among the global initializers. */
++static struct hlsl_ir_node *find_global_store_value(struct hlsl_ctx *ctx, const struct hlsl_ir_var *var,
++        const struct hlsl_ir_node *before)
++{
++    struct hlsl_ir_node *instr, *value = NULL;
++
++    LIST_FOR_EACH_ENTRY(instr, &ctx->static_initializers.instrs, struct hlsl_ir_node, entry)
++    {
++        if (instr == before)
++            break;
++        if (instr->type == HLSL_IR_STORE && hlsl_ir_store(instr)->lhs.var == var && !hlsl_ir_store(instr)->lhs.path_len)
++            value = hlsl_ir_store(instr)->rhs.node;
+     }
++    return value;
+ }
+ 
++/* The CompileShader() expression a shader variable's element "index" was initialized with, if any:
++ * VertexShader vs = CompileShader(vs_4_0, main()); is parsed as a store of the compile expression to a temporary,
++ * a load of its component, and a store of that to the variable. */
++static struct hlsl_ir_compile *find_shader_variable_compile(struct hlsl_ctx *ctx, const struct hlsl_ir_var *var,
++        unsigned int index)
++{
++    struct hlsl_ir_node *instr, *value = NULL;
++    unsigned int seen = 0, depth;
++
++    LIST_FOR_EACH_ENTRY(instr, &ctx->static_initializers.instrs, struct hlsl_ir_node, entry)
++    {
++        if (instr->type != HLSL_IR_STORE || hlsl_ir_store(instr)->lhs.var != var)
++            continue;
++        if (seen++ == index)
++        {
++            value = hlsl_ir_store(instr)->rhs.node;
++            break;
++        }
++    }
++
++    for (depth = 0; value && depth < 4; ++depth)
++    {
++        if (value->type == HLSL_IR_COMPILE)
++            return hlsl_ir_compile(value);
++        if (value->type != HLSL_IR_LOAD || !hlsl_ir_load(value)->src.var
++                || !hlsl_ir_load(value)->src.var->is_synthetic)
++            return NULL;
++        value = find_global_store_value(ctx, hlsl_ir_load(value)->src.var, value);
++    }
++    return NULL;
++}
++
++/* Offset of the shader blob for element "index" of a shader variable, or 0 for a null shader. */
++static uint32_t write_fx_4_shader_variable_blob(struct hlsl_ir_var *var, unsigned int index,
++        struct fx_write_context *fx)
++{
++    struct hlsl_ir_compile *compile;
++
++    if (!(compile = find_shader_variable_compile(fx->ctx, var, index)))
++        return 0;
++    if (compile->compile_type != HLSL_COMPILE_TYPE_COMPILE)
++    {
++        hlsl_fixme(fx->ctx, &var->loc, "Writing shader variables made with ConstructGSWithSO().");
++        return 0;
++    }
++    return write_fx_4_compiled_shader(compile, fx);
++}
++
+ static void write_fx_4_shader_initializer(struct hlsl_ir_var *var, struct fx_write_context *fx)
+ {
+     struct vkd3d_bytecode_buffer *buffer = &fx->structured;
+     uint32_t elements_count = hlsl_get_multiarray_size(var->data_type);
+     unsigned int i;
+ 
+-    /* FIXME: write shader blobs, once parser support works. */
+     for (i = 0; i < elements_count; ++i)
+-        put_u32(buffer, 0);
++        put_u32(buffer, write_fx_4_shader_variable_blob(var, i, fx));
+ }
+ 
+ static void write_fx_5_shader_initializer(struct hlsl_ir_var *var, struct fx_write_context *fx)
+@@ -3194,10 +3345,9 @@
+     uint32_t elements_count = hlsl_get_multiarray_size(var->data_type);
+     unsigned int i;
+ 
+-    /* FIXME: write shader blobs, once parser support works. */
+     for (i = 0; i < elements_count; ++i)
+     {
+-        put_u32(buffer, 0); /* Blob offset */
++        put_u32(buffer, write_fx_4_shader_variable_blob(var, i, fx)); /* Blob offset */
+         put_u32(buffer, 0); /* SODecl[0] offset */
+         put_u32(buffer, 0); /* SODecl[1] offset */
+         put_u32(buffer, 0); /* SODecl[2] offset */
+@@ -3477,7 +3627,7 @@
+     put_u32(&buffer, fx.rtv_count);
+     put_u32(&buffer, fx.dsv_count);
+     put_u32(&buffer, fx.shader_count);
+-    put_u32(&buffer, 0); /* Inline shader count. */
++    put_u32(&buffer, fx.inline_shader_count); /* Inline shader count. */
+ 
+     set_u32(&buffer, size_offset, fx.unstructured.size);
+ 
+@@ -3535,7 +3685,7 @@
+     put_u32(&buffer, fx.rtv_count);
+     put_u32(&buffer, fx.dsv_count);
+     put_u32(&buffer, fx.shader_count);
+-    put_u32(&buffer, 0); /* Inline shader count. */
++    put_u32(&buffer, fx.inline_shader_count); /* Inline shader count. */
+     put_u32(&buffer, fx.group_count); /* Group count. */
+     put_u32(&buffer, fx.uav_count);
+     put_u32(&buffer, 0); /* Interface variables count. */

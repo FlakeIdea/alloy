@@ -64,6 +64,7 @@ public final class LaunchSession: @unchecked Sendable {
     private var _state: LaunchState = .idle
     private var nextID = 0
     private var _launcherExited = false
+    private var _letGo = false
     private var partial: [LogLine.Stream: String] = [:]
     private let process = Process()
     /// Guarded by `logLock`. Wine's helper processes inherit the pipes and can keep writing after the launcher
@@ -147,10 +148,16 @@ public final class LaunchSession: @unchecked Sendable {
             // that is the game itself, so the session runs on until they exit; for anything else, Wine's helpers.
             if self.readers.wait(timeout: .now() + 2) == .timedOut && self.command.waitsForChildProcesses {
                 self.append(.alloy, "[Alloy] Launcher exited (\(state.summary.lowercased())); the game is still running")
-                // The starter's "code 0" says nothing about the game it started: not reported as the game's.
-                let final: LaunchState = state == .exited(code: 0) ? .closed : state
+                // The starter's "code 0" says nothing about the game it started: not reported as the game's. Nor does
+                // Steam's code 42: it restarted itself as a new copy (usually after its update), and what closed later
+                // was that copy. Reported as Steam's, it showed "Exited with code 42" after a normal first start (490).
+                let steamRestarted = state == .exited(code: SteamExit.restartCode)
+                    && self.command.arguments.first.flatMap(WindowsProcesses.programName) == "steam.exe"
+                let final: LaunchState = state == .exited(code: 0) || steamRestarted ? .closed : state
                 self.readers.notify(queue: .global()) {
-                    if final == .closed {
+                    if steamRestarted {
+                        self.append(.alloy, "[Alloy] Steam closed. It had restarted itself earlier (code 42, usually to finish an update), and Alloy followed the new copy until it closed.")
+                    } else if final == .closed {
                         self.append(.alloy, "[Alloy] The game closed. Its starter had exited earlier, so the game's own exit code isn't known.")
                     }
                     self.finish(final)
@@ -188,6 +195,11 @@ public final class LaunchSession: @unchecked Sendable {
 
     /// The launcher process has exited; Windows processes it started may still be running.
     public var launcherHasExited: Bool { lock.withLock { _launcherExited } }
+
+    /// No longer the game's run, though its process goes on (Steam, opened for a game that has since closed): nothing
+    /// is recorded for the game from it any more.
+    public var isLetGo: Bool { lock.withLock { _letGo } }
+    public func letGo() { lock.withLock { _letGo = true } }
 
     /// Sends SIGTERM, then SIGKILL after `grace` seconds if the process is still alive. Returns false when the
     /// launcher had already exited: what still runs is in the Wine environment (end it with `wineserver -k`).
@@ -436,6 +448,13 @@ public final class GameLauncher: @unchecked Sendable {
         if dead > 0 { session.note("Removed \(dead) out-of-date Wine link\(dead == 1 ? "" : "s") from the temporary folder") }
         try session.start()
         return session
+    }
+
+    /// Forgets the game's session while its process goes on: Steam, opened for a game that has since closed, stays open
+    /// as Steam's own (`GameBehindSteam`), and the game can be started again.
+    public func release(gameID: UUID, session: LaunchSession) {
+        session.letGo()
+        lock.withLock { if sessions[gameID] === session { sessions[gameID] = nil } }
     }
 
     /// False when the game's launcher had already exited (see `LaunchSession.stop`).

@@ -9,8 +9,16 @@
 #                         no updates, reports or engine downloads, so it never touches the regular Alloy
 #   ALLOY_TEST_NAME       the name a test build shows instead of "Alloy Test", such as Alloy; its bundle ID and data
 #                         folder stay the test build's
+#   ALLOY_SIGN_IDENTITY   a signing certificate (its name or SHA-1) instead of ad hoc signing, and ALLOY_SIGN_KEYCHAIN
+#                         the keychain it is in. A test build signed by the same certificate each time keeps the macOS
+#                         permissions it was given, such as access to an external drive; an ad hoc build is a new app
+#                         to macOS every time
 set -e
 cd "$(dirname "$0")/.."
+sign() {
+  if [ -n "${ALLOY_SIGN_KEYCHAIN:-}" ]; then codesign --force --sign "${ALLOY_SIGN_IDENTITY:--}" --keychain "$ALLOY_SIGN_KEYCHAIN" "$1"
+  else codesign --force --sign "${ALLOY_SIGN_IDENTITY:--}" "$1"; fi
+}
 CONFIG="${1:-release}"
 # Source paths are written relative to the repository, so the app carries no user name or folder of the Mac it was built on.
 # One universal app: Apple silicon and Intel Macs. ALLOY_ARCHS=arm64 builds for this Mac only, faster while working.
@@ -41,7 +49,7 @@ clang -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 -fno-objc-arc -Wall -We
   -Wl,-U,_dlopen_from -install_name @rpath/libAlloyMetalGuard.dylib \
   -o "$APP/Contents/Frameworks/libAlloyMetalGuard.dylib" helpers/metal-guard/AlloyMetalGuard.m
 strip -S -x "$APP/Contents/Frameworks/libAlloyMetalGuard.dylib"
-codesign --force --sign - "$APP/Contents/Frameworks/libAlloyMetalGuard.dylib"
+sign "$APP/Contents/Frameworks/libAlloyMetalGuard.dylib"
 # Alloy's frame generation (helpers/frame-gen, AlloyFrameGeneration.swift): the loader, like the Metal guard, and the
 # generator it loads from the same folder when a game with frame generation on opens Apple's GPU driver.
 clang -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 -fno-objc-arc -Wall -Wextra -Werror -O2 -dynamiclib \
@@ -53,11 +61,13 @@ clang -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextr
   -o "$APP/Contents/Frameworks/libAlloyFrameGenCore.dylib" helpers/frame-gen/AlloyFrameGenCore.m
 for lib in libAlloyFrameGen.dylib libAlloyFrameGenCore.dylib; do
   strip -S -x "$APP/Contents/Frameworks/$lib"
-  codesign --force --sign - "$APP/Contents/Frameworks/$lib"
+  sign "$APP/Contents/Frameworks/$lib"
 done
 # cnc-ddraw (MIT, CncDDraw.swift): DirectDraw for old 2D games, the release's ddraw.dll unchanged, with its licence and
 # Alloy's settings file (fullscreen=true, shader=Bicubic). A Windows DLL, copied into a game's environment when it runs.
 cp -R Resources/cnc-ddraw "$APP/Contents/Resources/cnc-ddraw"
+# Anti-cheat verdicts and Proton report counts (scripts/build-compat-data.py; licences in its NOTICE.md).
+cp -R Resources/compat "$APP/Contents/Resources/compat"
 # App icon: Resources/AppIcon.png is drawn by scripts/make-icon.swift.
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$ICONSET"
@@ -82,9 +92,10 @@ case "$COMPONENTS_URL" in ""|https://*|http://127.0.0.1*|http://localhost*) ;; *
 FEEDBACK_URL="${ALLOY_FEEDBACK_URL-https://flake.co.in/api/feedback}"
 case "$FEEDBACK_URL" in ""|https://*|http://127.0.0.1*|http://localhost*) ;; *) echo "ALLOY_FEEDBACK_URL must be https://" >&2; exit 2;; esac
 case "${ALLOY_TEST_NAME-}" in *[!A-Za-z0-9.\ ]*) echo "ALLOY_TEST_NAME may hold only letters, digits, dots and spaces" >&2; exit 2;; esac
-NAME=Alloy BUNDLE_ID="${ALLOY_BUNDLE_ID:-in.co.flake.Alloy}" TEST_BUILD=false
+NAME=Alloy BUNDLE_ID="${ALLOY_BUNDLE_ID:-in.co.flake.Alloy}" TEST_BUILD=false LINK_SCHEME=alloy
 if [ "${ALLOY_TEST_BUILD-}" = 1 ]; then
   NAME="${ALLOY_TEST_NAME:-Alloy Test}" BUNDLE_ID="${ALLOY_BUNDLE_ID:-in.co.flake.Alloy.test}" TEST_BUILD=true COMPONENTS_URL="" FEEDBACK_URL=""
+  LINK_SCHEME=alloy-test
 fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -108,10 +119,21 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>$BUNDLE_ID.play</string>
+    <key>CFBundleURLSchemes</key><array><string>$LINK_SCHEME</string></array>
+  </dict><dict>
+    <key>CFBundleURLName</key><string>$BUNDLE_ID.store-sign-in</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>CFBundleURLSchemes</key><array><string>battlenet</string><string>blizzard</string></array>
+  </dict></array>
+  <key>NSMicrophoneUsageDescription</key><string>A game you play in Alloy wants to use your microphone, for example for voice chat. Alloy itself never records anything.</string>
+  <key>NSCameraUsageDescription</key><string>A game you play in Alloy wants to use your camera. Alloy itself never uses it.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Games you start in Alloy find and join other players on your local network, for LAN and local co-op play.</string>
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP"
+sign "$APP"
 echo "Built $APP"
 check_no_paths

@@ -55,7 +55,14 @@ public enum LauncherSkip {
     /// CD Projekt's REDprelauncher, when a game is added by that program: it takes the same argument, and starts the
     /// game it is set up for (The Witcher 3's launcher-configuration.json picks DirectX 11 or 12) without the launcher.
     public static func arguments(forProgram program: URL, current: [String]) -> [String] {
-        guard program.lastPathComponent.lowercased() == "redprelauncher.exe",
+        let name = program.lastPathComponent.lowercased()
+        // Nightdive's KEX engine (Rise of the Triad: Ludicrous Edition) picks Vulkan or OpenGL by itself, neither of
+        // which is Alloy's engine: its reports showed no Direct3D device at all. The engine's own setting asks for
+        // Direct3D 11. (From players' notes on KEX games; not run here, no copy.)
+        if name == "rottex.exe" {
+            return current.contains(where: { $0.lowercased() == "+r_rhirenderfamily" }) ? [] : ["+r_rhirenderfamily", "d3d11"]
+        }
+        guard name == "redprelauncher.exe",
               !current.contains(where: { $0.lowercased() == "--launcher-skip" }) else { return [] }
         return ["--launcher-skip"]
     }
@@ -73,5 +80,17 @@ public enum LauncherSkip {
         var out = arguments
         out.replaceSubrange(index...index, with: ["-applaunch", String(id)] + extra)
         return out
+    }
+
+    /// steam.exe's arguments with everything after `steam://rungameid/<id>` handed to the game: Steam ignores what
+    /// follows the address, so a game's "Use DirectX 11" (-dx11) reached Steam, not the game (StarRupture, report
+    /// 513, still started on DirectX 12). `-applaunch <id> <arguments>` gives them to the game, whether or not Steam
+    /// is open. What comes before the address stays Steam's own (-silent, -cef-disable-gpu).
+    public static func steamGameArguments(_ arguments: [String]) -> [String] {
+        guard let index = arguments.firstIndex(where: { $0.lowercased().hasPrefix("steam://rungameid/") }),
+              index < arguments.count - 1,
+              let id = UInt32(arguments[index].dropFirst("steam://rungameid/".count).prefix { $0.isNumber }),
+              String(id) == arguments[index].dropFirst("steam://rungameid/".count) else { return arguments }
+        return Array(arguments[..<index]) + ["-applaunch", String(id)] + arguments[(index + 1)...]
     }
 }

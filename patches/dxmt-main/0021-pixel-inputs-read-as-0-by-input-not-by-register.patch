@@ -1,0 +1,197 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: an unwritten pixel input reads as 0 by itself, not with the rest of its register.
+
+Metal names each refused pixel shader input user(reg<register>_<first component>). Two inputs can share a register
+(TEXCOORD0 in .xy, TEXCOORD1 in .zw); with 0020, when the vertex shader wrote only one of them, the register was kept
+and the pipeline stayed refused (with 0015 alone, both read 0). Each shader now also keeps its plain inputs by
+register and first component; the retry finds the input Metal names, and when the vertex shader writes none of its
+components, only that input reads as 0 (new converter option 14, SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUT_COMPONENTS,
+in winemetal.so from Alloy's D3D12 tree; an older winemetal.so ignores it and the pipeline stays refused). When an
+input Metal names is written in part or with another type, there is no retry: the pipeline can't be made either way.
+Found by an independent review of 0020.
+
+Tested with Tests/engine/psinputs.cpp (in the Alloy repository): a sixth case, TEXCOORD0 written and TEXCOORD1 not,
+packed in one register, is drawn with TEXCOORD0's values and TEXCOORD1 reading 0; the other cases as before.
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/airconv/airconv_public.h b/src/airconv/airconv_public.h
+index 3c7a05e..c32ff8b 100644
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -206,6 +206,8 @@ enum SM50_SHADER_COMPILATION_ARGUMENT_TYPE {
+   SM50_SHADER_ROOT_SIGNATURE2 = 9,
+   // Alloy (same number in the converter): input registers of a pixel shader that read as 0
+   SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS = 13,
++  // Alloy (same number in the converter): components of a pixel shader's input registers that read as 0
++  SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUT_COMPONENTS = 14,
+   SM50_SHADER_ARGUMENT_TYPE_MAX = 0xffffffff,
+ };
+ 
+@@ -270,6 +272,17 @@ struct SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS_DATA {
+   uint32_t zero_input_reg_mask;
+ };
+ 
++/**
++ * Alloy: the same per component: zero_input_components[n] bit c is component c of input register n. An input
++ * declaration reads as 0 when any of its components is set, so of two inputs sharing a register only the one the
++ * vertex stage doesn't write reads as 0.
++ */
++struct SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUT_COMPONENTS_DATA {
++  void *next;
++  enum SM50_SHADER_COMPILATION_ARGUMENT_TYPE type;
++  uint8_t zero_input_components[32];
++};
++
+ struct SM50_IA_INPUT_ELEMENT {
+   uint32_t reg;
+   uint32_t slot;
+diff --git a/src/d3d11/d3d11_pipeline.cpp b/src/d3d11/d3d11_pipeline.cpp
+index 44064d2..29cab27 100644
+--- a/src/d3d11/d3d11_pipeline.cpp
++++ b/src/d3d11/d3d11_pipeline.cpp
+@@ -109,30 +109,44 @@ public:
+       // is there, in practice 0); Metal refuses the pipeline and names those inputs, user(reg<n>_<component>). Try
+       // once more with them reading as 0 (Arctic Drive, report 466).
+       uint32_t unwritten = 0, kept = 0;
++      uint8_t components[32] = {};
+       if (PixelShader && !RetriedWithZeroInputs && message.find("not written by vertex shader") != std::string::npos) {
+         for (size_t at = message.find("user(reg"); at != std::string::npos; at = message.find("user(reg", at + 8)) {
+-          unsigned reg = 0;
+-          size_t digits = 0;
++          unsigned reg = 0, first = 0;
++          size_t digits = 0, first_digits = 0, c_at;
+           while (at + 8 + digits < message.size() && isdigit((unsigned char)message[at + 8 + digits]) && digits < 3)
+             reg = reg * 10 + (message[at + 8 + digits++] - '0');
+-          // Alloy: only a register the vertex shader writes nothing of. Metal says the same for an output written
+-          // with another type, and two inputs can share a register (TEXCOORD0 in .xy, TEXCOORD1 in .zw): a written
+-          // value must not become 0, so such a pipeline stays as it was.
+-          if (digits && reg < 32 && VertexShaderSource &&
+-              !(PixelShaderSource->user_input_components(reg) & VertexShaderSource->user_output_components(reg)))
++          // Alloy: the converter names each input user(reg<register>_<first component>), so this is one input, and
++          // two can share a register (TEXCOORD0 in .xy, TEXCOORD1 in .zw).
++          c_at = at + 8 + digits;
++          if (c_at + 1 < message.size() && message[c_at] == '_' && isdigit((unsigned char)message[c_at + 1])) {
++            first = message[c_at + 1] - '0';
++            first_digits = 1;
++          }
++          if (!digits || reg >= 32 || !VertexShaderSource)
++            continue;
++          uint8_t element = first_digits ? PixelShaderSource->user_input_element(reg, first)
++                                         : PixelShaderSource->user_input_components(reg);
++          // Only an input the vertex shader writes none of reads as 0. Metal says the same for an output written with
++          // another type: a written value must not become 0, so such a pipeline stays as it was.
++          if (element && !(element & VertexShaderSource->user_output_components(reg))) {
++            components[reg] |= element;
+             unwritten |= 1u << reg;
+-          else if (digits && reg < 32)
++          } else {
+             kept |= 1u << reg;
++          }
+         }
+         if (kept)
+           WARN("Pixel shader inputs the vertex shader writes in part or with another type (register mask ", kept,
+                "); not read as 0");
+       }
+-      if (unwritten) {
++      // With a kept input the pipeline can't be made either way: no retry, so the other retries stay available.
++      if (unwritten && !kept) {
+         RetriedWithZeroInputs = true;
+         WARN("Pixel shader reads inputs the vertex shader doesn't write (register mask ", unwritten,
+              "); they read as 0");
+         PixelVariant.zero_input_reg_mask = unwritten;
++        memcpy(PixelVariant.zero_input_components, components, sizeof(components));
+         PixelShader = PixelShaderSource->get_shader(PixelVariant);
+         return RunThreadpoolWork();
+       }
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index 782856a..5f90048 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -133,14 +133,21 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     uint8_t user_outputs_[32] = {};
+     virtual uint8_t user_input_components(unsigned reg) final { return reg < 32 ? user_inputs_[reg] : 0; }
+     virtual uint8_t user_output_components(unsigned reg) final { return reg < 32 ? user_outputs_[reg] : 0; }
++    uint8_t user_input_elements_[32][4] = {};
++    virtual uint8_t user_input_element(unsigned reg, unsigned first) final {
++      return reg < 32 && first < 4 ? user_input_elements_[reg][first] : 0;
++    }
+     void read_signatures(const void *bytecode) {
+       using namespace microsoft;
+       const D3D11_SIGNATURE_PARAMETER *params;
+       CSignatureParser inputs, outputs;
+       if (SUCCEEDED(DXBCGetInputSignature(bytecode, &inputs)))
+         for (UINT i = 0, n = inputs.GetParameters(&params); i < n; i++)
+-          if (params[i].SystemValue == D3D10_SB_NAME_UNDEFINED && params[i].Register < 32)
++          if (params[i].SystemValue == D3D10_SB_NAME_UNDEFINED && params[i].Register < 32 && (params[i].Mask & 0xf)) {
+             user_inputs_[params[i].Register] |= params[i].Mask & 0xf;
++            unsigned first = __builtin_ctz(params[i].Mask & 0xf); // the converter names it user(reg<n>_<first>)
++            user_input_elements_[params[i].Register][first] |= params[i].Mask & 0xf;
++          }
+       if (SUCCEEDED(DXBCGetOutputSignature(bytecode, &outputs)))
+         for (UINT i = 0, n = outputs.GetParameters(&params); i < n; i++)
+           if (params[i].SystemValue == D3D10_SB_NAME_UNDEFINED && params[i].Register < 32)
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+index 80ef551..9f9607d 100644
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -185,8 +185,11 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+   h.update(variant.unorm_output_reg_mask);
+   h.update(variant.dual_source_blending);
+   h.update(variant.disable_depth_output);
+-  if (variant.zero_input_reg_mask) // only then, so every other variant keeps its name (and cached shader)
++  if (variant.zero_input_reg_mask) { // only then, so every other variant keeps its name (and cached shader)
+     h.update(variant.zero_input_reg_mask);
++    for (auto components : variant.zero_input_components)
++      h.update(components);
++  }
+   if (variant.typed_outputs) // likewise
+     for (auto format : variant.output_formats)
+       h.update(format);
+@@ -204,11 +207,13 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+     memset(data.pixel_formats, 0, sizeof(data.pixel_formats));
+     if (variant.typed_outputs) // the converter then gives each output the type its render target takes
+       memcpy(data.pixel_formats, variant.output_formats, sizeof(data.pixel_formats));
+-    SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS_DATA zero_inputs;
++    // Alloy: by component (the inputs Metal named); the converter reads the register mask only without them.
++    SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUT_COMPONENTS_DATA zero_inputs;
+     if (variant.zero_input_reg_mask) {
+-      zero_inputs.type = SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS;
++      zero_inputs.type = SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUT_COMPONENTS;
+       zero_inputs.next = data.next;
+-      zero_inputs.zero_input_reg_mask = variant.zero_input_reg_mask;
++      memcpy(zero_inputs.zero_input_components, variant.zero_input_components,
++             sizeof(zero_inputs.zero_input_components));
+       data.next = &zero_inputs;
+     }
+ 
+diff --git a/src/d3d11/d3d11_shader.hpp b/src/d3d11/d3d11_shader.hpp
+index 44d7436..a43d65d 100644
+--- a/src/d3d11/d3d11_shader.hpp
++++ b/src/d3d11/d3d11_shader.hpp
+@@ -106,7 +106,9 @@ struct ShaderVariantPixel {
+   bool disable_depth_output;
+   uint32_t unorm_output_reg_mask;
+   // Alloy: input registers the vertex stage doesn't write, read as 0 (set only after Metal refused the pipeline).
++  // With zero_input_components set, bit n says register n has components there; only those read as 0.
+   uint32_t zero_input_reg_mask = 0;
++  uint8_t zero_input_components[32] = {};
+   // Alloy: outputs typed by the render targets' formats (set only after Metal refused an output type for a target).
+   bool typed_outputs = false;
+   uint32_t output_formats[8] = {};
+@@ -116,6 +118,7 @@ struct ShaderVariantPixel {
+            disable_depth_output == rhs.disable_depth_output &&
+            unorm_output_reg_mask == rhs.unorm_output_reg_mask &&
+            zero_input_reg_mask == rhs.zero_input_reg_mask &&
++           !memcmp(zero_input_components, rhs.zero_input_components, sizeof(zero_input_components)) &&
+            typed_outputs == rhs.typed_outputs &&
+            (!typed_outputs || !memcmp(output_formats, rhs.output_formats, sizeof(output_formats)));
+   }
+@@ -225,6 +228,8 @@ public:
+   // Alloy: per register, the components of the signature's plain (not SV_) inputs or outputs, bit n for component
+   // n. Tells which pixel shader inputs a vertex shader writes when Metal refuses a pipeline over them.
+   virtual uint8_t user_input_components(unsigned reg) = 0;
++  // Alloy: the components of the plain input on register `reg` whose first component is `first`, or 0.
++  virtual uint8_t user_input_element(unsigned reg, unsigned first) = 0;
+   virtual uint8_t user_output_components(unsigned reg) = 0;
+   virtual void dump() = 0;
+ 

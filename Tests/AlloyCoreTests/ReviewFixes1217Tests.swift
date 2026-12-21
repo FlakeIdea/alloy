@@ -36,6 +36,8 @@ import Testing
         s.checkForUpdates = false
         s.installUpdatesAutomatically = false
         s.steamInBackground = false
+        s.shortcutBadge = false
+        s.shortcutBadgeByGame = ["A": true]
         s.rayTracingOverlay = false
         s.keepMouseInGame = false
         s.backupSaves = false
@@ -130,7 +132,8 @@ import Testing
                                             advertiseAVX: false, frameRateCap: .fixed(40), shaderCachePath: "/tmp/cache",
                                             forceDX11: true, dlss: true, metalFXSpatialFactor: 2, frameQueue: .game,
                                             generatedFrames: true, metalFXFrameGeneration: true, generatedFramesLowDelay: true,
-                                            videoMemoryMB: 4096, keepMemoryMB: 1024, frameGenerator: FrameGenerator.allCases.last)
+                                            videoMemoryMB: 4096, keepMemoryMB: 1024, frameGenerator: FrameGenerator.allCases.last,
+                                            shaderModel: .older, fullResolution: true, graphicsCard: .apple)
         let before = Mirror(reflecting: plain).children.map { "\($0.value)" }
         let after = Mirror(reflecting: changed).children.map { "\($0.value)" }
         for (index, child) in Mirror(reflecting: plain).children.enumerated() {

@@ -1,0 +1,207 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] win32u: full pointer speed in an emulated display mode, for games that read the cursor.
+
+With EmulateModeset a fullscreen game at its own resolution (1280x720, say) is told the screen has that size while
+the Mac's screen keeps its own (1800x1169), and positions are scaled between the two. A game that reads the mouse
+from the cursor's position (GetCursorPos, often putting the cursor back in the middle each frame) got the motion
+scaled down with it and rounded to whole pixels: measured with helpers/input-test/mouselag.c, 73% of the motion it
+gets at the screen's own size, and uneven. On Windows, and when the display mode really changes (as under
+CrossOver), the pointer moves as many of the game's pixels for the same hand movement whatever the resolution.
+
+While the game has hidden the cursor and does not read the mouse through raw input (raw input was measured not to
+be scaled and is left as it was), the cursor's movement from the driver is made larger by the same ratio. A visible
+cursor is never changed. The hidden Mac cursor lags behind; the two agree again when the game puts the cursor
+somewhere (SetCursorPos) or the cursor shows again.
+
+Licence: LGPL-2.1-or-later, like Wine.
+---
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -25,6 +25,7 @@
+ #endif
+ 
+ #include <assert.h>
++#include <pthread.h>
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
+ #include "winternl.h"
+@@ -3896,6 +3897,109 @@
+     }
+     if (ret && res_ptr) *res_ptr = result;
+     return ret;
++}
++
++/* Alloy: the pointer's speed in a game whose display mode is emulated (EmulateModeset).
++ *
++ * The game is told the screen has the size it asked for (1280x720, say) while the Mac's screen keeps its own
++ * (1800x1169), and positions are scaled between the two. A game that reads the mouse from the cursor's position
++ * (GetCursorPos, often putting the cursor back in the middle each frame) then got the motion scaled down with it:
++ * measured with helpers/input-test/mouselag.c, 1583 of the 2160 points it gets at the screen's own size (73%),
++ * rounded to whole pixels on the way, so slow and uneven. On Windows, and when the display mode really changes,
++ * the pointer moves as many of the game's pixels for the same hand movement whatever the resolution.
++ *
++ * So while the game has hidden the cursor (it is looking around, not pointing at a menu) and does not read the
++ * mouse through raw input (whose motion is not scaled, and stays as it was), the cursor's movement is made larger by
++ * the same ratio. The Mac's own cursor, hidden, then lags behind; the next time the game puts the cursor somewhere,
++ * or the cursor shows again, the two agree again. A visible cursor is never changed: it must stay under the Mac's. */
++static pthread_mutex_t emulated_pointer_mutex = PTHREAD_MUTEX_INITIALIZER;
++static BOOL emulated_pointer_active;
++static POINT emulated_pointer_mac, emulated_pointer_sent;
++static double emulated_pointer_rest_x, emulated_pointer_rest_y;
++
++static BOOL get_server_cursor_pos( POINT *pt )
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const desktop_shm_t *desktop_shm;
++    NTSTATUS status;
++
++    while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
++    {
++        pt->x = desktop_shm->cursor.x;
++        pt->y = desktop_shm->cursor.y;
++    }
++    return !status;
++}
++
++/* How many of the game's pixels one point of the Mac's screen is, when its display mode is emulated; 0 otherwise. */
++static double emulated_pointer_ratio( POINT at )
++{
++    RECT rect, mapped;
++    double ratio;
++
++    SetRect( &rect, at.x - 500, at.y - 500, at.x + 500, at.y + 500 );
++    mapped = map_rect_raw_to_virt( rect, 0 /* the monitor's own DPI: not a DPI-unaware game's scaling */ );
++    ratio = (mapped.right - mapped.left) / 1000.0;
++    return ratio > 0.05 && ratio < 0.98 ? ratio : 0;
++}
++
++static BOOL emulated_pointer_applies(void)
++{
++    CURSORINFO cursor = {.cbSize = sizeof(cursor)};
++
++    if (!NtUserGetCursorInfo( &cursor )) return FALSE;
++    if ((cursor.flags & CURSOR_SHOWING) && cursor.hCursor) return FALSE;
++    return !rawinput_mouse_registered();
++}
++
++/* Turns a mouse move from the driver into the one the server gets. Called with emulated_pointer_mutex held. */
++static void emulated_pointer_move( INPUT *input )
++{
++    POINT cur, target;
++    double ratio, dx, dy;
++    RECT screen;
++
++    if (!get_server_cursor_pos( &cur ) || !(ratio = emulated_pointer_ratio( cur )) || !emulated_pointer_applies())
++    {
++        emulated_pointer_active = FALSE;
++        return;
++    }
++
++    if (input->mi.dwFlags & MOUSEEVENTF_ABSOLUTE)
++    {
++        /* Where the Mac's cursor was: the last place it was sent from, unless the cursor was put somewhere since
++         * (SetCursorPos, which also moves the Mac's cursor there). */
++        if (!emulated_pointer_active || cur.x != emulated_pointer_sent.x || cur.y != emulated_pointer_sent.y)
++        {
++            emulated_pointer_mac = cur;
++            emulated_pointer_rest_x = emulated_pointer_rest_y = 0;
++        }
++        dx = input->mi.dx - emulated_pointer_mac.x;
++        dy = input->mi.dy - emulated_pointer_mac.y;
++        emulated_pointer_mac.x = input->mi.dx;
++        emulated_pointer_mac.y = input->mi.dy;
++    }
++    else
++    {
++        dx = input->mi.dx;
++        dy = input->mi.dy;
++    }
++
++    dx = dx / ratio + emulated_pointer_rest_x;
++    dy = dy / ratio + emulated_pointer_rest_y;
++    target.x = cur.x + (LONG)dx;
++    target.y = cur.y + (LONG)dy;
++    emulated_pointer_rest_x = dx - (LONG)dx;
++    emulated_pointer_rest_y = dy - (LONG)dy;
++
++    screen = get_virtual_screen_rect( 0, MDT_RAW_DPI );
++    target.x = max( screen.left, min( screen.right - 1, target.x ) );
++    target.y = max( screen.top, min( screen.bottom - 1, target.y ) );
++
++    input->mi.dx = target.x;
++    input->mi.dy = target.y;
++    input->mi.dwFlags |= MOUSEEVENTF_ABSOLUTE;
++    emulated_pointer_active = TRUE;
+ }
+ 
+ /***********************************************************************
+@@ -3906,7 +4010,19 @@
+     struct send_message_info info;
+     int prev_x, prev_y, new_x, new_y;
+     NTSTATUS ret;
+-    BOOL wait;
++    BOOL wait, emulated = FALSE;
++    INPUT moved;
++
++    /* Alloy: mouse moves from the driver, in a game whose display mode is emulated (see emulated_pointer_move). */
++    if (!(flags & SEND_HWMSG_INJECTED) && input->type == INPUT_MOUSE && (input->mi.dwFlags & MOUSEEVENTF_MOVE) &&
++        !(input->mi.dwFlags & MOUSEEVENTF_VIRTUALDESK))
++    {
++        pthread_mutex_lock( &emulated_pointer_mutex );
++        moved = *input;
++        emulated_pointer_move( &moved );
++        if (emulated_pointer_active) { input = &moved; emulated = TRUE; }
++        else pthread_mutex_unlock( &emulated_pointer_mutex );
++    }
+ 
+     info.type     = MSG_HARDWARE;
+     info.dest_tid = 0;
+@@ -3984,6 +4100,14 @@
+         new_y  = reply->new_y;
+     }
+     SERVER_END_REQ;
++
++    if (emulated)
++    {
++        /* Where the server put the cursor (it may have held it inside a clipping rectangle). */
++        if (!ret) { emulated_pointer_sent.x = new_x; emulated_pointer_sent.y = new_y; }
++        else emulated_pointer_active = FALSE;
++        pthread_mutex_unlock( &emulated_pointer_mutex );
++    }
+ 
+     if (!ret && (flags & SEND_HWMSG_INJECTED) && (prev_x != new_x || prev_y != new_y))
+         user_driver->pSetCursorPos( new_x, new_y );
+--- a/dlls/win32u/rawinput.c
++++ b/dlls/win32u/rawinput.c
+@@ -625,6 +625,21 @@
+     }
+ }
+ 
++/* Alloy: whether this process reads the mouse through raw input (or DirectInput, which uses it). */
++BOOL rawinput_mouse_registered(void)
++{
++    BOOL ret = FALSE;
++    unsigned int i;
++
++    pthread_mutex_lock( &rawinput_mutex );
++    for (i = 0; i < registered_device_count; i++)
++        if (registered_devices[i].usUsagePage == HID_USAGE_PAGE_GENERIC &&
++            (registered_devices[i].usUsage == HID_USAGE_GENERIC_MOUSE || registered_devices[i].usUsage == HID_USAGE_GENERIC_POINTER))
++            ret = TRUE;
++    pthread_mutex_unlock( &rawinput_mutex );
++    return ret;
++}
++
+ static void register_rawinput_device( const RAWINPUTDEVICE *device )
+ {
+     RAWINPUTDEVICE *pos, *end;
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -141,6 +141,7 @@
+ 
+ /* rawinput.c */
+ extern BOOL process_rawinput_message( MSG *msg, UINT hw_id, const struct hardware_msg_data *msg_data );
++extern BOOL rawinput_mouse_registered(void);
+ 
+ /* scroll.c */
+ extern void draw_nc_scrollbar( HWND hwnd, HDC hdc, BOOL draw_horizontal, BOOL draw_vertical );

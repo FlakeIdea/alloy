@@ -7,6 +7,9 @@ struct StoreGameSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var confirmStore: GameStore?
+    /// Opened to choose a store (none installed yet): stays the store list while open, even once one finishes
+    /// installing, so a second store can be added without the sheet changing under the pointer.
+    @State private var choosingStore: Bool?
     /// Steam libraries found in CrossOver's bottles, once the person asked (nil before).
     @State private var crossOver: [CrossOverSteam.Library]?
     @State private var crossOverResult: (ok: Bool, message: String)?
@@ -16,30 +19,55 @@ struct StoreGameSheet: View {
 
     var body: some View {
         let link = StoreGameLink.parse(text)
-        let stores = model.gameInstallStores
+        let stores = (choosingStore ?? model.gameInstallStores.isEmpty) ? [] : model.gameInstallStores
         VStack(alignment: .leading, spacing: 16) {
-            Text("Install from Steam or Epic").font(.title2.bold())
+            Text(stores.isEmpty ? "Install a store" : "Install from Steam or Epic").font(.title2.bold())
             if stores.isEmpty {
-                Text("Install Steam or the Epic Games Launcher first, right here. Alloy sets each one up in its own environment, and games you install through it appear in your library.")
+                // Every store Alloy knows, as the library's "A store" card promises: before, only Steam and Epic were
+                // offered here and the others were only on the Games page, which an empty library doesn't show.
+                Text("Choose a store. Alloy sets it up in its own environment; sign in there, and the games you install through it appear in your library.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if !model.hasGameEngine {
+                if model.hasGameEngine {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        ForEach(GameStore.allCases) { store in
+                            let installed = model.storeEntry(store).map { !model.storeAppIsGone($0) } ?? false
+                            Button {
+                                if installed, let entry = model.storeEntry(store) { model.selectedGameID = entry.id; dismiss() }
+                                else if model.storeInstallStatus[store] == nil { confirmStore = store }
+                            } label: {
+                                StoreShelfTile(title: store.displayName,
+                                               subtitle: model.storeInstallStatus[store] ?? (installed ? "Installed" : "Install…"),
+                                               installed: installed || model.storeInstallStatus[store] == nil) {
+                                    StoreLogo(store: store, installed: true)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(installed ? "Open \(store.displayName)" : "Install \(store.displayName)")
+                            .help(installed ? "Open \(store.displayName)" : "Install \(store.displayName)")
+                        }
+                        // Any other launcher, as on the Games page's store shelf.
+                        Button {
+                            guard model.customStoreStatus == nil else { return }
+                            dismiss()
+                            // One sheet closes before the next opens, or macOS drops the second.
+                            Task { @MainActor in try? await Task.sleep(for: .seconds(0.6)); model.addingCustomStore = true }
+                        } label: {
+                            StoreShelfTile(title: "Add Another Store", subtitle: model.customStoreStatus == nil ? "Any launcher" : "Installing…",
+                                           installed: true, dashed: true) {
+                                GlyphView(glyph: .add, size: 16).frame(width: 40, height: 40)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .help("Install a store or launcher that isn't listed")
+                    }
+                } else {
                     Label { Text("The game engine comes first: one download.") } icon: { Icon("exclamationmark.triangle") }
                         .font(.callout).foregroundStyle(Theme.warning)
                 }
-                ForEach([GameStore.steam, .epic], id: \.self) { store in
-                    if let status = model.storeInstallStatus[store] {
-                        HStack(spacing: 6) { ProgressView().controlSize(.mini); Text(status).font(.callout).foregroundStyle(.secondary) }
-                    }
-                }
                 HStack {
                     Spacer()
-                    Button("Cancel") { dismiss() }
-                    if model.hasGameEngine {
-                        Button("Install Epic…") { confirmStore = .epic }.secondaryAction()
-                            .disabled(model.storeInstallStatus[.epic] != nil)
-                        Button("Install Steam…") { confirmStore = .steam }.primaryAction(Theme.accent)
-                            .disabled(model.storeInstallStatus[.steam] != nil)
-                    } else {
+                    Button("Close") { dismiss() }
+                    if !model.hasGameEngine {
                         Button("Install the Game Engine…") { dismiss(); model.offerSetupInPlace() }.primaryAction(Theme.accent)
                     }
                 }
@@ -94,7 +122,10 @@ struct StoreGameSheet: View {
         } message: { store in
             Text(store.installMessage)
         }
-        .onAppear { model.refreshStoreDownloads() }
+        .onAppear {
+            if choosingStore == nil { choosingStore = model.gameInstallStores.isEmpty }
+            model.refreshStoreDownloads()
+        }
     }
 
     /// Steam games already downloaded in CrossOver or another Wine wrapper (NotProton, Whisky, a Wine prefix): Steam

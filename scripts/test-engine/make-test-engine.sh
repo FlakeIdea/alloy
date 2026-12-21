@@ -5,9 +5,13 @@
 #
 # <ci-x86_64> and <ci-x86> are DXMT's CI build of the checkout's commit, unzipped (they hold x86_64-windows and
 # x86_64-unix, and i386-windows). <built> is build-dxmt-main.sh's output folder. The engine folder is only read.
+# Patches 0015, 0016, 0020, 0021 and 0023 ask airconv (inside winemetal.so) for options DXMT's CI winemetal.so doesn't
+# have; the D3D12 tree's has them (commits 5b679f3, e54566f, 6dbf3c4 and 4acab86, built with build-winemetal-pm.sh).
+# Give its path in ALLOY_WINEMETAL_SO; without it the CI one is used, and those fixes do nothing (the pipelines stay
+# refused).
 # The test engine has no alloy-package.json, so Alloy never offers to update or remove it.
 set -euo pipefail
-[ $# -eq 6 ] || { sed -n 2,9p "$0"; exit 2; }
+[ $# -eq 6 ] || { sed -n 2,11p "$0"; exit 2; }
 base="$1" dxmt="$2" ci64="$3" ci32="$4" built="$5" dest="$6"
 here="$(cd "$(dirname "$0")" && pwd)"
 [ -x "$base/wine/bin/wine" ] || { echo "No engine in $base" >&2; exit 2; }
@@ -26,7 +30,13 @@ lib="$dest/wine/lib/wine"
 put() { rm -f "$2"; cp "$1" "$2"; xattr -d com.apple.quarantine "$2" 2>/dev/null || true; xattr -d com.apple.provenance "$2" 2>/dev/null || true; }
 for f in d3d10core dxgi nvapi64 nvngx winemetal; do put "$ci64/x86_64-windows/$f.dll" "$lib/x86_64-windows/$f.dll"; done
 for f in d3d10core dxgi winemetal; do put "$ci32/i386-windows/$f.dll" "$lib/i386-windows/$f.dll"; done
-put "$ci64/x86_64-unix/winemetal.so" "$lib/x86_64-unix/winemetal.so"
+if [ -n "${ALLOY_WINEMETAL_SO:-}" ]; then
+  [ -f "$ALLOY_WINEMETAL_SO" ] || { echo "No file at ALLOY_WINEMETAL_SO=$ALLOY_WINEMETAL_SO" >&2; exit 2; }
+  put "$ALLOY_WINEMETAL_SO" "$lib/x86_64-unix/winemetal.so"
+else
+  echo "warning: DXMT CI's winemetal.so; patches 0015, 0016, 0020, 0021 and 0023 need the D3D12 tree's (set ALLOY_WINEMETAL_SO)" >&2
+  put "$ci64/x86_64-unix/winemetal.so" "$lib/x86_64-unix/winemetal.so"
+fi
 put "$built/x86_64-windows/d3d11.dll" "$lib/x86_64-windows/d3d11.dll"
 put "$built/i386-windows/d3d11.dll" "$lib/i386-windows/d3d11.dll"
 # DXMT's d3d12 replaces Wine's (vkd3d over MoltenVK) in this engine only.
@@ -37,8 +47,9 @@ cat > "$dest/licenses/dxmt/README.md" <<MD
 DXMT (https://github.com/3Shain/dxmt) main at $commit, LGPL-2.1 (LICENSE, COPYING.LIB; LICENSE.OLD for code from
 before the licence change).
 
-- d3d10core, dxgi, winemetal (64- and 32-bit), nvapi64, nvngx and winemetal.so: DXMT's own CI build of that commit,
-  unchanged.
+- d3d10core, dxgi, winemetal (64- and 32-bit), nvapi64 and nvngx: DXMT's own CI build of that commit, unchanged.
+  winemetal.so: the same, or, when ALLOY_WINEMETAL_SO was given, Alloy's D3D12 tree's build (airconv options that
+  patches 0015, 0016, 0020, 0021 and 0023 use).
 - d3d11.dll (64- and 32-bit) and d3d12.dll (64-bit, built with -Denable_d3d12=true, DXMT's experimental DirectX 12):
   built from that commit with the patches here. 0001 and 0003 change d3d11; 0004 makes d3d12 write a line to the
   log when it creates a device, or fails to; 0005 gives d3d12's command lists versions 3 and 4 (render passes

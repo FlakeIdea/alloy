@@ -29,6 +29,8 @@ struct Nudge: Identifiable, Equatable, Codable {
     var filePath: String? = nil
     /// The new game engine, which Alloy 3.0 needs: no Play Anyway, only Install Engine or Not Now.
     var isRequiredEngine: Bool { id.hasPrefix("requireEngine:") }
+    /// Said when Alloy opens: this Alloy is newer than the game engine installed (`warnEngineIsBehind`).
+    var isEngineBehind: Bool { id.hasPrefix("engineBehind:") }
 }
 
 /// Diagnostics sent to Flake from the Diagnostics page.
@@ -150,11 +152,46 @@ extension AppModel {
         guard let package = engineDownloadUpdate, !game.isApp else { return false }
         let id = Self.installEngineNudgeID(package)
         guard !answeredNudges.contains(id) else { return false }
+        // The same thing said at launch gives way to this one, which Play is waiting on.
+        nudges.removeAll { $0.isEngineBehind }
         show(Nudge(id: id, kind: .installEngine, title: "Install the new game engine first",
-                   message: "This Alloy is made for \(package.name), with DirectX 12 and frame generation. "
+                   message: "This Alloy is made for \(package.name), and the engine installed is older (\(installedEngineName)), so fixes in this version are missing. "
                        + "\(RuntimeInstaller.megabytes(package.downloadBytes)) download; your games, saves and settings stay as they are.",
                    action: "Install Engine", gameID: game.id), inFront: true)
         return nudges.contains { $0.id == id }
+    }
+
+    /// The engine installed, by name, for the warning that it is older than this Alloy.
+    var installedEngineName: String {
+        installedPackages.values.map(\.version).max { $0.compare($1, options: .numeric) == .orderedAscending }
+            .map { "game engine \($0)" } ?? "an older game engine"
+    }
+
+    /// When Alloy opens and the website lists a newer game engine than the one installed: someone updated Alloy and
+    /// the engine stayed behind (reports of 18 December came from Alloy 3.0.2 on the 3.0.1 engine, whose fixes they
+    /// never got). Said each time Alloy opens until the engine is installed; Not Now keeps it under Messages, and the
+    /// toolbar says "Update Engine" in orange meanwhile. Play still asks (`askToInstallNewerEngine`).
+    func warnEngineIsBehind() {
+        // Asked when the website's list arrives and again when the installed engines have been read, whichever is
+        // last; once per launch, so Later holds until Alloy is opened again.
+        guard !warnedEngineBehindThisRun, runtimesScanned, let package = engineDownloadUpdate else { return }
+        let id = "engineBehind:\(package.id)"
+        guard !nudges.contains(where: { $0.id == id }) else { return }
+        warnedEngineBehindThisRun = true
+        // Later keeps it under Messages; it still comes back to the bottom of the window each time Alloy opens.
+        if messages.contains(where: { $0.id == id }) { messages.removeAll { $0.id == id }; saveMessages() }
+        show(Nudge(id: id, kind: .installEngine, title: Self.engineBehindTitle,
+                   message: Self.engineBehindMessage(engineName: "\(package.name) \(package.version)", installed: installedEngineName,
+                                                     megabytes: RuntimeInstaller.megabytes(package.downloadBytes)),
+                   action: Self.engineBehindAction))
+    }
+
+    static let engineBehindTitle = "Install the new game engine"
+    static let engineBehindAction = "Install Engine Now"
+    static func engineBehindMessage(engineName: String, installed: String, megabytes: String) -> String {
+        "Alloy \(Flake.displayVersion) is made for \(engineName). Your games still run on \(installed), "
+            + "without this update's fixes: until you install the new engine, games can crash, show a black screen or run slower. "
+            + "\(megabytes) download; your games, saves and settings stay as they are."
     }
 
     /// `inFront`: a question Play is waiting on, shown at once instead of behind the one on screen (`PromptQueue`).
@@ -201,13 +238,13 @@ extension AppModel {
         case .crashing:
             guard let game = game(nudge.gameID) else { return }
             let count = failedStarts[game.id] ?? CrashStreak.threshold
-            sendDiagnostics(for: game, note: "Sent from Alloy's suggestion after \(game.name) didn't open \(count) times in a row.",
-                            emailIfOffline: true)
+            sendDiagnostics(for: game, note: "Sent from Alloy's suggestion after \(game.name) closed with an error soon after starting, or didn't open, \(count) times in a row.",
+                            sentBy: .player, emailIfOffline: true)
         case .directX12 where nudge.turnsOffCompatibilityMode == true:
-            acceptCompatibilityModeOff(nudge.gameID)
+            acceptCompatibilityModeOff(nudge.gameID, directX12: !nudge.id.hasPrefix("leaveCompatibility:"))
         case .directX12, .tryD3DMetal:
             // The report is about the setup that ran badly, so it is made before the switch.
-            if let note = nudge.reportNote, let game = game(nudge.gameID) { sendDiagnostics(for: game, note: note) }
+            if let note = nudge.reportNote, let game = game(nudge.gameID) { sendDiagnostics(for: game, note: note, sentBy: .player) }
             if let note = nudge.followUpNote, let game = game(nudge.gameID) { tellFlake(about: game, note) }
             acceptDirectX12(nudge.gameID)
         case .videoMemory:
@@ -325,6 +362,20 @@ extension AppModel {
         save(g)
     }
 
+    func setFullResolution(_ on: Bool, for game: Game) {
+        guard on != game.graphics.fullResolution else { return }
+        var g = game
+        g.graphics.fullResolution = on
+        save(g)
+    }
+
+    func setFrameQueue(_ queue: FrameQueue, for game: Game) {
+        guard queue != game.graphics.frameQueue else { return }
+        var g = game
+        g.graphics.frameQueue = queue
+        save(g)
+    }
+
     /// A short line that goes away by itself.
     func showDone(_ title: String, _ message: String) {
         let nudge = Nudge(id: "done:\(UUID().uuidString)", kind: .done, title: title, message: message, action: "")
@@ -365,6 +416,7 @@ extension AppModel {
         pruneMessages()
         moveEveryEnvironmentOffOldEngine()
         askForNewEngine()
+        warnEngineIsBehind()
         offerToRemoveOldEngines()
     }
 
@@ -628,21 +680,62 @@ extension AppModel {
     func supportReport(for game: Game, note: String) -> SupportReport {
         let runtime = runtime(for: game)
         let prefix = prefix(game.prefixID)
+        // The run's log lives in memory. After Alloy was reopened it is gone, and a question about an earlier game
+        // answered then sent a report with "Log (last 0 lines)" and no findings (17 Dec): the last run's saved log
+        // is read instead, and says so.
+        var log = fullLog(for: game.id)
+        var found = reportFindings(for: game)
+        if log.isEmpty, let saved = AdvancedDiagnostics.recentLogs(in: logsDirectory, gameName: game.name, files: 1, bytesEach: 200_000).first,
+           !saved.text.isEmpty {
+            // At the end: a report keeps the log's last lines, so a note at the top would be cut off.
+            log = saved.text + "\n[Alloy] Alloy was reopened since this game last ran: the lines above are the saved log of that run (\(saved.name))."
+            if findings[game.id] == nil {
+                let fromLog = DiagnosticService.analyze(log: saved.text, exitState: nil, requestedGraphics: game.graphics.backend)
+                for finding in fromLog where !found.contains(where: { $0.id == finding.id }) { found.append(finding) }
+            }
+        }
+        // A game a store starts keeps its log beside its own program, not the store's (Deep Rock Galactic's
+        // FSD/Saved/Logs was never attached).
+        let ownProgram = GameScanCache.scanned(game, in: prefix)?.executableURL ?? game.executableURL
+        let gameLog = GameOwnLog.find(executable: ownProgram, prefix: prefix?.path, since: game.lastPlayed, gameName: game.name)
+            ?? (ownProgram == game.executableURL ? nil
+                : GameOwnLog.find(executable: game.executableURL, prefix: prefix?.path, since: game.lastPlayed, gameName: game.name))
+        if let gameLog, !found.contains(where: { $0.subject == "unrealcrash" || $0.subject == "gamelog-crash" }),
+           let crash = DiagnosticReport.crashInGameLog(gameLog.lines, gameName: game.name) {
+            found.insert(crash, at: 0)
+        }
+        if let gameLog, let black = UnityGame.sharedHandleFinding(gameLog.lines, gameName: game.name),
+           !found.contains(where: { $0.id == black.id }) {
+            found.insert(black, at: 0)
+        }
         let report = DiagnosticReport(game: game, runtime: runtime, prefix: prefix, state: states[game.id],
-                                      findings: reportFindings(for: game),
-                                      log: fullLog(for: game.id))
-        let gameLog = GameOwnLog.find(executable: game.executableURL, prefix: prefix?.path, since: game.lastPlayed)
+                                      findings: found,
+                                      log: log)
         var extra: [String: String] = [:]
         if let stuck = FreezeCapture.stuckThreads(inLog: (logs[game.id] ?? []).map(\.text)) {
             extra["Where the game was stuck (thread backtraces)"] = "```\n\(stuck)\n```"
         }
-        let body = SupportReport.compose(report: report, alloyVersion: Flake.displayVersion, traits: traits[game.id] ?? scans.saved(for: game),
+        if SteamUpdaterLog.belongsInReport(executable: game.executableURL, arguments: game.arguments, log: log),
+           let steam = SteamUpdaterLog.tail(steamFolder: game.executableURL.deletingLastPathComponent(), since: game.lastPlayed) {
+            extra[SteamUpdaterLog.sectionTitle] = "```\n\(steam.joined(separator: "\n"))\n```"
+        }
+        if let connection = SteamConnectionLog.tail(steamFolder: game.executableURL.deletingLastPathComponent(), executable: game.executableURL,
+                                                    arguments: game.arguments, since: game.lastPlayed) {
+            extra[SteamConnectionLog.sectionTitle] = "```\n\(connection.joined(separator: "\n"))\n```"
+        }
+        let body = SupportReport.compose(report: report, alloyVersion: Flake.versionWithBuild, traits: traits[game.id] ?? scans.saved(for: game),
                                          runtime: runtime, prefix: prefix, graphics: game.graphics, gameLog: gameLog, extra: extra)
         return SupportReport(game: game.name, alloyVersion: Flake.displayVersion, note: note, body: body)
     }
 
-    func sendDiagnostics(for game: Game, note: String, emailIfOffline: Bool = false, checkedRun: Bool = false) {
+    /// `into`: a conversation the report belongs in (`SupportThread.ref`): Flake asked for it there. It is then noted
+    /// in that conversation and starts no new one.
+    /// `sentBy`: whether Alloy sent it by itself (after the player said a game ran badly, after a checked test run, after
+    /// the run the player agreed to on a card) or the player clicked to send it now. The admin page filters by it.
+    func sendDiagnostics(for game: Game, note: String, sentBy: FeedbackSender, emailIfOffline: Bool = false, checkedRun: Bool = false, into: String? = nil,
+                         done: ((Bool) -> Void)? = nil) {
         let key = SupportReplies.newKey()
+        let conversation = thread(into)
         diagnosticsSent[game.id] = .sending
         let advanced = settings.sendAdvancedDiagnostics
         Task { [weak self] in
@@ -650,13 +743,23 @@ extension AppModel {
             // With "Send advanced diagnostics" on, everything `AdvancedDiagnostics` adds goes with it.
             var report = advanced ? await self.advancedSupportReport(for: game, note: note, checkedRun: checkedRun)
                                   : self.supportReport(for: game, note: note)
-            report.replyKey = key
+            report.sentBy = sentBy
+            if let conversation { report.thread = SupportReport.Into(conversation) } else { report.replyKey = key }
             do {
                 let receipt = try await report.send(to: SupportReport.endpoint(from: FeedbackClient.builtInEndpoint))
-                if let id = receipt.id, receipt.replies == true { self.startConversation(id: id, key: key, game: game) }
+                if let conversation, let message = receipt.message {
+                    self.changeThread(conversation.ref) {
+                        $0.messages.append(message)
+                        $0.seenThrough = max($0.seenThrough, message.id)
+                    }
+                } else if let id = receipt.id, receipt.replies == true {
+                    self.startConversation(id: id, key: key, game: game)
+                }
                 self.diagnosticsSent[game.id] = .sent
+                done?(true)
                 if emailIfOffline { self.showDone("Thank you", "\(game.name)'s diagnostics reached Flake. If Flake replies, you'll find it under Messages.") }
             } catch {
+                done?(false)
                 if emailIfOffline { self.emailDiagnostics(for: game, note: note) }
                 self.diagnosticsSent[game.id] = .failed(error as? SupportReport.SendError == .noAddress
                     ? "This copy of Alloy has no address to send to."

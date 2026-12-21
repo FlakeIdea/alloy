@@ -156,7 +156,7 @@ import Testing
         game.environment = ["MTL_DEBUG_LAYER": "0"]
         #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: LaunchOptions(checkedRun: true)).environment["MTL_DEBUG_LAYER"] == "0")
         // Verbose logging already has both channels: they aren't added twice.
-        #expect(AdvancedDiagnostics.wineDebug(adding: LogLevel.verbose.wineDebug) == LogLevel.verbose.wineDebug)
+        #expect(AdvancedDiagnostics.wineDebug(adding: LogLevel.verbose.wineDebug) == LogLevel.verbose.wineDebug + ",+plugplay,warn+hid")
     }
 
     @Test func theSectionsOfAnAdvancedReport() {
@@ -184,10 +184,14 @@ import Testing
         #expect(TestersThanks.switchButton(1) == "Try Alloy's Engine for 1 Game")
         #expect(TestersThanks.switchButton(3) == "Try Alloy's Engine for 3 Games")
         #expect(TestersThanks.noticeBoard.absoluteString == "https://flake.co.in/#notices")
-        // What the owner asked it to say.
+        // What the owner asked it to say (3.1): thanks for staying, check your report on the notice board, switch back.
         let text = TestersThanks.paragraphs.joined(separator: " ")
-        #expect(text.contains("read every one") && text.contains("wouldn't be possible without you") && text.contains("notice board") && text.contains("Reddit"))
-        #expect(TestersThanks.trialText.contains("switch a game back"))
+        #expect(text.contains("grateful") && text.contains("notice board") && text.contains("diagnostics") && TestersThanks.title.contains("staying with Alloy"))
+        #expect(TestersThanks.trialText.contains("switch back") && TestersThanks.trialText.contains("Tick the games")
+                && TestersThanks.trialTitle.contains("switch back"))
+        // 21 Dec: games are picked one by one, and it says Alloy's engine is the one for maximum performance.
+        #expect(TestersThanks.performanceTitle == "For maximum performance, use Alloy's engine")
+        #expect(TestersThanks.noTrialText.contains("already on it") && TestersThanks.onAlloyEngine == "On Alloy's engine")
     }
 
     @Test func aGameRemembersWhereItWasBeforeTryingAlloysEngineAgain() throws {

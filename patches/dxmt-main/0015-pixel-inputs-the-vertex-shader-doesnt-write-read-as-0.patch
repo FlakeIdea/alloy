@@ -1,0 +1,188 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: a pixel shader may read an input the vertex shader doesn't write; it reads as 0 instead of the pipeline failing.
+
+Direct3D 11 draws when a pixel shader reads an input its vertex shader doesn't write: the input holds whatever is
+there, in practice 0. Metal refuses the whole pipeline ("Fragment input(s) `user(reg<n>_<c>)` mismatching vertex shader
+output type(s) or not written by vertex shader"), so whatever used that pipeline was never drawn: Arctic Drive (report
+466, after "Let's Drive"), and a game whose pixel shader reads TEXCOORD0 alone (its register 0, where the vertex
+shader has its position). A pipeline Metal refuses for this reason is tried once more with a pixel shader variant in
+which the inputs Metal names read as 0 (new converter option SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS, number 13,
+handled by the converter in winemetal). Every other pipeline is made exactly as before; the variant's name only
+changes when inputs are zeroed, so cached shaders stay valid. Shader variants are looked up under a lock now, since
+the retry asks for one from a compile thread.
+
+Tested with Tests/engine/psinputs.cpp (in the Alloy repository): before, both mismatched draws were missing (the same
+Metal errors as the reports); after, all three draw, the control with its values and the others with 0.
+
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/airconv/airconv_public.h b/src/airconv/airconv_public.h
+index 9c4b6f3..3c7a05e 100644
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -204,6 +204,8 @@ enum SM50_SHADER_COMPILATION_ARGUMENT_TYPE {
+   SM50_SHADER_PSO_TESSELLATOR = 7,
+   SM50_SHADER_ROOT_SIGNATURE = 8,
+   SM50_SHADER_ROOT_SIGNATURE2 = 9,
++  // Alloy (same number in the converter): input registers of a pixel shader that read as 0
++  SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS = 13,
+   SM50_SHADER_ARGUMENT_TYPE_MAX = 0xffffffff,
+ };
+ 
+@@ -257,6 +259,17 @@ struct SM50_SHADER_PSO_PIXEL_SHADER_DATA {
+   uint32_t pixel_formats[8];
+ };
+ 
++/**
++ * Alloy: a pixel shader's inputs (bit n: input register n) that the pipeline's vertex stage doesn't write. Direct3D
++ * gives a pixel shader such an input whatever is there (in practice 0) and draws; Metal refuses the whole pipeline
++ * ("not written by vertex shader"). These inputs are not taken from the vertex stage and read as 0.
++ */
++struct SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS_DATA {
++  void *next;
++  enum SM50_SHADER_COMPILATION_ARGUMENT_TYPE type;
++  uint32_t zero_input_reg_mask;
++};
++
+ struct SM50_IA_INPUT_ELEMENT {
+   uint32_t reg;
+   uint32_t slot;
+diff --git a/src/d3d11/d3d11_pipeline.cpp b/src/d3d11/d3d11_pipeline.cpp
+index 8ea32be..63a1757 100644
+--- a/src/d3d11/d3d11_pipeline.cpp
++++ b/src/d3d11/d3d11_pipeline.cpp
+@@ -5,6 +5,8 @@
+ #include "d3d11_shader.hpp"
+ #include "log/log.hpp"
+ #include <atomic>
++#include <cctype>
++#include <string>
+ 
+ namespace dxmt {
+ 
+@@ -35,10 +37,12 @@ public:
+     }
+ 
+     if (pDesc->PixelShader) {
+-      PixelShader = pDesc->PixelShader->get_shader(ShaderVariantPixel{
++      PixelVariant = ShaderVariantPixel{
+           pDesc->SampleMask, pDesc->BlendState->IsDualSourceBlending(),
+           depth_stencil_format == WMTPixelFormatInvalid,
+-          unorm_output_reg_mask});
++          unorm_output_reg_mask};
++      PixelShaderSource = pDesc->PixelShader;
++      PixelShader = pDesc->PixelShader->get_shader(PixelVariant);
+       ps_valid_render_targets = pDesc->PixelShader->reflection().PSValidRenderTargets;
+     } else {
+       PixelShader = nullptr;
+@@ -99,7 +103,31 @@ public:
+     state_ = device_->GetMTLDevice().newRenderPipelineState(info, err);
+ 
+     if (state_ == nullptr) {
+-      ERR("Failed to create PSO: ", err.description().getUTF8String());
++      std::string message = err.description().getUTF8String();
++      // Alloy: Direct3D draws when the pixel shader reads an input the vertex shader doesn't write (it gets whatever
++      // is there, in practice 0); Metal refuses the pipeline and names those inputs, user(reg<n>_<component>). Try
++      // once more with them reading as 0 (Arctic Drive, report 466).
++      uint32_t unwritten = 0;
++      if (PixelShader && !RetriedWithZeroInputs && message.find("not written by vertex shader") != std::string::npos) {
++        for (size_t at = message.find("user(reg"); at != std::string::npos; at = message.find("user(reg", at + 8)) {
++          unsigned reg = 0;
++          size_t digits = 0;
++          while (at + 8 + digits < message.size() && isdigit((unsigned char)message[at + 8 + digits]) && digits < 3)
++            reg = reg * 10 + (message[at + 8 + digits++] - '0');
++          if (digits && reg < 32)
++            unwritten |= 1u << reg;
++        }
++      }
++      if (unwritten) {
++        RetriedWithZeroInputs = true;
++        WARN("Pixel shader reads inputs the vertex shader doesn't write (register mask ", unwritten,
++             "); they read as 0");
++        auto variant = PixelVariant;
++        variant.zero_input_reg_mask = unwritten;
++        PixelShader = PixelShaderSource->get_shader(variant);
++        return RunThreadpoolWork();
++      }
++      ERR("Failed to create PSO: ", message);
+       return this;
+     }
+ 
+@@ -125,6 +153,9 @@ private:
+   std::atomic_bool ready_;
+   CompiledShader *VertexShader;
+   CompiledShader *PixelShader;
++  ManagedShader PixelShaderSource = nullptr;
++  ShaderVariantPixel PixelVariant{};
++  bool RetriedWithZeroInputs = false;
+   IMTLD3D11BlendState *pBlendState;
+   WMT::Reference<WMT::RenderPipelineState> state_;
+   bool RasterizationEnabled;
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index ec17d04..8b3b716 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -74,6 +74,8 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     MTL_SHADER_REFLECTION reflection_;
+     MTL_SM50_SHADER_ARGUMENT *arguments_info_buffer;
+     std::unordered_map<ShaderVariant, std::unique_ptr<CompiledShader>> variants;
++    // Alloy: a pipeline whose first try Metal refused asks for another variant from a compile thread.
++    dxmt::mutex variants_mutex;
+ 
+   public:
+     CachedSM50Shader(PipelineCache *cache, sm50_shader_t shader_transferred,
+@@ -113,6 +115,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       return arguments_info_buffer + reflection_.NumConstantBuffers;
+     };
+     virtual CompiledShader *get_shader(ShaderVariant variant) {
++      std::lock_guard<dxmt::mutex> lock(variants_mutex);
+       auto c = variants.insert({variant, nullptr});
+       if (c.second) {
+         c.first->second = std::visit(
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+index e11d16c..fd113e9 100644
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -172,6 +172,8 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+   h.update(variant.unorm_output_reg_mask);
+   h.update(variant.dual_source_blending);
+   h.update(variant.disable_depth_output);
++  if (variant.zero_input_reg_mask) // only then, so every other variant keeps its name (and cached shader)
++    h.update(variant.zero_input_reg_mask);
+   auto variant_digest = h.final();
+   std::string func_name = "ps_" + shader->sha1().string().substr(0, 8) + "_" + variant_digest.string();
+ 
+@@ -184,6 +186,13 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+     data.disable_depth_output = variant.disable_depth_output;
+     data.unorm_output_reg_mask = variant.unorm_output_reg_mask;
+     memset(data.pixel_formats, 0, sizeof(data.pixel_formats));
++    SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS_DATA zero_inputs;
++    if (variant.zero_input_reg_mask) {
++      zero_inputs.type = SM50_SHADER_PSO_PIXEL_SHADER_ZERO_INPUTS;
++      zero_inputs.next = data.next;
++      zero_inputs.zero_input_reg_mask = variant.zero_input_reg_mask;
++      data.next = &zero_inputs;
++    }
+ 
+     sm50_bitcode_t compile_result = nullptr;
+     sm50_error_t sm50_err = nullptr;
+diff --git a/src/d3d11/d3d11_shader.hpp b/src/d3d11/d3d11_shader.hpp
+index fd31bd9..151e08e 100644
+--- a/src/d3d11/d3d11_shader.hpp
++++ b/src/d3d11/d3d11_shader.hpp
+@@ -104,11 +104,14 @@ struct ShaderVariantPixel {
+   bool dual_source_blending;
+   bool disable_depth_output;
+   uint32_t unorm_output_reg_mask;
++  // Alloy: input registers the vertex stage doesn't write, read as 0 (set only after Metal refused the pipeline).
++  uint32_t zero_input_reg_mask = 0;
+   bool operator==(const this_type &rhs) const {
+     return sample_mask == rhs.sample_mask &&
+            dual_source_blending == rhs.dual_source_blending &&
+            disable_depth_output == rhs.disable_depth_output &&
+-           unorm_output_reg_mask == rhs.unorm_output_reg_mask;
++           unorm_output_reg_mask == rhs.unorm_output_reg_mask &&
++           zero_input_reg_mask == rhs.zero_input_reg_mask;
+   }
+ };
+ 

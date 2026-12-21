@@ -14,6 +14,26 @@ public enum AntiCheat {
         ("Tencent ACE", ["anticheatexpert", "ace-base.sys", "ace-base64.dll"]),
     ]
 
+    /// Easy Anti-Cheat and BattlEye have Wine support, but only on Linux, through Valve's Proton runtime, and only for
+    /// games whose developer turned it on (Elden Ring has). That runtime has no macOS version, so on a Mac they can't
+    /// start. The others need Windows' own kernel, which Wine doesn't have.
+    static let withLinuxWineSupport: Set<String> = ["Easy Anti-Cheat", "BattlEye"]
+
+    /// What a person should know about the anti-cheat found, in plain words.
+    public static func explanation(for names: [String]) -> String {
+        let list = names.joined(separator: " and ")
+        let proton = names.filter(withLinuxWineSupport.contains), kernel = names.filter { !withLinuxWineSupport.contains($0) }
+        var parts = ["This game uses \(list)."]
+        if !proton.isEmpty {
+            parts.append("\(proton.joined(separator: " and ")) can work with Wine, but only on Linux through Valve’s Proton, and only when the game’s developer allows it. There’s no version of that for a Mac, so it can’t start here, and online modes that need it won’t open.")
+        }
+        if !kernel.isEmpty {
+            parts.append("\(kernel.joined(separator: " and ")) runs inside Windows’ own system core, which Wine doesn’t have, so games that need it at start won’t run.")
+        }
+        parts.append("Offline and single-player modes often still work. Alloy does not get around anti-cheat.")
+        return parts.joined(separator: " ")
+    }
+
     /// Names of the anti-cheat systems found within five levels of the game folder. Stops after some thousand
     /// entries so a huge folder stays quick.
     public static func detect(in folder: URL, fileManager: FileManager = .default) -> [String] {

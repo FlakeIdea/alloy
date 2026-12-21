@@ -1,0 +1,66 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winemac: Dock icons in the shape of macOS app icons.
+
+CrossOver puts a Windows icon that does not fill its square on a rounded square, using a mask picture from
+its own app bundle. Alloy has no such picture, so every icon reached the Dock as drawn (Steam: a circle). Without the
+picture the mask is now drawn in code: the macOS icon shape (a superellipse close to its continuous corners), near-black like Alloy's own icons.
+
+--- a/dlls/winemac.drv/cocoa_icon_utils.m	2026-12-20 18:10:23
++++ b/dlls/winemac.drv/cocoa_icon_utils.m	2026-12-20 18:18:42
+@@ -21,6 +21,7 @@
+ /* CW Hack 25964 */
+ 
+ #include "config.h"
++#include <math.h>
+ #import "cocoa_icon_utils.h"
+ 
+ #pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+@@ -83,15 +84,41 @@
+ 
+     dispatch_once(&onceToken, ^{
+         const char *cx_root = getenv("CX_ROOT");
+-        if (!cx_root || !cx_root[0])
+-            return;
++        if (cx_root && cx_root[0])
++        {
++            NSURL *url = [NSURL fileURLWithFileSystemRepresentation:cx_root isDirectory:YES relativeToURL:nil];
++            url = [[url URLByDeletingLastPathComponent] URLByDeletingLastPathComponent];
++            url = [url URLByAppendingPathComponent:@"Resources" isDirectory:YES];
++            url = [url URLByAppendingPathComponent:@"app-icon-roundrect-mask.png"];
+ 
+-        NSURL *url = [NSURL fileURLWithFileSystemRepresentation:cx_root isDirectory:YES relativeToURL:nil];
+-        url = [[url URLByDeletingLastPathComponent] URLByDeletingLastPathComponent];
+-        url = [url URLByAppendingPathComponent:@"Resources" isDirectory:YES];
+-        url = [url URLByAppendingPathComponent:@"app-icon-roundrect-mask.png"];
++            image = [[NSImage alloc] initWithContentsOfURL:url];
++        }
+ 
+-        image = [[NSImage alloc] initWithContentsOfURL:url];
++        /* Alloy: without CrossOver's mask picture every Dock icon was left as the program drew it (Steam's round
++           logo showed as a circle). Draw the same mask here: the macOS app icon shape, 824x824 at (100, 100) in a
++           1024 canvas, near-black like Alloy's own icons (white looked out of place in the Dock). Its outline is a superellipse (|x|^5 + |y|^5 = 1), which follows the continuous
++           corners of macOS icons closely. */
++        if (!image)
++        {
++            static const int points = 720;
++            const double centre = 512, half = 412, n = 5.0;
++            NSBezierPath *path = [NSBezierPath bezierPath];
++            for (int i = 0; i < points; i++)
++            {
++                double t = 2 * M_PI * i / points, c = cos(t), s = sin(t);
++                double x = centre + half * copysign(pow(fabs(c), 2 / n), c);
++                double y = centre + half * copysign(pow(fabs(s), 2 / n), s);
++                if (i == 0) [path moveToPoint:NSMakePoint(x, y)];
++                else [path lineToPoint:NSMakePoint(x, y)];
++            }
++            [path closePath];
++
++            image = [[NSImage alloc] initWithSize:NSMakeSize(1024, 1024)];
++            [image lockFocusFlipped:NO];
++            [[NSColor colorWithWhite:0.08 alpha:1] setFill];
++            [path fill];
++            [image unlockFocus];
++        }
+     });
+ 
+     return image;

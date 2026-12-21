@@ -3,7 +3,20 @@
 # from the GStreamer 1.24 and GLib 2.78 sources in CrossOver's source release. Only the plugins CrossOver ships are
 # built; H.264/HEVC and AAC decoding use Apple's VideoToolbox and AudioToolbox (the applemedia plugin).
 #
-# One decoder is added to that set: Windows Media Audio 1 and 2 (the sound of xWMA files in XAudio2 games, and of
+# WebM is added to that set (games play .webm videos through Media Foundation): GStreamer's own Matroska demuxer,
+# FFmpeg's VP8, VP9 and Opus decoders, and GStreamer's Vorbis decoder (gst-libav leaves FFmpeg's out on purpose) with
+# libvorbis 1.3.7 and libogg 1.3.5, which GStreamer's release pins by checksum and meson fetches from xiph.org
+# (BSD licence, 1.6 MB together). All four are royalty-free formats.
+#
+# Windows Media and MPEG-1 videos are added too (20 Dec reports: "Missing decoder: Advanced Streaming Format (ASF)" and
+# "MPEG-1 System Stream"; Devil May Cry 5 crashed after its movie failed to open): GStreamer's ASF reader (asfdemux,
+# the one plugin taken from gst-plugins-ugly, LGPL) and MPEG program stream reader (mpegdemux), with FFmpeg's WMV 7,
+# 8 and 9, VC-1, WMA Pro, MPEG-1/MPEG-2 video (gst-libav plays MPEG-1 with FFmpeg's MPEG-2 decoder and leaves the
+# MPEG-1 one out) and MP2 audio decoders. All of it is LGPL code. MPEG-1, MPEG-2 and MP2 are out
+# of patent. WMV 9 / VC-1 is a patented format whose pool is winding down; FFmpeg's decoder is what Linux Wine builds
+# ship. The project owner chose to include it (20 Dec 2026).
+#
+# One more decoder is added: Windows Media Audio 1 and 2 (the sound of xWMA files in XAudio2 games, and of
 # .wma files). macOS has no decoder for it and GStreamer's only one is FFmpeg's, through gst-libav (in the
 # release's GStreamer sources). FFmpeg is built LGPL-only (no --enable-gpl, no --enable-nonfree) with every component
 # off except those two decoders, as shared libraries beside GStreamer's. FFmpeg's source is not in CrossOver's
@@ -44,7 +57,7 @@ export PATH="$venv/bin:/usr/bin:/bin:/usr/sbin:/sbin" MACOSX_DEPLOYMENT_TARGET=1
 # Python.org builds do not use the macOS keychain; meson's downloads still verify certificates, against this bundle.
 [ -f /etc/ssl/cert.pem ] && export SSL_CERT_FILE=/etc/ssl/cert.pem
 
-# FFmpeg: only the WMA 1 and 2 decoders. The prefix is a made-up neutral one (FFmpeg keeps its configure line in the
+# FFmpeg: only the WMA 1 and 2 decoders and WebM's VP8, VP9 and Opus (Opus needs libswresample). The prefix is a made-up neutral one (FFmpeg keeps its configure line in the
 # libraries); the files are taken from the DESTDIR copy.
 ffmpeg_version=6.1.7
 ffmpeg_sha=bda602e66efa78163a8c6d3280b984f75e680d6fe4d521761fa8d72c816e2e08
@@ -58,13 +71,17 @@ fi
     { echo "$ffmpeg_txz does not match the expected checksum" >&2; exit 1; }
 rm -rf "$ffsrc" "$ffout"; mkdir -p "$ffsrc"
 tar -xJf "$ffmpeg_txz" -C "$ffsrc" --strip-components 1
-echo "Building FFmpeg's WMA decoders (log: $work/ffmpeg.log)"
+echo "Building FFmpeg's WMA, WMV, MPEG-1 and WebM decoders (log: $work/ffmpeg.log)"
 (
     cd "$ffsrc"
     arch -x86_64 ./configure --prefix=/ffmpeg --install-name-dir=@rpath --disable-everything --disable-autodetect \
         --disable-programs --disable-doc --disable-network --disable-debug --disable-static --enable-shared \
-        --disable-x86asm --disable-avdevice --disable-swscale --disable-swresample --disable-postproc \
+        --disable-x86asm --disable-avdevice --disable-swscale --disable-postproc \
         --enable-decoder=wmav1 --enable-decoder=wmav2 \
+        --enable-decoder=vp8 --enable-decoder=vp9 --enable-decoder=opus \
+        --enable-decoder=wmv1 --enable-decoder=wmv2 --enable-decoder=wmv3 --enable-decoder=vc1 --enable-decoder=wmapro \
+        --enable-decoder=mpeg1video --enable-decoder=mpeg2video --enable-decoder=mp2 --enable-decoder=mp2float \
+        --enable-parser=vc1 --enable-parser=mpegvideo --enable-parser=mpegaudio \
         --extra-cflags=-mmacosx-version-min=11.0 --extra-ldflags='-mmacosx-version-min=11.0 -Wl,-rpath,@loader_path'
     # The licence FFmpeg's configure worked out for this set of options. Anything else must not be built.
     grep -qx '#define FFMPEG_LICENSE "LGPL version 2.1 or later"' config.h ||
@@ -91,6 +108,10 @@ cp -R "$ffout/ffmpeg/include" "$ffsub/include"
         fflibs+=("$ffsub/lib/lib$l.${ver%%.*}.dylib")
         echo "lib${l}_dep = declare_dependency(include_directories: inc, link_args: ['-L' + libdir, '-l$l'], version: '$ver')"
     done
+    # libavcodec's Opus decoder uses libswresample; gst-libav itself does not link it.
+    ver="$(sed -n 's/^Version: //p' "$ffout/ffmpeg/lib/pkgconfig/libswresample.pc")"
+    cp -L "$ffout/ffmpeg/lib/libswresample.${ver%%.*}.dylib" "$ffsub/lib/"
+    fflibs+=("$ffsub/lib/libswresample.${ver%%.*}.dylib")
 } > "$ffsub/meson.build"
 rm -rf "$tree/subprojects/glib"; cp -R "$src/glib" "$tree/subprojects/glib"
 # Use the release's GLib as it is (the monorepo's wrap would download 2.78.3), and GLib's proxy-libintl wrap: the
@@ -106,10 +127,10 @@ EOF
 cp "$src/glib/subprojects/proxy-libintl.wrap" "$tree/subprojects/proxy-libintl.wrap"
 # The release has gvdb as an empty submodule folder; without it meson fetches the pinned revision.
 rmdir "$tree/subprojects/glib/subprojects/gvdb" 2>/dev/null || true
-# On a poor connection the small sources meson fetches (libffi, pcre2, proxy-libintl, gvdb) can come from an earlier
+# On a poor connection the small sources meson fetches (libffi, pcre2, proxy-libintl, gvdb, gl-headers) can come from an earlier
 # build's tree instead: ALLOY_GST_SEED=<that build's gst-src folder>. They are the same pinned versions.
 if [ -n "${ALLOY_GST_SEED:-}" ]; then
-    for d in gvdb libffi pcre2-10.42 proxy-libintl packagecache; do
+    for d in gvdb libffi pcre2-10.42 proxy-libintl packagecache gl-headers; do
         if [ -d "$ALLOY_GST_SEED/subprojects/$d" ] && [ ! -e "$tree/subprojects/$d" ]; then
             cp -R "$ALLOY_GST_SEED/subprojects/$d" "$tree/subprojects/$d"
         fi
@@ -122,7 +143,7 @@ arch -x86_64 meson setup "$build" --prefix="$install" --libdir=lib --buildtype=r
   -Ddefault_library=shared -Dauto_features=disabled \
   "-Dc_link_args=['-Wl,-rpath,@loader_path','-Wl,-rpath,@loader_path/..']" \
   "-Dobjc_link_args=['-Wl,-rpath,@loader_path','-Wl,-rpath,@loader_path/..']" \
-  -Dbase=enabled -Dgood=enabled -Dbad=enabled -Dugly=disabled -Dlibav=enabled -Ddevtools=disabled -Dges=disabled \
+  -Dbase=enabled -Dgood=enabled -Dbad=enabled -Dugly=enabled -Dgst-plugins-ugly:asfdemux=enabled -Dlibav=enabled -Ddevtools=disabled -Dges=disabled \
   -Drtsp_server=disabled -Drs=disabled -Dgst-examples=disabled -Dpython=disabled -Dtls=disabled -Dlibnice=disabled \
   -Dgpl=disabled -Dtests=disabled -Dtools=disabled -Dexamples=disabled -Dintrospection=disabled -Dnls=disabled \
   -Dorc=disabled -Ddoc=disabled -Dgtk_doc=disabled -Dqt5=disabled -Dqt6=disabled -Dwebrtc=disabled \
@@ -132,13 +153,14 @@ arch -x86_64 meson setup "$build" --prefix="$install" --libdir=lib --buildtype=r
   -Dgstreamer:bash-completion=disabled -Dgstreamer:coretracers=disabled -Dgstreamer:registry=true \
   -Dgst-plugins-base:app=enabled -Dgst-plugins-base:audioconvert=enabled -Dgst-plugins-base:audioresample=enabled \
   -Dgst-plugins-base:playback=enabled -Dgst-plugins-base:typefind=enabled -Dgst-plugins-base:videoconvertscale=enabled \
-  -Dgst-plugins-base:pbtypes=enabled -Dgst-plugins-base:volume=enabled \
+  -Dgst-plugins-base:pbtypes=enabled -Dgst-plugins-base:volume=enabled -Dgst-plugins-base:vorbis=enabled \
   -Dgst-plugins-base:gl=enabled "-Dgst-plugins-base:gl_api=['opengl']" "-Dgst-plugins-base:gl_platform=['cgl']" \
   "-Dgst-plugins-base:gl_winsys=['cocoa']" \
   -Dgst-plugins-good:isomp4=enabled -Dgst-plugins-good:audioparsers=enabled -Dgst-plugins-good:wavparse=enabled \
   -Dgst-plugins-good:id3demux=enabled -Dgst-plugins-good:avi=enabled -Dgst-plugins-good:deinterlace=enabled \
-  -Dgst-plugins-good:videofilter=enabled \
+  -Dgst-plugins-good:videofilter=enabled -Dgst-plugins-good:matroska=enabled \
   -Dgst-plugins-bad:applemedia=enabled -Dgst-plugins-bad:gl=enabled -Dgst-plugins-bad:videoparsers=enabled \
+  -Dgst-plugins-bad:mpegdemux=enabled \
   > "$work/setup.log" 2>&1 || { tail -30 "$work/setup.log"; exit 1; }
 
 echo "Building GStreamer (log: $work/build.log)"
@@ -150,7 +172,14 @@ cp "${fflibs[@]}" "$install/lib/"
 mkdir -p "$install/share/licenses/ffmpeg" "$install/share/licenses/gst-libav"
 cp "$ffsrc/COPYING.LGPLv2.1" "$ffsrc/LICENSE.md" "$install/share/licenses/ffmpeg/"
 cp "$tree/subprojects/gst-libav/COPYING" "$install/share/licenses/gst-libav/"
+mkdir -p "$install/share/licenses/gst-plugins-ugly"
+cp "$tree/subprojects/gst-plugins-ugly/COPYING" "$install/share/licenses/gst-plugins-ugly/"
+mkdir -p "$install/share/licenses/libvorbis" "$install/share/licenses/libogg"
+cp "$tree"/subprojects/libvorbis-*/COPYING "$install/share/licenses/libvorbis/"
+cp "$tree"/subprojects/libogg-*/COPYING "$install/share/licenses/libogg/"
 [ -f "$install/lib/gstreamer-1.0/libgstlibav.dylib" ] || { echo "The WMA decoder plugin was not built" >&2; exit 1; }
+[ -f "$install/lib/gstreamer-1.0/libgstmatroska.dylib" ] || { echo "The WebM (Matroska) plugin was not built" >&2; exit 1; }
+[ -f "$install/lib/gstreamer-1.0/libgstvorbis.dylib" ] || { echo "The Vorbis plugin was not built" >&2; exit 1; }
 
 # meson records absolute install names; make every library find the others next to it (or one folder up, for plugins).
 for f in "$install"/lib/*.dylib(.N) "$install"/lib/gstreamer-1.0/*.dylib(.N); do

@@ -56,6 +56,8 @@ public struct LaunchOptions: Sendable {
     public var logLevel: LogLevel
     /// Refresh rate of the main display, for `FrameRateCap.displayMaximum`.
     public var displayRefreshRate: Int
+    /// The largest display's pixels (`DisplayInfo.largestPixelSize`): the engine's upscaling stops there.
+    public var largestDisplayPixels: DisplayInfo.PixelSize? = DisplayInfo.largestPixelSize()
     /// Load the Metal performance HUD in every game, so the metrics shortcut can show it (`MetricsHUD`).
     public var loadMetricsHUD: Bool
     /// Alloy's folder for this game's DXMT shaders (`ShaderCache`), used unless the game sets its own path.
@@ -72,6 +74,10 @@ public struct LaunchOptions: Sendable {
     /// Whether the game ships NVIDIA DLSS (`DLSSUsage`); nil when Alloy hasn't looked. Only such a game is told it has
     /// an NVIDIA GPU: games without DLSS then take NVIDIA-only paths (NVAPI calls, vendor checks) that crash on a Mac.
     public var gameShipsDLSS: Bool?
+    /// The game's own program when the entry starts it through a store (the entry's program is then the store's,
+    /// `GameScanCache.scanned`); nil when it is the entry's program or isn't known. Rules that go by a game's program
+    /// name (`ReportedGraphicsCard`) use it.
+    public var gameProgram: URL?
     /// Whether this macOS has what the engine's own Direct3D 12 needs (`DirectX12OnAlloy`).
     public var directX12OnEngine: Bool = DirectX12OnAlloy.systemAllows()
     /// A test run the person asked for with advanced diagnostics on: Apple's graphics checks and extra error logging

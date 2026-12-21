@@ -67,8 +67,9 @@ ALLOY_WINE_WORK=/tmp/alloy-build/patch scripts/patch-wine-runtime.sh <crossover-
 
 ## 2. Package the engine
 
-The package must carry the licence texts of everything in it. DXMT's release download has none, so its MIT `LICENSE`
-is kept in this repository as `licenses-extra/dxmt/LICENSE`. Then:
+The package must carry the licence texts of everything in it. DXMT's build output has none, so its `LICENSE`
+(LGPL-2.1 or later), `COPYING.LIB` and `LICENSE.OLD` (the MIT terms of its older parts) are kept in this repository in
+`licenses-extra/dxmt/`. Then:
 
 ```bash
 ALLOY_SOURCES_TARBALL=<crossover-sources-26.3.0.tar.gz> \
@@ -166,6 +167,13 @@ State plainly:
 - **SHA-256** of both files.
 - **Terms and guide:** link to (or copy) [TERMS.md](TERMS.md) and [GRAPHICS-GUIDE.md](GRAPHICS-GUIDE.md).
 
+## 6. Homebrew (optional)
+
+[packaging/homebrew/Casks/alloy.rb](../packaging/homebrew/Casks/alloy.rb) is a cask for a tap of Alloy's own (Homebrew's
+main cask list takes only notarized apps). To offer it, publish a public repository named `homebrew-alloy` with the file
+at `Casks/alloy.rb`; people then run `brew install --cask flakeidea/alloy/alloy`. On each release, copy `version` and
+`sha256` from `latest.json`. Alloy updates itself, so the cask says `auto_updates true`.
+
 ## Licences you must follow when you publish the engine
 
 The engine package contains LGPL software, so offering it for download has conditions. See [DEPENDENCIES.md](DEPENDENCIES.md)
@@ -177,7 +185,7 @@ for the full table.
   repository, the build scripts, and FFmpeg's release archive `ffmpeg-6.1.7.tar.xz` (it is not in CodeWeavers' release;
   `scripts/build-gstreamer.sh` holds the options it is built with). FFmpeg and the other libraries stay separate
   `.dylib` files, so anyone can replace them with their own build.
-- **DXMT (MIT), libffi (MIT), pcre2 (BSD), FreeType (FreeType licence), vkd3d (LGPL):** their notices are in `licenses/`.
+- **DXMT (LGPL-2.1 or later, older parts MIT), libffi (MIT), pcre2 (BSD), FreeType (FreeType licence), vkd3d (LGPL):** their notices are in `licenses/`.
 - **MoltenVK (Apache-2.0):** its licence is in `licenses/`.
 - **Visual C++ runtime and Wine Mono** are not in the package. Alloy downloads them per game from Microsoft and WineHQ
   and checks their checksums.

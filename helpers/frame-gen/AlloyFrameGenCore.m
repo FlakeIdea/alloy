@@ -79,6 +79,7 @@
 #import <objc/message.h>
 #include <stdatomic.h>
 #include <os/lock.h>
+#include <notify.h>
 #include <math.h>
 
 #ifdef ALLOY_FG_DEBUG
@@ -1941,10 +1942,49 @@ __attribute__((visibility("default"))) void AlloyFG_HUDLabel(const char *name) {
     hudNameTimer = timer;  // lives as long as the process
 }
 
+// Whether the HUD shows now: the HUD service's own state, which Alloy's shortcut (⌥⌘M) and the HUD's menu item flip
+// while the game runs. Without that property, as the game started: hidden with MTL_HUD_HIDDEN=1.
+static BOOL hudShownNow(void) {
+    id hud = hudService();
+    SEL enabled = sel_registerName("enabled");
+    if (hud != nil && [hud respondsToSelector:enabled]) return ((BOOL (*)(id, SEL))objc_msgSend)(hud, enabled);
+    const char *hidden = getenv("MTL_HUD_HIDDEN");
+    return !(hidden && strcmp(hidden, "1") == 0);
+}
+
+// Game layers whose HUD mode we have set by name (main thread). A mode set by name outlasts the HUD's own toggle, so
+// each later press of the shortcut is passed on to them, a moment after the HUD service has flipped its state.
+static NSHashTable<FGLayerState *> *hudNamedStates;
+static void followHUDToggle(FGLayerState *state) {
+    static int token;
+    if (hudNamedStates == nil) {
+        hudNamedStates = [NSHashTable weakObjectsHashTable];
+        notify_register_dispatch("com.apple.metal.hud.notify.ToggleEnabled", &token, dispatch_get_main_queue(), ^(int t) {
+            (void)t;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{
+                NSString *mode = hudShownNow() ? @"default" : @"disabled";
+                for (FGLayerState *s in hudNamedStates.allObjects) {
+                    CALayer *game = s.gameLayer;
+                    if (s.gameHUDOff || ![game isKindOfClass:[CAMetalLayer class]]) continue;  // ours up: it follows by itself
+                    CAMetalLayer *g = (CAMetalLayer *)game;
+                    if ([g.developerHUDProperties[@"mode"] isEqual:mode]) continue;
+                    NSMutableDictionary *props = [NSMutableDictionary dictionaryWithDictionary:g.developerHUDProperties ?: @{}];
+                    props[@"mode"] = mode;
+                    g.developerHUDProperties = props;
+                }
+            });
+        });
+    }
+    [hudNamedStates addObject:state];
+}
+
 // One HUD only, on the layer that is seen (see gameHUDOff), with the full panel on ours too. Main thread, with the
-// layer going in or out.
+// layer going in or out. Only in a game that has the HUD (MTL_HUD_ENABLED): elsewhere there is nothing to move, and
+// asking for it by name could show a HUD the player never turned on.
 static void hudOnOursOnly(FGLayerState *state, CALayer *game, BOOL ours) {
     if (![game isKindOfClass:[CAMetalLayer class]]) return;
+    const char *loaded = getenv("MTL_HUD_ENABLED");
+    if (!(loaded && strcmp(loaded, "1") == 0)) return;
     CAMetalLayer *g = (CAMetalLayer *)game;
     if (ours) hudFullPanelOnEveryLayer();
     if (ours && !state.gameHUDOff) {
@@ -1952,19 +1992,15 @@ static void hudOnOursOnly(FGLayerState *state, CALayer *game, BOOL ours) {
         g.developerHUDProperties = @{@"mode": @"disabled"};
         state.gameHUDOff = YES;
     } else if (!ours && state.gameHUDOff) {
-        // A HUD turned on by MTL_HUD_ENABLED leaves the layer's properties empty, and putting empty ones back after
-        // "disabled" left it off for good: the HUD was gone once our layer had come and gone (Hello Neighbor, after
-        // its first level loaded). It is asked to show again by name, unless it was loaded hidden (MTL_HUD_HIDDEN).
-        NSDictionary *back = state.gameHUDProperties;
-        if (back[@"mode"] == nil) {
-            const char *hidden = getenv("MTL_HUD_HIDDEN");
-            NSMutableDictionary *shown = [NSMutableDictionary dictionaryWithDictionary:back ?: @{}];
-            shown[@"mode"] = hidden && strcmp(hidden, "1") == 0 ? @"disabled" : @"default";
-            back = shown;
-        }
+        // Put back as the HUD is now, by name: empty properties after "disabled" left it off for good (Hello Neighbor,
+        // 16 Dec), and the way the game started is not enough either: a HUD loaded hidden and then shown with the
+        // shortcut was hidden again once our layer had come and gone (Hello Neighbor, 19 Dec).
+        NSMutableDictionary *back = [NSMutableDictionary dictionaryWithDictionary:state.gameHUDProperties ?: @{}];
+        back[@"mode"] = hudShownNow() ? @"default" : @"disabled";
         g.developerHUDProperties = back;
         state.gameHUDProperties = nil;
         state.gameHUDOff = NO;
+        followHUDToggle(state);
     }
 }
 

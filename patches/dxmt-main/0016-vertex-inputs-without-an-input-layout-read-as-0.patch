@@ -1,0 +1,46 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: a vertex shader with inputs draws when no input layout is bound; the inputs read as 0.
+
+With no input layout bound, a vertex shader's inputs became Metal vertex attributes, and Metal refuses a pipeline
+whose vertex function has attributes but no vertex descriptor ("Vertex function has input attributes but no vertex
+descriptor was set"), so nothing was drawn with it. Direct3D draws, the inputs the layout doesn't give holding
+whatever is there (in practice 0). Such a vertex shader is now compiled with an empty input layout, and the converter
+(D3D12 tree, winemetal.so) reads every input a layout doesn't provide as 0 (it was left undefined). The variant's
+name changes for this case only, so a shader cached from before isn't used again.
+
+Seen in Risk of Rain 2's log (8 pipelines at start, on Alloy 3.0.2 and before). Tested with Tests/engine/psinputs.cpp
+(in the Alloy repository), case "input, no input layout": not drawn before (the same Metal error), drawn after.
+
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+index fd113e9..4395978 100644
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -126,6 +126,8 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+   h.update(variant.rasterization_disabled);
+   if (variant.input_layout_handle)
+     h.update(variant.input_layout_handle->sha1());
++  else
++    h.update(uint32_t(0xa1107)); // Alloy: compiled with an empty input layout now (below); not the old cached one
+   auto variant_digest = h.final();
+   std::string func_name = "vs_" + shader->sha1().string().substr(0, 8) + "_" + variant_digest.string();
+ 
+@@ -144,6 +146,17 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+       data_ia_layout
+           .num_elements = variant.input_layout_handle->input_layout_element(
+           (MTL_SHADER_INPUT_LAYOUT_ELEMENT_DESC **)&data_ia_layout.elements);
++    } else {
++      // Alloy: no input layout bound. Direct3D still draws (inputs the layout doesn't give read as 0); without a
++      // layout the converter made Metal vertex attributes, and Metal refuses those without a vertex descriptor
++      // ("Vertex function has input attributes but no vertex descriptor was set"). An empty layout instead.
++      data_gs_passthrough.next = &data_ia_layout;
++      data_ia_layout.type = SM50_SHADER_IA_INPUT_LAYOUT;
++      data_ia_layout.next = common;
++      data_ia_layout.index_buffer_format = SM50_INDEX_BUFFER_FORMAT_NONE;
++      data_ia_layout.slot_mask = 0;
++      data_ia_layout.num_elements = 0;
++      data_ia_layout.elements = nullptr;
+     }
+ 
+     sm50_bitcode_t compile_result = nullptr;

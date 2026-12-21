@@ -249,6 +249,7 @@ import Testing
     @Test func frameRateCapUsesEachLimiter() throws {
         let dir = TempDir()
         var game = makeGame(in: dir)
+        game.graphics.graphicsCard = .apple   // this test reads the other engine settings; the card has its own test
         let prefix = makeInitializedPrefix(in: dir)
         dir.write("Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-windows/winemetal.dll", Data())
         dir.write("Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-unix/winemetal.so", Data())
@@ -266,7 +267,9 @@ import Testing
         game.graphics.backend = .d3dMetal
         #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment["D3DM_MAX_FPS"] == nil)
         game.graphics.frameRateCap = .fixed(60)
-        #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment["D3DM_MAX_FPS"] == "60")
+        let d3dm = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120)
+        #expect(d3dm.environment["D3DM_MAX_FPS"] == "60")
+        #expect(d3dm.environment["ALLOY_ENGINE_METAL_CACHE"] == nil)   // D3DMetal keeps its own cache
         game.graphics.frameRateCap = .off
         game.graphics.backend = .dxmt
         #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment["DXMT_CONFIG"] == nil)
@@ -274,6 +277,7 @@ import Testing
         game.graphics.backend = .wined3dOpenGL
         let gl = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120)
         #expect(gl.environment["DXMT_CONFIG"] == nil && gl.environment["DXVK_FRAME_RATE"] == nil)
+        #expect(gl.environment["ALLOY_ENGINE_METAL_CACHE"] == nil)
         #expect(FrameRateCap.displayMaximum.limit(displayRefreshRate: 120) == 120)
         #expect(FrameRateCap.off.limit(displayRefreshRate: 120) == nil)
         #expect(FrameRateCap.fixed(60).limit(displayRefreshRate: 120) == 60)
@@ -283,11 +287,13 @@ import Testing
     @Test func metalFXSpatialUpscalingOnlyOnDXMT() throws {
         let dir = TempDir()
         var game = makeGame(in: dir)
+        game.graphics.graphicsCard = .apple   // this test reads the other engine settings; the card has its own test
         let prefix = makeInitializedPrefix(in: dir)
         dir.write("Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-windows/winemetal.dll", Data())
         dir.write("Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-unix/winemetal.so", Data())
         let runtime = makeFakeRuntime(in: dir, moltenVK: true, d3dMetal: true)
-        let at120 = LaunchOptions(displayRefreshRate: 120)
+        var at120 = LaunchOptions(displayRefreshRate: 120)
+        at120.largestDisplayPixels = nil
         #expect(backend.capabilities(of: runtime).metalFXSpatialUpscaling == [.dxmt])
         #expect(backend.capabilities(of: makeFakeRuntime(in: TempDir())).metalFXSpatialUpscaling.isEmpty)
         game.graphics.backend = .dxmt
@@ -301,6 +307,11 @@ import Testing
         game.graphics.metalFXSpatialFactor = 2
         env = try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment
         #expect(env["DXMT_CONFIG"] == "d3d11.metalSpatialUpscaleFactor=2")
+        // The largest display's pixels go along: the engine never upscales past them.
+        var withDisplay = at120
+        withDisplay.largestDisplayPixels = DisplayInfo.PixelSize(width: 3456, height: 2234)
+        #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: withDisplay).environment["DXMT_CONFIG"]
+                == "d3d11.metalSpatialUpscaleFactor=2;d3d11.metalSpatialMaxWidth=3456;d3d11.metalSpatialMaxHeight=2234")
         // Out-of-range factors and other graphics paths get nothing.
         game.graphics.metalFXSpatialFactor = 8
         #expect(try backend.launchCommand(for: game, prefix: prefix, runtime: runtime, options: at120).environment["DXMT_CONFIG"] == nil)
@@ -400,6 +411,7 @@ import Testing
     @Test func frameQueueNeedsTheEngineOption() throws {
         let dir = TempDir()
         var game = makeGame(in: dir)
+        game.graphics.graphicsCard = .apple   // this test reads the other engine settings; the card has its own test
         let prefix = makeInitializedPrefix(in: dir)
         let lib = "Wine Devel.app/Contents/Resources/wine/lib/wine/"
         dir.write(lib + "x86_64-windows/winemetal.dll", Data())

@@ -13,6 +13,9 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
     public var environment: [String: String]
     public var graphics: GraphicsConfiguration
     public var artwork: URL?
+    /// The person's own background (the wide art across the library and the game's page), kept in Alloy's folder
+    /// (`CustomArtwork`). Nil: the art Alloy finds (Steam's, or online when that is on).
+    public var heroArtwork: URL? = nil
     public var notes: String
     public var dateAdded: Date
     public var lastPlayed: Date?
@@ -37,6 +40,9 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
     public var scrollSpeedPercent = ScrollSpeed.standard
     /// A 32-bit game may use 4 GB of memory instead of 2 GB (`LargeAddressSpace`). On unless the person turns it off.
     public var largeAddressSpace = true
+    /// Files a mod or an add-on put in the game's folder under a Windows file's name (`ModLoaderDLLs`) are loaded, as
+    /// on Windows. Alloy turns this off for a game such a file stopped at start (`ModLoaderDLLs.stoppedTheStart`).
+    public var loadsFolderModFiles = true
     /// DirectX 12 games are offered the Mac's ray tracing hardware where the graphics path has it (`RayTracing`).
     /// On unless the person turns it off.
     public var rayTracing = true
@@ -86,6 +92,7 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
         environment = try c.decodeIfPresent([String: String].self, forKey: .environment) ?? [:]
         graphics = try c.decodeIfPresent(GraphicsConfiguration.self, forKey: .graphics) ?? GraphicsConfiguration()
         artwork = try c.decodeIfPresent(URL.self, forKey: .artwork)
+        heroArtwork = try c.decodeIfPresent(URL.self, forKey: .heroArtwork)
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         dateAdded = try c.decodeIfPresent(Date.self, forKey: .dateAdded) ?? Date()
         lastPlayed = try c.decodeIfPresent(Date.self, forKey: .lastPlayed)
@@ -98,6 +105,7 @@ public struct Game: Codable, Identifiable, Hashable, Sendable {
         customDLLs = try c.decodeIfPresent([CustomDLL].self, forKey: .customDLLs) ?? []
         scrollSpeedPercent = try c.decodeIfPresent(Int.self, forKey: .scrollSpeedPercent) ?? ScrollSpeed.standard
         largeAddressSpace = try c.decodeIfPresent(Bool.self, forKey: .largeAddressSpace) ?? true
+        loadsFolderModFiles = try c.decodeIfPresent(Bool.self, forKey: .loadsFolderModFiles) ?? true
         rayTracing = try c.decodeIfPresent(Bool.self, forKey: .rayTracing) ?? true
         directDraw = try c.decodeIfPresent(DirectDrawMode.self, forKey: .directDraw) ?? .automatic
         isCustomStore = try c.decodeIfPresent(Bool.self, forKey: .isCustomStore) ?? false
@@ -120,7 +128,8 @@ extension GraphicsConfiguration {
         keep(\.backend); keep(\.preset); keep(\.targetFPS); keep(\.metalHUD); keep(\.syncMode); keep(\.advertiseAVX)
         keep(\.frameRateCap); keep(\.shaderCachePath); keep(\.forceDX11); keep(\.dlss); keep(\.metalFXSpatialFactor)
         keep(\.frameQueue); keep(\.generatedFrames); keep(\.metalFXFrameGeneration); keep(\.generatedFramesLowDelay)
-        keep(\.videoMemoryMB); keep(\.frameGenerator); keep(\.keepMemoryMB)
+        keep(\.videoMemoryMB); keep(\.frameGenerator); keep(\.keepMemoryMB); keep(\.shaderModel)
+        keep(\.fullResolution); keep(\.graphicsCard)
         return out
     }
 }
@@ -136,7 +145,7 @@ extension Game {
         }
         // The fields the editor changes (`GameEditor.merged`).
         keep(\.name); keep(\.executableRelativePath); keep(\.prefixID); keep(\.runtimeID); keep(\.arguments)
-        keep(\.environment); keep(\.largeAddressSpace); keep(\.directDraw); keep(\.artwork); keep(\.notes)
+        keep(\.environment); keep(\.largeAddressSpace); keep(\.loadsFolderModFiles); keep(\.directDraw); keep(\.artwork); keep(\.notes)
         out.graphics = graphics.following(saved.graphics, from: base.graphics)
         return out
     }

@@ -69,8 +69,8 @@ public struct WineBackend: CompatibilityBackend {
                 : (root.path.hasPrefix("/opt/homebrew") || root.path == "/usr/local" ? .homebrew : .custom)
             consider(root: root, kind: kind)
         }
-        if let managed = managedRuntimesDirectory,
-           let folders = try? fileManager.contentsOfDirectory(at: managed, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+        if let managed = managedRuntimesDirectory, fileManager.fileExists(atPath: managed.path) {
+            let folders = EngineStorage.folders(in: managed, fileManager: fileManager)
             // Alloy's own engine packages newest first: the first engine found is the one a new environment is made
             // on, and by name an older build (…-10) came before a newer one (…-dx12-3.0), so with both installed new
             // games were set up on the old engine.
@@ -145,6 +145,7 @@ public struct WineBackend: CompatibilityBackend {
                            hasScrollSpeedOption: winemac.range(of: Data(ScrollSpeed.variable.utf8)) != nil,
                            hasLargeAddressOption: ntdll.range(of: Data(LargeAddressSpace.variable.utf8)) != nil)
         runtime.d3dMetalCompanion = companion
+        runtime.d3dMetalVersion = d3dm.flatMap { D3DMetalImporter.frameworkVersion($0.deletingLastPathComponent()) }
         // DXMT's d3d12 imports DXMT's winemetal.dll; Wine's (vkd3d) never names it.
         runtime.hasDXMTD3D12 = hasDXMT && ((try? Data(contentsOf: win.appendingPathComponent("d3d12.dll"), options: .alwaysMapped))?
             .range(of: Data("winemetal.dll".utf8)) != nil)
@@ -306,7 +307,12 @@ public struct WineBackend: CompatibilityBackend {
     /// reported it. Asking in every process keeps the two the same.
     func baseEnvironment(prefix: WinePrefix, runtime: WineRuntime, logLevel: LogLevel) -> [String: String] {
         var env = ["WINEPREFIX": prefix.path.path, "WINEDEBUG": logLevel.wineDebug]
-        if runtime.requiresRosetta { env[Self.advertiseAVXVariable] = "1" }
+        if runtime.requiresRosetta {
+            env[Self.advertiseAVXVariable] = "1"
+            // As CrossOver's own start script does: .NET (5 and later) maps its generated code twice, once to write
+            // and once to run, which is slow and unreliable under Rosetta; launchers built on .NET start without it.
+            env["DOTNET_EnableWriteXorExecute"] = "0"
+        }
         return env
     }
 
@@ -337,6 +343,8 @@ public struct WineBackend: CompatibilityBackend {
     }
 
     static let bootstrapVariable = "WINEBOOTSTRAPMODE"
+    /// CrossOver's switch in Wine's Mac driver ("CW Hack 24834"): core OpenGL contexts get the forward-compatible flag.
+    public static let openGLForwardCompatibleVariable = "CX_FWD_COMPAT_GL_CTX"
 
     private func wineboot(_ mode: String, prefix: WinePrefix, runtime: WineRuntime) throws -> LaunchCommand {
         if let problem = EnginePath.problem(with: runtime.root) { throw AlloyError.runtimeUnavailable(problem) }
@@ -360,8 +368,8 @@ public struct WineBackend: CompatibilityBackend {
         if let problem = EnginePath.problem(with: runtime.root) { throw AlloyError.runtimeUnavailable(problem) }
         try refuseOldEngine(runtime)
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
-        if let created = prefix.runtimeID, created != runtime.id {
-            throw AlloyError.prefixRuntimeMismatch(prefix: prefix.name, created: created, requested: runtime.displayName)
+        if EngineChange.isNeeded(prefix: prefix, runtime: runtime) {
+            throw AlloyError.prefixRuntimeMismatch(prefix: prefix.name, requested: runtime.displayName)
         }
         var env = baseEnvironment(prefix: prefix, runtime: runtime, logLevel: .standard)
         var notes: [String] = []
@@ -387,8 +395,8 @@ public struct WineBackend: CompatibilityBackend {
         }
         if let problem = EnginePath.problem(with: files.root) { throw AlloyError.runtimeUnavailable(problem) }
         guard prefix.isInitialized() else { throw AlloyError.prefixNotInitialized(name: prefix.name) }
-        if let created = prefix.runtimeID, created != runtime.id {
-            throw AlloyError.prefixRuntimeMismatch(prefix: prefix.name, created: created, requested: runtime.displayName)
+        if EngineChange.isNeeded(prefix: prefix, runtime: runtime) {
+            throw AlloyError.prefixRuntimeMismatch(prefix: prefix.name, requested: runtime.displayName)
         }
         let info = try ExecutableValidator.validate(game)
         if info.machine == .x86 && runtime.kind == .gamePortingToolkit {
@@ -414,6 +422,8 @@ public struct WineBackend: CompatibilityBackend {
         // A drive letter one of Steam's library folders uses stays, or Steam would lose the games there.
         let steamLetters = StoreInstaller.executable(of: .steam, in: prefix).map { SteamLibraryFolders.driveLetters(steamFolder: $0.deletingLastPathComponent()) } ?? []
         DriveLinks.removeOtherVolumes(in: prefix.path, keeping: game.folder, keepingLetters: steamLetters)
+        // Unity and other engines look for font files in C:\Windows\Fonts, which Wine leaves empty.
+        WindowsFontLinks.link(in: prefix.path)
         var env = baseEnvironment(prefix: prefix, runtime: runtime, logLevel: options.logLevel)
         var overrides: [String] = []
         // DXMT reads its options from one variable, separated by semicolons.
@@ -429,6 +439,10 @@ public struct WineBackend: CompatibilityBackend {
         case .dxmt:
             // Info level prints DXMT's device line, which GraphicsVerifier uses as evidence.
             env["DXMT_LOG_LEVEL"] = "info"
+            // The runtime's Mac driver then asks Metal for the engine's shader cache folder (the one linked to the
+            // game's own, see ShaderCache) as it starts: Metal keeps the folder it has once a window is open, and many
+            // games and launchers open one before they load Direct3D (Wine patch 0036).
+            env["ALLOY_ENGINE_METAL_CACHE"] = "1"
             if let cache = g.shaderCachePath, !cache.isEmpty { env["DXMT_SHADER_CACHE_PATH"] = cache }
             // DXMT reads at most MAX_PATH (260) characters of it.
             else if let cache = options.shaderCacheDirectory, cache.path.hasPrefix("/"), cache.path.utf16.count < 250 {
@@ -453,6 +467,7 @@ public struct WineBackend: CompatibilityBackend {
                     ?? VideoMemory.automaticMB(largeGame: VideoMemory.isLargeGame(game))
                 dxmtConfig.append("\(VideoMemory.configKey)=\(videoMemory)")
                 dxmtConfig.append("\(MemoryKeeper.configKey)=\(MemoryKeeper.effectiveMB(g.keepMemoryMB))")
+                dxmtConfig.append("\(ShaderModel.configKey)=\(ShaderModel.reported(g.shaderModel, program: game.executableURL).value)")
                 // Frames made in the engine come from its own pass over the game's motion data, which costs less
                 // than MetalFX's interpolator (about 56 against 44 rendered FPS in Hogwarts Legacy on an M4).
                 // Unless the person chose Apple's (`FrameGenerator`).
@@ -484,11 +499,31 @@ public struct WineBackend: CompatibilityBackend {
            caps.metalFXSpatialUpscaling.contains(g.backend) {
             env["DXMT_METALFX_SPATIAL_SWAPCHAIN"] = "1"
             dxmtConfig.append("d3d11.metalSpatialUpscaleFactor=\(MetalFXSpatialUpscaling.configValue(factor))")
+            // The engine lowers the factor where the picture would come out larger than this (Deadlock at 3×:
+            // 5184×3351 on a 3456×2234 display); an engine without the option ignores it.
+            if let size = options.largestDisplayPixels, size.width > 0, size.height > 0 {
+                dxmtConfig.append("d3d11.metalSpatialMaxWidth=\(size.width)")
+                dxmtConfig.append("d3d11.metalSpatialMaxHeight=\(size.height)")
+            }
         }
         if let frames = g.frameQueue.frames, caps.frameQueue.contains(g.backend) {
             dxmtConfig.append("\(FrameQueue.configKey)=\(frames)")
         }
-        if !dxmtConfig.isEmpty { env["DXMT_CONFIG"] = dxmtConfig.joined(separator: ";") }
+        if g.backend == .dxmt {
+            // AMD for most games, as D3DMetal answers them (`ReportedGraphicsCard`); with DLSS on, the engine names NVIDIA.
+            let nvidiaMode = g.dlss && options.gameShipsDLSS != false && caps.metalFXUpscaling.contains(g.backend)
+            dxmtConfig += ReportedGraphicsCard.engineConfig(g.graphicsCard, program: options.gameProgram ?? game.executableURL, nvidiaMode: nvidiaMode)
+        }
+        if !dxmtConfig.isEmpty {
+            // Longer than the engine reads from the environment: as a settings file (`EngineSettingsFile`).
+            let line = dxmtConfig.joined(separator: ";")
+            if line.utf16.count > EngineSettingsFile.longestLine,
+               let file = EngineSettingsFile.write(dxmtConfig, gameID: game.id, prefix: prefix.path) {
+                env[EngineSettingsFile.variable] = file
+            } else {
+                env["DXMT_CONFIG"] = line
+            }
+        }
         if caps.scrollSpeed && game.scrollSpeedPercent != ScrollSpeed.standard && ScrollSpeed.range.contains(game.scrollSpeedPercent) {
             env[ScrollSpeed.variable] = String(game.scrollSpeedPercent)
         }
@@ -505,6 +540,9 @@ public struct WineBackend: CompatibilityBackend {
             env[key] = "1"
             if g.backend == .d3dMetal { env.merge(MetalFXDLSS.d3dMetalAdapter) { _, new in new } }
         }
+        // Wine then tells the game hardware GPU scheduling is on (CrossOver sets this for D3DMetal; the name is the
+        // value Wine checks for). Games ask before they offer frame generation, and the engine makes those frames too.
+        if g.backend == .d3dMetal || g.backend == .dxmt { env["CX_ACTIVE_GRAPHICS_BACKEND"] = "d3dmetal" }
         // On for every Wine process under Rosetta (baseEnvironment); a game with it turned off doesn't see AVX.
         if !(g.advertiseAVX && caps.supportsAVXAdvertisement) { env[Self.advertiseAVXVariable] = nil }
         // XNA games (Terraria, Stardew Valley…) run on Wine Mono's FNA. Its default SDL_GPU driver uses Vulkan, which
@@ -515,6 +553,11 @@ public struct WineBackend: CompatibilityBackend {
         let sync: SyncMode = g.syncMode == .default && caps.syncModes.contains(.msync) ? .msync : g.syncMode
         var notes: [String] = []
         applySync(caps.syncModes.contains(sync) ? sync : .off, runtime: runtime, prefix: prefix, to: &env, notes: &notes)
+        // Microsoft's Visual C++ runtime that a game's or Steam's installer put in the environment is used (VOIN, reports
+        // 495–497). First: a DLL the person or the game names itself keeps their setting (Wine lets the later entry win).
+        if let visualCpp = VisualCppRuntime.launchOverride(in: prefix, engineDLLs: runtime.root.appendingPathComponent("lib/wine")) {
+            overrides.insert(visualCpp, at: 0)
+        }
         if let added = CustomDLLs.overrides(game.customDLLs) { overrides.append(added) }
         // Started through Steam or Epic, the game is Steam's child and inherits this environment: its own program
         // decides (the store's program is never DirectDraw). Other DirectDraw games started from that store session get
@@ -540,13 +583,17 @@ public struct WineBackend: CompatibilityBackend {
         // A mod loader in the game's folder under a Windows file's name (`ModLoaderDLLs`).
         // Not for a store's own program (steam.exe starting a game): the game isn't in that folder.
         let modLoaders = StoreLibraryScanner.startsAGame(game) ? [] : ModLoaderDLLs.found(beside: game.executableURL, machine: info.machine)
-        if let override = ModLoaderDLLs.override(for: modLoaders) {
+        if !game.loadsFolderModFiles {
+            // Turned off for this game (by the person, or by Alloy after such a file stopped the game at start).
+            if !modLoaders.isEmpty { notes.append(ModLoaderDLLs.skippedNote(gameName: game.name, found: modLoaders)) }
+        } else if let override = ModLoaderDLLs.override(for: modLoaders) {
             overrides.append(override)
             notes.append(ModLoaderDLLs.note(gameName: game.name, found: modLoaders))
         }
         // Steam's overlay hooks every frame a game presents; under Wine that shows up as stutter, worst while it loads
         // in the first minutes. Steam and the games it starts inherit this, so the overlay never loads.
         if !options.steamOverlay { overrides.append(SteamOverlay.disabled) }
+        if let helpers = GameStore.store(for: game)?.helperOverrides { overrides.append(helpers) }
         // macOS 14: the engine's Direct3D 12 would end the game as it starts (`DirectX12OnAlloy`). Without it a game
         // that also has DirectX 11 uses that. D3DMetal brings its own Direct3D 12 and is left alone.
         if runtime.hasDXMTD3D12, g.backend != .d3dMetal, !options.directX12OnEngine { overrides.append(DirectX12OnAlloy.offOverride) }
@@ -556,6 +603,14 @@ public struct WineBackend: CompatibilityBackend {
             env.merge(AdvancedDiagnostics.checkedRunEnvironment) { _, new in new }
             env["WINEDEBUG"] = AdvancedDiagnostics.wineDebug(adding: env["WINEDEBUG"] ?? options.logLevel.wineDebug)
         }
+        // OpenGL: Windows games (SDL, GLFW, OpenTK) ask for a core 3.2+ context without the forward-compatible flag,
+        // which Windows drivers accept and Wine's Mac driver refused ("could not create GL context", "OpenGL 3.2+ is
+        // required"). A Mac core context always is forward-compatible; CrossOver's switch adds the flag. Engines with
+        // Wine patch 0030 do this anyway. Before the game's own variables, so "0" there turns it off.
+        env[Self.openGLForwardCompatibleVariable] = "1"
+        // What a store's own app needs to show its windows (`GameStore.launchEnvironment`), before the game's own
+        // variables so a person's setting wins.
+        if let store = GameStore.store(for: game) { env.merge(store.launchEnvironment) { _, new in new } }
         for (key, value) in game.environment {
             if key == "WINEDLLOVERRIDES" { overrides.append(value) } else { env[key] = value }
         }
@@ -577,13 +632,21 @@ public struct WineBackend: CompatibilityBackend {
             AlloyFrameGeneration.insert(library, into: &env, lowDelay: g.generatedFramesLowDelay)
             notes.append(AlloyFrameGeneration.note(gameName: game.name, displayRefreshRate: options.displayRefreshRate))
         }
-        // "Alloy Game Engine" in the HUD, whenever it's loaded (the same library; it only names the engine then).
+        // The graphics path's name in the HUD, whenever it's loaded (the same library; it only names the path then).
         if env["MTL_HUD_ENABLED"] == "1", let library = options.frameGenerationLibrary, env[MetricsHUD.engineNameVariable] == nil {
-            MetricsHUD.insertEngineName(library, into: &env, machine: info.machine)
+            MetricsHUD.insertEngineName(library, into: &env, machine: info.machine, backend: g.backend)
         }
 
+        if g.backend == .dxmt, g.shaderModel == .automatic, let config = env["DXMT_CONFIG"],
+           let model = [ShaderModel.highest, ShaderModel.newest].first(where: { config.contains("\(ShaderModel.configKey)=\($0)") }) {
+            notes.append(ShaderModel.note(for: model))
+        }
         var args = [game.executableURL.path] + game.arguments
-        if g.forceDX11Applies && !game.arguments.contains(where: { $0.lowercased() == "-dx11" }) { args.append("-dx11") }
+        if g.forceDX11Applies {
+            // Unity's switch is -force-d3d11; Unreal's is -dx11.
+            let flag = UnityGame.isUnity(program: game.executableURL) ? "-force-d3d11" : "-dx11"
+            if !game.arguments.contains(where: { $0.lowercased() == flag }) { args.append(flag) }
+        }
         // CD Projekt's launcher (a web view) crashes under Wine; the game added by its REDprelauncher skips it.
         args += LauncherSkip.arguments(forProgram: game.executableURL, current: game.arguments)
         // Chromium games (NW.js, Electron) otherwise draw from another process, which never reaches the window, and
@@ -591,6 +654,10 @@ public struct WineBackend: CompatibilityBackend {
         if let chromium = ChromiumGame.extraArguments(for: game.executableURL, arguments: game.arguments) {
             args += chromium.arguments
             notes.append(ChromiumGame.note(gameName: game.name, launch: chromium))
+        }
+        // Steam: what was added after the game's steam:// address (the DirectX 11 switch above) goes to the game.
+        if game.executableURL.lastPathComponent.lowercased() == "steam.exe" {
+            args = [args[0]] + LauncherSkip.steamGameArguments(Array(args.dropFirst()))
         }
         var command = LaunchCommand(executable: files.wineBinary, arguments: args, environment: env,
                                     workingDirectory: game.executableURL.deletingLastPathComponent(), waitsForChildProcesses: true)

@@ -1,0 +1,36 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] d3d11: an input layout may leave out vertex shader inputs; unread ones are fine, read ones read 0.
+
+Shaders share input signatures, so a vertex shader may list an input it never reads (its used mask in the signature,
+AlwaysReads_Mask, is empty), and Direct3D makes an input layout without it. CreateInputLayout refused every layout
+that left out any listed input (E_INVALIDARG), so whatever a game draws with such a layout was missing. Report 463
+(Sekiro, "Certain graphics missing") has 30 of them: "Vertex shader expects TANGENT_2 / POSITION_1 but it's not in
+input layout element descriptors". Now the layout is made. An input the shader does read and the layout doesn't
+give reads as 0 (converter change in the D3D12 tree, with patch 0016), which is what DXVK does too, and is logged.
+
+Tested with Tests/engine/inlayout.cpp (in the Alloy repository): "unread input left out" refused before, made and
+drawn after; "read input left out" made and drawn with the input as 0.
+
+Licence: LGPL-2.1-or-later, like DXMT.
+---
+diff --git a/src/d3d11/d3d11_input_layout.cpp b/src/d3d11/d3d11_input_layout.cpp
+index 8c03b2b..055dda8 100644
+--- a/src/d3d11/d3d11_input_layout.cpp
++++ b/src/d3d11/d3d11_input_layout.cpp
+@@ -81,9 +81,13 @@ HRESULT ExtractMTLInputLayoutElements(
+     if (inputSig.SystemValue != D3D10_SB_NAME_UNDEFINED) 
+       continue; // ignore SIV & SGV
+     if (!(register_mask & (1 << inputSig.Register))) {
+-      WARN("CreateInputLayout: Vertex shader expects ", inputSig.SemanticName,
+-           "_", inputSig.SemanticIndex, " but it's not in input layout element descriptors");
+-      return E_INVALIDARG;
++      // Alloy: not an error. Shaders share input signatures, so one may list an input it never reads (its used mask,
++      // AlwaysReads_Mask, is empty) and Direct3D makes the layout without it; refusing it left whatever the game
++      // draws with that layout missing (Sekiro, TANGENT_2 and POSITION_1). An input the shader does read and the
++      // layout doesn't give reads as 0 (the converter does that), which is what DXVK does too.
++      if (inputSig.AlwaysReads_Mask & inputSig.Mask)
++        WARN("CreateInputLayout: Vertex shader reads ", inputSig.SemanticName, "_", inputSig.SemanticIndex,
++             " but it's not in the input layout; it reads as 0");
+     }
+   }
+   *pNumElementsOut = attribute_count;

@@ -98,6 +98,34 @@ final class FeedbackStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(Set(yesBody.keys) == ["game", "worked"])
     }
 
+    /// 3.1: answers and diagnostics say whether Alloy sent them by itself or the player did, for the admin page's
+    /// filter. An answer kept in the outbox by an older Alloy has no such field and still loads.
+    @Test func answersAndDiagnosticsSayWhoSentThem() throws {
+        var answer = GameReport(game: "Portal", worked: false, review: "No sound")
+        answer.sentBy = .player
+        var followUp = GameReport(game: "Portal", worked: false, review: "[Follow-up] Switched to D3DMetal.")
+        followUp.sentBy = .automatic
+        let json = { (report: GameReport) in
+            try JSONSerialization.jsonObject(with: FeedbackClient.request(for: report, to: URL(string: "https://x.test")!).httpBody!) as! [String: Any]
+        }
+        #expect(try json(answer)["sentBy"] as? String == "player")
+        #expect(try json(followUp)["sentBy"] as? String == "automatic")
+        #expect(try Set(json(answer).keys) == ["game", "worked", "review", "sentBy"])
+
+        let older = try JSONDecoder().decode(GameReport.self, from: Data(#"{"game":"Portal","worked":true}"#.utf8))
+        #expect(older.sentBy == nil && older.game == "Portal")
+        let kept = try JSONDecoder().decode(GameReport.self, from: JSONEncoder().encode(followUp))
+        #expect(kept == followUp)
+
+        var report = SupportReport(game: "G", alloyVersion: "3.1", note: "Sent automatically: …", body: "log")
+        let unsaid = try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as! [String: Any]
+        #expect(unsaid["sentBy"] == nil)
+        report.sentBy = .automatic
+        let said = try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as! [String: Any]
+        #expect(said["sentBy"] as? String == "automatic")
+        #expect(FeedbackSender(rawValue: "player") == .player && FeedbackSender(rawValue: "manual") == nil)
+    }
+
     @Test func flushKeepsWhatCouldNotBeSentAndDropsWhatWasRefused() async {
         let client = FeedbackClient(endpoint: URL(string: "https://flake.test/api/feedback"), session: FeedbackStubProtocol.session())
         let a = GameReport(game: "A", worked: true), b = GameReport(game: "B", worked: false, review: "x"),

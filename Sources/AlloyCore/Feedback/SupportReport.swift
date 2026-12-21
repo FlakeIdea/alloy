@@ -18,6 +18,22 @@ public struct SupportReport: Codable, Equatable, Sendable {
     /// True for a report sent with "Send advanced diagnostics" on (`AdvancedDiagnostics`): the service takes a longer
     /// one. Left out of the usual report, which is sent exactly as before.
     public var advanced: Bool?
+    /// Sent from inside a conversation (Flake asked for it there, or it follows a change Flake suggested): the
+    /// conversation's number and key, so the server notes the report in it.
+    public var thread: Into?
+    /// Alloy 3.1 and later: whether Alloy sent it by itself or the player clicked to send it.
+    public var sentBy: FeedbackSender?
+
+    public struct Into: Codable, Equatable, Sendable {
+        public let id: Int
+        public let key: String
+        public let kind: String?
+        public init(_ thread: SupportThread) {
+            id = thread.id
+            key = thread.key
+            kind = thread.isChat ? "chat" : nil
+        }
+    }
 
     public init(game: String, alloyVersion: String, note: String, body: String, replyKey: String? = nil, advanced: Bool = false) {
         self.replyKey = replyKey
@@ -122,6 +138,14 @@ public struct SupportReport: Codable, Equatable, Sendable {
     public struct Receipt: Decodable, Equatable, Sendable {
         public let id: Int?
         public let replies: Bool?
+        /// The line the server added to the conversation the report was sent into.
+        public let message: SupportMessage?
+
+        public init(id: Int?, replies: Bool?, message: SupportMessage? = nil) {
+            self.id = id
+            self.replies = replies
+            self.message = message
+        }
     }
 
     @discardableResult

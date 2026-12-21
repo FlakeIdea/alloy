@@ -33,7 +33,31 @@ public enum DirectX12Request {
     /// The game made a Direct3D 12 device on Alloy's engine during this run. Being on the engine isn't enough: it runs
     /// DirectX 9 to 11 games too, and those were asked about "DirectX 12" and offered D3DMetal (Ori and the Blind
     /// Forest, a 32-bit DirectX 11 game D3DMetal can't run; Trailmakers).
-    public static func ranOnAlloyEngine(log: String) -> Bool { log.contains(dxmtMadeD3D12Device) }
+    ///
+    /// Making the device isn't drawing with it either: Unity makes a Direct3D 12 device to see what the Mac offers and
+    /// then draws with Direct3D 11 (Timberborn, 17 Dec: both reports said "It ran DirectX 12"). A Direct3D 11 device
+    /// made after the last Direct3D 12 one means DirectX 11 is what the game went on with.
+    ///
+    /// The engine also says when frames go out through its Direct3D 12 ("D3D12 swap chain: 1 frames presented"): that
+    /// is drawing with it, whatever else is in the log. In a run through Steam nothing less counts, because Steam's
+    /// own browser makes a Direct3D 12 device to see what the Mac offers and its lines share the log: on 17 and 18
+    /// December PEAK (DirectX 11), Battlefield V on DirectX 11 and Allumeria (OpenGL) were all reported as "ran
+    /// DirectX 12 on Alloy's engine", and the OpenGL game was offered D3DMetal.
+    public static func ranOnAlloyEngine(log: String) -> Bool {
+        if drewWithDirect3D12(log: log) { return true }
+        guard !isSteamRun(log: log), let last = log.range(of: dxmtMadeD3D12Device, options: .backwards) else { return false }
+        return !log[last.upperBound...].contains(madeD3D11Device)
+    }
+
+    /// The engine's line as frames go out through Direct3D 12.
+    public static func drewWithDirect3D12(log: String) -> Bool {
+        log.range(of: #"D3D12 swap chain: \d+ frames presented"#, options: .regularExpression) != nil
+    }
+
+    /// The run went through Steam's own program, whose browser's lines are in the same log.
+    static func isSteamRun(log: String) -> Bool {
+        log.contains("steam.exe") || log.contains("steamwebhelper")
+    }
 
     /// Over a whole log: DirectX 12 was asked for and no Direct3D 11 device was made after the last request.
     public static func unmet<S: Sequence>(in lines: S) -> Bool where S.Element: StringProtocol {
@@ -111,6 +135,13 @@ extension GraphicsBackendKind {
             : "\(displayName(on: runtime)), \(directXVersions(on: runtime))"
     }
 
+    /// The line for this path in More settings › Graphics backend. Alloy's engine is named with DXMT there, the
+    /// open-source project it is built on, so nobody takes Alloy to be without DXMT.
+    public func settingsMenuLabel(on runtime: WineRuntime?) -> String {
+        guard self == .dxmt else { return pathLabel(on: runtime) }
+        return "Alloy Engine DXMT (\(directXVersions(on: runtime)))"
+    }
+
     public func displayName(on runtime: WineRuntime?) -> String {
         if isPlainDXMT(on: runtime) { return "Compatibility mode" }
         return self == .dxmt && runtime?.hasDXMTD3D12 == true ? "Alloy Game Engine DirectX 1–12" : displayName
@@ -120,6 +151,13 @@ extension GraphicsBackendKind {
     /// and up are still drawn by DXMT, only Alloy's options are off. WineD3D draws only DirectX 1–9 there.
     public func isPlainDXMT(on runtime: WineRuntime?) -> Bool {
         self == .wined3dOpenGL && runtime?.hasDXMT == true
+    }
+
+    /// What a run on this path really draws with, for the run's log line and the "Run this Windows program?" sheet.
+    /// Compatibility mode on Alloy's engine said "WineD3D (OpenGL)" while DirectX 10 and up went through the engine.
+    public func runLabel(on runtime: WineRuntime?) -> String {
+        guard isPlainDXMT(on: runtime) else { return displayName }
+        return "Compatibility mode: Alloy's engine, WineD3D for DirectX 1–9"
     }
 
     /// Compatibility mode on an engine with its own Direct3D 12, on a macOS where that runs (`DirectX12OnAlloy`):

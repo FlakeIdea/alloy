@@ -23,6 +23,13 @@ enum Flake {
         return stage.isEmpty ? version : "\(version) \(stage)"
     }
 
+    /// The version with its build number, for reports: "3.0.2 (build 344)". Every report of 17 December said only
+    /// "3.0.2", which several builds were.
+    static var versionWithBuild: String {
+        guard let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String, !build.isEmpty else { return displayVersion }
+        return "\(displayVersion) (build \(build))"
+    }
+
     /// A new email to support. Bug reports carry the Alloy and macOS versions, nothing else.
     static func email(subject: String, body: String = "") -> URL {
         var parts = URLComponents()

@@ -1,0 +1,72 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winebus.sys: PlayStation controllers through SDL, as XInput gamepads.
+
+winebus prefers the raw HID device for DualShock 4 and DualSense controllers (is_hidraw_enabled) and drops the
+device SDL reports for them. A raw Sony device is not an XInput device, so games that read XInput alone see no
+controller, with or without SDL in winebus. On Windows and under Proton, Steam Input turns the raw device into an
+Xbox controller; there is nothing doing that here.
+
+With the SDL bus running and "Map Controllers" on (the default), these controllers are now left to SDL, and the
+mapped device is named as the Xbox 360 controller it behaves like, so games with their own Sony HID code do not
+read its XInput-style reports as Sony's. Without SDL nothing changes. The raw device comes back with the existing
+registry switches: EnableHidraw (REG_MULTI_SZ "054C:0CE6" ...) or Devices\054C/0CE6 "Hidraw"=dword:1 under
+HKLM\System\CurrentControlSet\Services\winebus.
+
+Not tested with a controller.
+
+Licence: LGPL-2.1-or-later, like Wine.
+---
+--- a/dlls/winebus.sys/main.c	2026-12-18 13:07:33
++++ b/dlls/winebus.sys/main.c	2026-12-18 13:07:57
+@@ -57,6 +57,8 @@
+ 
+ static struct bus_options options = {.devices = LIST_INIT(options.devices)};
+ static HANDLE driver_key;
++/* Alloy: set by the SDL bus thread once SDL has started, before it reports any device. */
++static BOOL sdl_bus_started;
+ 
+ struct hid_report
+ {
+@@ -539,8 +541,15 @@
+     if (usages->Usage != HID_USAGE_GENERIC_GAMEPAD && usages->Usage != HID_USAGE_GENERIC_JOYSTICK) return TRUE;
+ 
+     if (options.disable_sdl && options.disable_input) prefer_hidraw = TRUE;
+-    if (is_dualshock4_gamepad(vid, pid)) prefer_hidraw = TRUE;
+-    if (is_dualsense_gamepad(vid, pid)) prefer_hidraw = TRUE;
++    /* Alloy: with SDL running and mapping controllers, DualShock 4 and DualSense controllers go through SDL, which
++     * makes them an XInput gamepad like every other mapped controller. As raw HID devices only games with their own
++     * PlayStation controller code read them; games that read XInput alone see no controller. The raw device comes
++     * back with EnableHidraw (below) or Devices\<VID/PID> "Hidraw"=1. */
++    if (!sdl_bus_started || !options.map_controllers)
++    {
++        if (is_dualshock4_gamepad(vid, pid)) prefer_hidraw = TRUE;
++        if (is_dualsense_gamepad(vid, pid)) prefer_hidraw = TRUE;
++    }
+ 
+     switch (vid)
+     {
+@@ -934,6 +943,7 @@
+ 
+     TRACE("%s main loop starting\n", debugstr_w(bus.name));
+     status = winebus_call(bus.init_code, bus.init_args);
++    if (bus.init_code == sdl_init && !status) sdl_bus_started = TRUE;
+     *bus.init_status = status;
+     SetEvent(bus.init_done);
+     TRACE("%s main loop started\n", debugstr_w(bus.name));
+@@ -973,6 +983,16 @@
+             TRACE("creating %shidraw device %04x:%04x with usages %04x:%04x\n", desc.is_hidraw ? "" : "non-",
+                   desc.vid, desc.pid, usages.UsagePage, usages.Usage);
+ 
++            /* Alloy: a PlayStation controller that SDL mapped sends XInput-style reports, not Sony's. Games with
++             * their own DualShock 4 / DualSense code look the controller up by Sony's IDs and would then read those
++             * reports as Sony's, so it is named as what it behaves like: an Xbox 360 controller. */
++            if (!desc.is_hidraw && desc.is_gamepad &&
++                (is_dualshock4_gamepad(desc.vid, desc.pid) || is_dualsense_gamepad(desc.vid, desc.pid)))
++            {
++                event->device_created.desc.vid = 0x045e;
++                event->device_created.desc.pid = 0x028e;
++            }
++
+             device = bus_create_hid_device(&event->device_created.desc, event->device);
+             if (device) IoInvalidateDeviceRelations(bus_pdo, BusRelations);
+             else

@@ -24,7 +24,7 @@ struct LibraryView: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
-                            HeroCarousel(games: model.featuredGames.isEmpty ? Array((stores + apps).prefix(1)) : model.featuredGames)
+                            HeroCarousel(games: model.featuredGames.isEmpty ? latestOpened(stores + apps) : model.featuredGames)
                             VStack(alignment: .leading, spacing: 34) {
                                 if model.setupStepsLeft > 0 || model.runningSetup { WelcomeCard() }
                                 activity
@@ -90,6 +90,12 @@ struct LibraryView: View {
         }
     }
 
+    /// With no games yet the banner shows a store or app: the one opened last (the first one when none has been opened),
+    /// not always the first store.
+    private func latestOpened(_ entries: [Game]) -> [Game] {
+        entries.max { ($0.lastPlayed ?? .distantPast) < ($1.lastPlayed ?? .distantPast) }.map { [$0] } ?? []
+    }
+
     private func isStoreApp(_ game: Game) -> Bool {
         game.isCustomStore || (GameStore.store(for: game) != nil && !StoreLibraryScanner.startsAGame(game))
     }
@@ -141,7 +147,7 @@ private struct EmptyShelf: View {
             way("01", "A game folder", "Already installed on a drive, or copied from your PC. Drag the folder or its .exe here.") {
                 model.pendingAdd = AppModel.chooseFolder(prompt: "Add Game")
             }
-            way("02", "A store", "Steam, Epic, EA, Ubisoft, GOG or Battle.net. Alloy installs the store, then you download games in it.") {
+            way("02", "A store", "Steam, Epic, EA, Ubisoft, GOG, Battle.net or Amazon. Alloy installs the store, then you download games in it.") {
                 model.sheet = .storeGame
             }
             way("03", "A setup file", "An offline installer (setup.exe or .msi), or an app package (.msix or .appx). Alloy installs it in a new environment.") {
@@ -427,6 +433,10 @@ struct AddGameSheet: View {
                 candidates = found
                 selectedExe = found.first(where: { $0.relativePath.caseInsensitiveCompare(preferredExe ?? "") == .orderedSame })?.relativePath
                     ?? found.first(where: { $0.score >= 0 })?.relativePath ?? found.first?.relativePath
+                // A folder many things share (Downloads, Games) is no name: the program found in it names the game.
+                if preferredExe == nil, folder == url, name == GameNaming.suggestedName(folder: url), let exe = selectedExe {
+                    name = GameNaming.suggestedName(folder: url, executable: (exe as NSString).lastPathComponent)
+                }
                 scanning = false
             }
         }

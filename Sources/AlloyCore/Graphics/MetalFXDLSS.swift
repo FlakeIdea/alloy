@@ -71,6 +71,12 @@ public enum MetalFXDLSS {
     public static let registryPath = #"C:\windows\system32"#
 
     /// Environment variable that turns the translation on in each layer.
+    /// Whether a launch really switched DLSS → MetalFX on: the game's DLSS setting alone doesn't say, since Compatibility
+    /// mode, a game known to ship no DLSS and an engine without MetalFX all start it without (WineBackend).
+    public static func isOn(in environment: [String: String], backend: GraphicsBackendKind) -> Bool {
+        environmentKey(for: backend).map { environment[$0] == "1" } ?? false
+    }
+
     public static func environmentKey(for backend: GraphicsBackendKind) -> String? {
         switch backend {
         case .d3dMetal: return "D3DM_ENABLE_METALFX"

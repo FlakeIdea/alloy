@@ -1,0 +1,55 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] ntdll: game bundles say why a game may use the microphone or camera.
+
+macOS stops a process that asks for the microphone or camera when its bundle's Info.plist has no usage
+description (TCC: __TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__), instead of asking. Games list microphones for voice
+chat: Deadlock froze for good on opening its Settings, its main thread waiting on a thread stuck in Wine's abort
+and segv handlers. The bundle Alloy makes for each Windows program now has NSMicrophoneUsageDescription and
+NSCameraUsageDescription, so macOS asks the player. A bundle an older build wrote without them is rewritten.
+---
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -653,6 +653,19 @@
+     }
+ }
+ 
++static BOOL plist_has_usage_descriptions(const char *path)
++{
++    char buf[4096];
++    size_t len;
++    FILE *f = fopen(path, "r");
++
++    if (!f) return FALSE;
++    len = fread(buf, 1, sizeof(buf) - 1, f);
++    fclose(f);
++    buf[len] = 0;
++    return strstr(buf, "NSMicrophoneUsageDescription") != NULL;
++}
++
+ static BOOL write_game_info_plist(const char *path, const char *exe_name)
+ {
+     char *tmp;
+@@ -684,6 +697,13 @@
+           "    <key>NSPrincipalClass</key>\n    <string>WineApplication</string>\n"
+           "    <key>LSApplicationCategoryType</key>\n    <string>public.app-category.games</string>\n"
+           "    <key>LSUIElement</key>\n    <string>1</string>\n"
++          /* Alloy: macOS stops a process that asks for the microphone (or camera) when its bundle doesn't say why,
++           * instead of asking the player. Games list microphones for voice chat: Deadlock froze for good on opening
++           * its Settings (TCC's abort, then Wine's signal handlers waiting on each other). With these, macOS asks. */
++          "    <key>NSMicrophoneUsageDescription</key>\n"
++          "    <string>This game can use your microphone, for example for voice chat. It only gets it if you allow it.</string>\n"
++          "    <key>NSCameraUsageDescription</key>\n"
++          "    <string>This game can use your camera. It only gets it if you allow it.</string>\n"
+           "</dict>\n</plist>\n", f);
+     if (fclose(f) || rename(tmp, path))
+     {
+@@ -741,7 +761,8 @@
+     mkdir(bundle, 0700);
+     mkdir(contents, 0700);
+     mkdir(macos, 0700);
+-    if (stat(plist, &st) && !write_game_info_plist(plist, exe_name))
++    /* Alloy: rewritten when an older build wrote it without the microphone line (same engine folder, new ntdll). */
++    if ((stat(plist, &st) || !plist_has_usage_descriptions(plist)) && !write_game_info_plist(plist, exe_name))
+         goto done;
+     symlink(ntdll_target, ntdll);
+     /* Not a symlink: through one macOS would see the loader outside the bundle. */

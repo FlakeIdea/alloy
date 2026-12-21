@@ -11,7 +11,7 @@
 # Licence texts must travel with the binaries (LGPL and Apache-2.0 require it). They are collected into licenses/ from:
 #   ALLOY_SOURCES_TARBALL  CrossOver's crossover-sources-<version>.tar.gz the runtime was built from
 #   ALLOY_WINE_WORK        the work folder patch-wine-runtime.sh used (GLib's libffi, pcre2 and proxy-libintl,
-#                          FFmpeg and gst-libav)
+#                          FFmpeg and gst-libav, libvorbis and libogg)
 #   ALLOY_EXTRA_LICENSES   a folder copied as is, for the rest; DXMT's LICENSE (from its source archive) goes here
 set -eu
 [ $# -ge 4 ] || { sed -n 2,14p "$0"; exit 2; }
@@ -79,10 +79,21 @@ if [ -f "$src/wine/lib/gstreamer-1.0/libgstlibav.dylib" ]; then
     mkdir -p "$lic/ffmpeg" "$lic/gst-libav"; cp -L "${ff[@]}" "$lic/ffmpeg/"; cp -L "${av[@]}" "$lic/gst-libav/"
   else missing+=("FFmpeg and gst-libav (set ALLOY_WINE_WORK)"); fi
 fi
+# The Vorbis decoder (WebM sound), when the runtime has it: libvorbis and libogg (BSD), fetched and built by meson.
+if [ -f "$src/wine/lib/gstreamer-1.0/libgstvorbis.dylib" ]; then
+  for sp in libvorbis libogg; do
+    files=("$subprojects/$sp"-*/COPYING(N-.))
+    if [ ${#files} -gt 0 ]; then mkdir -p "$lic/$sp"; cp -L "${files[1]}" "$lic/$sp/"; else missing+=("$sp (set ALLOY_WINE_WORK)"); fi
+  done
+fi
 # SDL2 (zlib), which patch-wine-runtime.sh downloads and builds for winebus.
 sdl_licence=("${ALLOY_WINE_WORK:-$HOME/Library/Caches/Alloy/wine-runtime-patch}"/sources/SDL2-*/LICENSE.txt(N-.))
 if [ ${#sdl_licence} -gt 0 ]; then mkdir -p "$lic/sdl2"; cp -L "${sdl_licence[1]}" "$lic/sdl2/"
 elif [ -f "$src/wine/lib/libSDL2-2.0.0.dylib" ]; then missing+=("SDL2 (set ALLOY_WINE_WORK)"); fi
+# libinotify (MIT), which patch-wine-runtime.sh downloads and links into wineserver.
+inotify_licence=("${ALLOY_WINE_WORK:-$HOME/Library/Caches/Alloy/wine-runtime-patch}"/sources/libinotify-*/LICENSE(N-.))
+if [ ${#inotify_licence} -gt 0 ]; then mkdir -p "$lic/libinotify"; cp -L "${inotify_licence[1]}" "$lic/libinotify/"
+elif LC_ALL=C grep -q -a "inotify_add_watch" "$src/wine/bin/wineserver" 2>/dev/null; then missing+=("libinotify (set ALLOY_WINE_WORK)"); fi
 if [ -n "${ALLOY_EXTRA_LICENSES:-}" ]; then
   cp -R "$ALLOY_EXTRA_LICENSES/" "$lic/"
 else
@@ -101,6 +112,21 @@ if [ "$leaks" -gt 0 ]; then
   echo "         For a public release, rebuild it in a neutral folder, for example:"
   echo "         ALLOY_WINE_WORK=/tmp/alloy-build scripts/patch-wine-runtime.sh <crossover-sources.tar.gz> <runtime-dir>"
   [ "${ALLOY_ALLOW_NAME_IN_PACKAGE:-}" = 1 ] || { echo "         Not packed (ALLOY_ALLOW_NAME_IN_PACKAGE=1 packs it anyway, for this Mac only)." >&2; exit 1; }
+fi
+# Alloy runs on macOS 14. A Mac library built without a deployment target takes the build Mac's macOS as its
+# minimum, and its "is this macOS new enough" checks are then decided when it is built: on an older Mac the newer
+# calls run anyway and the game stops (winemetal.so was marked 26.2, and Direct3D 12 ended on macOS 14, 16 Dec).
+too_new=()
+while IFS= read -r -d '' f; do
+  minos=$(otool -l "$f" 2>/dev/null | awk '/LC_BUILD_VERSION/{b=1} b&&/minos/{print $2; exit}')
+  [ -n "$minos" ] || continue
+  major=${minos%%.*}
+  [ "$major" -le 14 ] || too_new+=("${f#$stage/$folder/} ($minos)")
+done < <(find "$stage/$folder" -type f \( -name "*.so" -o -name "*.dylib" -o -path "*/bin/*" \) -print0)
+if [ ${#too_new} -gt 0 ]; then
+  echo "These files need a newer macOS than Alloy's minimum (14): ${(j:; :)too_new}" >&2
+  echo "Rebuild them with -mmacosx-version-min (scripts/patch-wine-runtime.sh uses 11.0). Not packed." >&2
+  exit 1
 fi
 if [ -n "$(find "$stage/$folder" -iname "*D3DMetal*" -print -quit)" ]; then
   echo "The folder holds Apple's D3DMetal, which may not be passed on: not packed." >&2; exit 1

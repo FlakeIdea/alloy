@@ -86,6 +86,7 @@ import Testing
         let cmd = try backend.launchCommand(for: game, prefix: WinePrefix(name: "P", path: dir.url.appendingPathComponent("prefix")),
                                             runtime: found, options: LaunchOptions())
         #expect(cmd.environment["DXMT_LOG_LEVEL"] == "info")
+        #expect(cmd.environment["ALLOY_ENGINE_METAL_CACHE"] == "1")
         #expect(cmd.environment["DXMT_SHADER_CACHE_PATH"] == "/tmp/cache")
         #expect(GraphicsVerifier.verify(backend: .dxmt, log: "info:  Maximum supported feature level: D3D_FEATURE_LEVEL_11_1")?.kind == .graphicsBackendConfirmed)
         #expect(GraphicsVerifier.verify(backend: .dxmt, log: "info:  D3D11InternalCreateDevice: Maximum supported feature level: X")?.kind == .graphicsBackendNotConfirmed)
