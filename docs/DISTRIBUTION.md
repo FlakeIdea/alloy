@@ -181,7 +181,7 @@ for the full table.
 
 - **Wine, GStreamer, GLib, GnuTLS, proxy-libintl, FFmpeg (LGPL-2.1+), nettle and GMP (LGPL-3+ / GPL-2+):** the licence texts
   are in the package's `licenses/` folder. Also publish the exact source you built from, next to the package or with a
-  written offer: `crossover-sources-26.3.0.tar.gz` (from CodeWeavers' source page), the `patches/wine` folder from this
+  written offer: `crossover-sources-26.3.0.tar.gz` (from CodeWeavers' source page), the `patches/wine` and `patches/sdl` folders from this
   repository, the build scripts, and FFmpeg's release archive `ffmpeg-6.1.7.tar.xz` (it is not in CodeWeavers' release;
   `scripts/build-gstreamer.sh` holds the options it is built with). FFmpeg and the other libraries stay separate
   `.dylib` files, so anyone can replace them with their own build.

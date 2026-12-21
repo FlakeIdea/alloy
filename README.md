@@ -133,6 +133,7 @@ Sources/AlloyApp/       SwiftUI app
 Sources/AlloyCLI/       alloyctl
 Tests/AlloyCoreTests/   Swift Testing suites
 patches/wine/               Alloy's changes to Wine (LGPL)
+patches/sdl/                Alloy's changes to SDL2, which winebus uses for controllers (zlib)
 scripts/                    build, test, engine patching and packaging, release
 docs/                       Compatibility, troubleshooting, licences, distribution
 ```

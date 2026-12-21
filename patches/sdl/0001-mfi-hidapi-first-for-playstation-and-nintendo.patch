@@ -1,0 +1,64 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] joystick/mfi: SDL_JOYSTICK_MFI=hidapi-first, the Game Controller framework for all but PlayStation
+ and Nintendo controllers.
+
+A program that is never the frontmost app, such as Wine's device service, lost a DualShock 4's sticks and face buttons
+through macOS's Game Controller framework; SDL's own drivers (HIDAPI, IOKit) read every control. But on macOS SDL reads
+wired Xbox controllers only through the framework: HIDAPI's Xbox One driver leaves them to it. With the hint set to
+"hidapi-first" the framework driver passes over PlayStation and Nintendo controllers (and tells the IOKit driver it
+does not handle Sony or Nintendo devices), and keeps every other controller. "0" and "1" mean what they always did.
+
+Licence: zlib, like SDL.
+---
+--- a/src/joystick/iphoneos/SDL_mfijoystick.m
++++ b/src/joystick/iphoneos/SDL_mfijoystick.m
+@@ -146,6 +146,17 @@
+ }
+ 
+ #ifdef SDL_JOYSTICK_MFI
++/* Alloy: SDL_JOYSTICK_MFI=hidapi-first keeps macOS's Game Controller framework for every controller except
++ * PlayStation and Nintendo ones, which SDL's own drivers (HIDAPI, IOKit) read instead. Through the framework a program
++ * that is never the frontmost app, such as Wine's device service, lost a DualShock 4's sticks and face buttons; but
++ * wired Xbox controllers can only be read through the framework on macOS (HIDAPI's Xbox One driver leaves them to it),
++ * so turning the framework off altogether (SDL_JOYSTICK_MFI=0) lost them. */
++static SDL_bool IOS_MFIHIDAPIFirst(void)
++{
++    const char *hint = SDL_GetHint(SDL_HINT_JOYSTICK_MFI);
++    return (hint && SDL_strcasecmp(hint, "hidapi-first") == 0) ? SDL_TRUE : SDL_FALSE;
++}
++
+ static BOOL IsControllerPS4(GCController *controller)
+ {
+     if (@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)) {
+@@ -405,6 +416,12 @@
+     device->is_backbone_one = IsControllerBackboneOne(controller);
+     device->is_switch_joyconL = IsControllerSwitchJoyConL(controller);
+     device->is_switch_joyconR = IsControllerSwitchJoyConR(controller);
++    if (IOS_MFIHIDAPIFirst() &&
++        (device->is_ps4 || device->is_ps5 || device->is_switch_pro || device->is_switch_joycon_pair ||
++         device->is_switch_joyconL || device->is_switch_joyconR)) {
++        /* Alloy: SDL's own drivers read this controller (see IOS_MFIHIDAPIFirst) */
++        return FALSE;
++    }
+ #ifdef SDL_JOYSTICK_HIDAPI
+     if ((device->is_xbox && (HIDAPI_IsDeviceTypePresent(SDL_CONTROLLER_TYPE_XBOXONE) ||
+                              HIDAPI_IsDeviceTypePresent(SDL_CONTROLLER_TYPE_XBOX360))) ||
+@@ -1988,6 +2005,18 @@
+ {
+     if (!SDL_GetHintBoolean(SDL_HINT_JOYSTICK_MFI, SDL_TRUE)) {
+         return SDL_FALSE;
++    }
++
++    if (IOS_MFIHIDAPIFirst()) {
++        /* Alloy: PlayStation and Nintendo controllers are left to SDL's own drivers (see IOS_MFIHIDAPIFirst) */
++        int vendor = 0;
++        CFTypeRef ref = IOHIDDeviceGetProperty(device, CFSTR(kIOHIDVendorIDKey));
++        if (ref && CFGetTypeID(ref) == CFNumberGetTypeID()) {
++            CFNumberGetValue((CFNumberRef)ref, kCFNumberIntType, &vendor);
++        }
++        if (vendor == USB_VENDOR_SONY || vendor == USB_VENDOR_NINTENDO) {
++            return SDL_FALSE;
++        }
+     }
+ 
+     if (@available(macOS 10.16, *)) {

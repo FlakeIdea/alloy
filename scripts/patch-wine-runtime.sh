@@ -22,6 +22,9 @@
 #    Dark Souls III, ignore them. With SDL loaded, Wine's IOHID bus leaves game controllers to it.
 #    winebus.sys is built too: patch 0023 leaves DualShock 4 and DualSense controllers to SDL as well (Wine keeps
 #    them as raw HID devices otherwise, which XInput games do not read).
+#    SDL carries Alloy's patches in patches/sdl: with 0001 and Wine patch 0049, PlayStation and Nintendo controllers
+#    are read with SDL's own drivers and every other one (wired Xbox controllers) through macOS's Game Controller
+#    framework.
 #  - win32u.so with patch 0026 (the pointer's speed in a game whose display mode is emulated).
 #  - ncrypt.dll, which makes ECDSA keys and keeps named keys (the Epic Games Launcher signs its sign-in with one).
 #  - combase.dll with patch 0031: a thread without COM that asks for a Windows Runtime class gets the multithreaded
@@ -130,8 +133,16 @@ if [ ! -f "$sdl_tgz" ] || [ "$(shasum -a 256 "$sdl_tgz" | cut -d' ' -f1)" != "$s
     mv "$sdl_tgz.part" "$sdl_tgz"
 fi
 tar -xzf "$sdl_tgz" -C "$work/sources"
+# Alloy's SDL patches (patches/sdl): 0001 adds SDL_JOYSTICK_MFI=hidapi-first, which winebus asks for (Wine patch 0049),
+# so PlayStation and Nintendo controllers use SDL's own drivers and wired Xbox controllers macOS's Game Controller
+# framework. The build is named after the patches, so a changed patch builds SDL again.
+sdl_patches_id="$(cat "$repo"/patches/sdl/*.patch | shasum -a 256 | cut -c1-12)"
+for p in "$repo"/patches/sdl/*.patch; do
+    echo "Applying SDL $(basename "$p")"
+    patch -d "$work/sources/SDL2-$sdl_version" -p1 --quiet < "$p"
+done
 LDFLAGS="-mmacosx-version-min=11.0" \
-dep "sdl2-$sdl_version" "$work/sources/SDL2-$sdl_version" --enable-shared --disable-static --disable-audio \
+dep "sdl2-$sdl_version-$sdl_patches_id" "$work/sources/SDL2-$sdl_version" --enable-shared --disable-static --disable-audio \
     --disable-render --disable-video-opengles
 sdl_lib="$deps/lib/libSDL2-2.0.0.dylib"
 install_name_tool -id @rpath/libSDL2-2.0.0.dylib "$sdl_lib" 2>/dev/null

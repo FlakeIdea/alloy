@@ -1,0 +1,32 @@
+From: Alloy <alloy@flake.co.in>
+Subject: [PATCH] winebus.sys: wired Xbox controllers through macOS's Game Controller framework again.
+
+Patch 0029 turned SDL's Game Controller framework driver off for every controller, so a DualShock 4's sticks and face
+buttons reached winedevice. But on macOS SDL reads wired Xbox controllers only through the framework (its HIDAPI Xbox
+One driver leaves them to it), so from Alloy 3.1 Wine and Steam no longer saw a wired Xbox Series controller that
+macOS itself recognised (engine 3.0.2 -4 saw it). With "hidapi-first", from Alloy's SDL patch 0001, PlayStation and
+Nintendo controllers stay on SDL's own drivers and every other controller goes through the framework, as before 3.1.
+
+Licence: LGPL-2.1-or-later, like Wine.
+---
+--- a/dlls/winebus.sys/bus_sdl.c
++++ b/dlls/winebus.sys/bus_sdl.c
+@@ -1172,11 +1172,13 @@
+     /* winedevice is never the frontmost app, and controllers that macOS's Game Controller framework handles send
+      * their input only to the frontmost app unless background events are allowed. */
+     pSDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+-    /* Alloy: read controllers with SDL's own drivers (HIDAPI, IOKit), not macOS's Game Controller framework. Through
+-     * the framework winedevice got a DualShock 4's triggers and shoulder buttons but not its sticks or face buttons,
+-     * and lost the pad now and then; with SDL's drivers every control arrived (tested 18 Dec with a DualShock 4 on
+-     * USB). SDL_JOYSTICK_MFI=1 in the environment brings the framework back. */
+-    pSDL_SetHint("SDL_JOYSTICK_MFI", "0");
++    /* Alloy: PlayStation and Nintendo controllers are read with SDL's own drivers (HIDAPI, IOKit), every other one
++     * through macOS's Game Controller framework ("hidapi-first", from Alloy's SDL patch 0001). Through the framework
++     * winedevice got a DualShock 4's triggers and shoulder buttons but not its sticks or face buttons (tested 18 Dec
++     * with a DualShock 4 on USB); but on macOS SDL reads wired Xbox controllers only through the framework, so
++     * turning it off for every controller ("0", Alloy 3.1) lost them. SDL_JOYSTICK_MFI=1 in the environment gives
++     * every controller to the framework, SDL_JOYSTICK_MFI=0 none. */
++    pSDL_SetHint("SDL_JOYSTICK_MFI", "hidapi-first");
+ #endif
+ 
+     if (pSDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC) < 0)
