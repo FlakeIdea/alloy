@@ -1372,3 +1372,15 @@ test("privacy: the admin page cleans stored reports in batches, never deletes on
   const html = await (await get(env, "/api/feedback/admin")).text();
   for (const text of ['id="pRun"', "Remove personal details from stored reports", "No report is deleted", "/privacy/redact"]) assert.ok(html.includes(text), text);
 });
+
+// Cloudflare's database refuses any LIKE or GLOB pattern longer than 50 bytes ("LIKE or GLOB pattern too complex"),
+// which a local SQLite allows: the Diagnostics list once failed live this way. No query may hold a longer one.
+test("no LIKE or GLOB pattern is longer than Cloudflare's database allows", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
+  const long = [...source.matchAll(/\b(?:LIKE|GLOB)\s+'((?:[^']|'')*)'/g)]
+    .map((m) => m[1]).filter((pattern) => Buffer.byteLength(pattern) > 50);
+  assert.deepEqual(long, []);
+  const built = [...source.matchAll(/\b(?:LIKE|GLOB)\s+'\$\{/g)];
+  assert.deepEqual(built.map((m) => m[0]), [], "a LIKE pattern built from a list; check its length by hand");
+});

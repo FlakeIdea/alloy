@@ -591,13 +591,16 @@ export const SENT_BY = ["automatic", "player"];
 const sentByText = (value) => (SENT_BY.includes(value) ? value : null);
 const REPORT_SENT_COLUMN = ["reports", "sent_by", "TEXT"];
 const DIAGNOSTICS_SENT_COLUMN = ["diagnostics", "sent_by", "TEXT"];
-const AUTOMATIC_NOTES = ["Sent automatically: %", "Sent by itself after a checked test run%",
-                         "Sent after the first run with the change Flake suggested%"];
+const AUTOMATIC_NOTES = ["Sent automatically: ", "Sent by itself after a checked test run",
+                         "Sent after the first run with the change Flake suggested"];
+// A plain prefix test, not LIKE: Cloudflare's database refuses a LIKE pattern longer than 50 bytes ("LIKE or GLOB
+// pattern too complex"), and Alloy writes these words exactly, so no case folding is needed.
+const startsWith = (column, prefix) => `substr(${column}, 1, ${prefix.length}) = '${prefix.replace(/'/g, "''")}'`;
 /** SQL for who sent a row: the stored answer, else worked out as above. `stored` is the column, or NULL before it exists. */
 const sentBySQL = (stored, automatic) =>
   `(CASE WHEN ${stored} IN ('automatic', 'player') THEN ${stored} WHEN ${automatic} THEN 'automatic' ELSE 'player' END)`;
-const diagnosticsSent = (has) => sentBySQL(has ? "d.sent_by" : "NULL", AUTOMATIC_NOTES.map((p) => `d.note LIKE '${p}'`).join(" OR "));
-const reportSent = (has) => sentBySQL(has ? "sent_by" : "NULL", "review LIKE '[Follow-up] %'");
+const diagnosticsSent = (has) => sentBySQL(has ? "d.sent_by" : "NULL", AUTOMATIC_NOTES.map((p) => startsWith("d.note", p)).join(" OR "));
+const reportSent = (has) => sentBySQL(has ? "sent_by" : "NULL", startsWith("review", "[Follow-up] "));
 
 async function receiveDiagnostics(request, env) {
   const { body, long, response } = await readJSON(request, MAX_DIAGNOSTICS + 10_000, MAX_ADVANCED_REQUEST);
