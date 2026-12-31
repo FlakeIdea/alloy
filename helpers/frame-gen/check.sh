@@ -20,6 +20,8 @@ for ARCH in x86_64 arm64; do
   echo "== $ARCH: middle frame"
   "$OUT/FrameGenCheck-$ARCH" middle "$OUT/libAlloyFrameGenCore.dylib" || FAILED=1
   echo "(stress case, reported only)"; "$OUT/FrameGenCheck-$ARCH" middle "$OUT/libAlloyFrameGenCore.dylib" 160 || true
+  echo "== $ARCH: lazy slot allocation and memory trimming"
+  "$OUT/FrameGenCheck-$ARCH" memory "$OUT/libAlloyFrameGenCore.dylib" || FAILED=1
   echo "== $ARCH: pausing when frame generation makes a game worse"
   "$OUT/FrameGenCheck-$ARCH" governor "$OUT/libAlloyFrameGenCore.dylib" || FAILED=1
   echo "== $ARCH: present hook"

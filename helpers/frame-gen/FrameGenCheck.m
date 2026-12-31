@@ -260,6 +260,12 @@ int main(int argc, char **argv) {
             sscanf(argv[6], "%dx%d", &w, &h);
             return files(argv[2], argv[3], argv[4], argv[5], w, h, atoi(argv[7]), argc >= 9 ? argv[8] : NULL);
         }
+        if (argc >= 3 && strcmp(argv[1], "memory") == 0) {
+            void *core = dlopen(argv[2], RTLD_NOW);
+            int (*mem)(void) = core ? (int (*)(void))dlsym(core, "AlloyFG_MemoryForTest") : NULL;
+            if (mem == NULL) { fprintf(stderr, "no AlloyFG_MemoryForTest in %s\n", argv[2]); return 2; }
+            return mem() == 0 ? 0 : 1;
+        }
         if (argc >= 3 && strcmp(argv[1], "governor") == 0) {
             void *core = dlopen(argv[2], RTLD_NOW);
             int (*governor)(void) = core ? (int (*)(void))dlsym(core, "AlloyFG_GovernorForTest") : NULL;
