@@ -248,6 +248,156 @@ static int presentLoop(void) {
     return presented == 120 ? 0 : 1;
 }
 
+static uint16_t floatToHalf(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    uint32_t sign = (u >> 16) & 0x8000u;
+    int exp = (int)((u >> 23) & 0xffu) - 127 + 15;
+    uint32_t mant = u & 0x7fffffu;
+    if (exp <= 0) return (uint16_t)sign;
+    if (exp >= 31) return (uint16_t)(sign | 0x7c00u);
+    return (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
+}
+
+static float halfToFloat(uint16_t h) {
+    uint32_t sign = ((uint32_t)h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1fu;
+    uint32_t mant = h & 0x3ffu;
+    uint32_t u = (exp == 0) ? sign : (sign | ((exp + 112u) << 23) | (mant << 13));
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+
+static BOOL diagLine(int x, int y) {
+    int dx = abs(x - W / 2), dy = abs(y - H / 2);
+    return dx + dy == 10;
+}
+
+// Verify HUD pinning under BGRA8Unorm_sRGB (1-LSB jitter on white) and RGBA16Float HDR (1% jitter on bright UI),
+// including 1-px diagonal strokes (8-connected neighbors) and moving dark shadows (no over-pinning).
+static int hudCheck(const char *corePath) {
+    void *core = dlopen(corePath, RTLD_NOW);
+    if (core == NULL) { fprintf(stderr, "can't load %s: %s\n", corePath, dlerror()); return 2; }
+    BOOL (*makeMiddle)(id<MTLCommandQueue>, id<MTLTexture>, id<MTLTexture>, id<MTLTexture>) =
+        (BOOL (*)(id<MTLCommandQueue>, id<MTLTexture>, id<MTLTexture>, id<MTLTexture>))dlsym(core, "AlloyFG_MiddleForTest");
+    if (makeMiddle == NULL) { fprintf(stderr, "no AlloyFG_MiddleForTest\n"); return 2; }
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    int failures = 0;
+
+    // 1. BGRA8Unorm_sRGB with 1-LSB white HUD jitter (255 vs 254), 1-px green diagonal (255 vs 254),
+    //    and a moving dark shadow block (sRGB 8..28) that must NOT be falsely pinned.
+    {
+        NSMutableData *a = [NSMutableData dataWithLength:4 * W * H], *b = [NSMutableData dataWithLength:4 * W * H],
+                      *truth = [NSMutableData dataWithLength:4 * W * H], *got = [NSMutableData dataWithLength:4 * W * H];
+        for (int f = 0; f < 3; f++) {
+            float t = f == 0 ? 0.0f : (f == 1 ? 1.0f : 0.5f);
+            uint8_t *buf = f == 0 ? a.mutableBytes : (f == 1 ? b.mutableBytes : truth.mutableBytes);
+            float shift = 24.0f * t;
+            uint8_t hi = f == 1 ? 254 : 255;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    float sx = x - shift;
+                    int x0 = (int)floorf(sx);
+                    float fx = sx - x0;
+                    float v = noise(x0, y) * (1 - fx) + noise(x0 + 1, y) * fx;
+                    // Moving dark shadow strip (sRGB ~10..28, linear 0.003..0.012) to verify no dark over-pinning.
+                    if (y >= 240 && y < 300) v = 0.04f + 0.08f * v;
+                    uint8_t c = (uint8_t)lroundf(v * 255);
+                    uint8_t *px = buf + 4 * (y * W + x);
+                    px[0] = c; px[1] = c; px[2] = c; px[3] = 255;
+                    if (x >= 20 && x < 220 && y >= 20 && y < 44) { px[0] = hi; px[1] = hi; px[2] = hi; }
+                    if (diagLine(x, y)) { px[0] = 0; px[1] = hi; px[2] = 0; }
+                }
+        }
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB
+                                                                                     width:W height:H mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        d.storageMode = MTLStorageModeShared;
+        id<MTLTexture> prev = [device newTextureWithDescriptor:d], cur = [device newTextureWithDescriptor:d],
+                       out = [device newTextureWithDescriptor:d];
+        [prev replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:a.bytes bytesPerRow:4 * W];
+        [cur replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:b.bytes bytesPerRow:4 * W];
+        if (!makeMiddle(queue, prev, cur, out)) return 1;
+        [out getBytes:got.mutableBytes bytesPerRow:4 * W fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+        const uint8_t *g = got.bytes;
+        int hudBad = 0, diagBad = 0, diagGhost = 0, diagCount = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const uint8_t *px = g + 4 * (y * W + x);
+                if (diagLine(x, y)) {
+                    diagCount++;
+                    if (px[1] < 245 || px[0] > 15 || px[2] > 15) diagBad++;
+                    continue;
+                }
+                if (px[1] > px[2] + 40 && px[1] > px[0] + 40) diagGhost++;
+                if (x >= 20 && x < 220 && y >= 20 && y < 44) {
+                    if (px[0] < 250 || px[1] < 250 || px[2] < 250) hudBad++;
+                }
+            }
+        double pMid = psnr(g, truth.bytes), pRepeat = psnr(b.bytes, truth.bytes);
+        printf("sRGB 1-LSB jitter: white HUD changed %d of 4800, 1-px diagonal changed %d of %d, ghosts %d, PSNR %.1f dB (repeat %.1f dB)\n",
+               hudBad, diagBad, diagCount, diagGhost, pMid, pRepeat);
+        if (hudBad != 0 || diagBad != 0 || diagGhost != 0 || pMid < pRepeat + 5.0) failures++;
+    }
+
+    // 2. RGBA16Float HDR with 1% UI jitter (3.0 vs 3.03) and 1-px diagonal HDR line (4.0 vs 4.04).
+    {
+        NSMutableData *a = [NSMutableData dataWithLength:8 * W * H], *b = [NSMutableData dataWithLength:8 * W * H],
+                      *got = [NSMutableData dataWithLength:8 * W * H];
+        for (int f = 0; f < 2; f++) {
+            uint16_t *buf = f == 0 ? a.mutableBytes : b.mutableBytes;
+            float shift = 24.0f * f;
+            float jitter = f == 0 ? 1.0f : 1.01f;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    float sx = x - shift;
+                    int x0 = (int)floorf(sx);
+                    float fx = sx - x0;
+                    float v = 0.4f + 2.4f * (noise(x0, y) * (1 - fx) + noise(x0 + 1, y) * fx);
+                    float r = v, g = v, bl = v;
+                    if (x >= 20 && x < 220 && y >= 20 && y < 44) { r = 3.0f * jitter; g = 3.0f * jitter; bl = 3.0f * jitter; }
+                    if (diagLine(x, y)) { r = 0.0f; g = 4.0f * jitter; bl = 0.0f; }
+                    uint16_t *px = buf + 4 * (y * W + x);
+                    px[0] = floatToHalf(r); px[1] = floatToHalf(g); px[2] = floatToHalf(bl); px[3] = floatToHalf(1.0f);
+                }
+        }
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                     width:W height:H mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        d.storageMode = MTLStorageModeShared;
+        id<MTLTexture> prev = [device newTextureWithDescriptor:d], cur = [device newTextureWithDescriptor:d],
+                       out = [device newTextureWithDescriptor:d];
+        [prev replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:a.bytes bytesPerRow:8 * W];
+        [cur replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:b.bytes bytesPerRow:8 * W];
+        if (!makeMiddle(queue, prev, cur, out)) return 1;
+        [out getBytes:got.mutableBytes bytesPerRow:8 * W fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+        const uint16_t *g = got.bytes;
+        int hudBad = 0, diagBad = 0, diagGhost = 0, diagCount = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const uint16_t *px = g + 4 * (y * W + x);
+                float r = halfToFloat(px[0]), gr = halfToFloat(px[1]), bl = halfToFloat(px[2]);
+                if (diagLine(x, y)) {
+                    diagCount++;
+                    if (gr < 3.8f || r > 0.2f || bl > 0.2f) diagBad++;
+                    continue;
+                }
+                if (gr > r + 0.5f && gr > bl + 0.5f) diagGhost++;
+                if (x >= 20 && x < 220 && y >= 20 && y < 44) {
+                    if (r < 2.9f || gr < 2.9f || bl < 2.9f) hudBad++;
+                }
+            }
+        printf("HDR RGBA16Float 1%% jitter: white HUD changed %d of 4800, 1-px diagonal changed %d of %d, ghosts %d\n",
+               hudBad, diagBad, diagCount, diagGhost);
+        if (hudBad != 0 || diagBad != 0 || diagGhost != 0) failures++;
+    }
+
+    printf("%s\n", failures == 0 ? "PASS" : "FAIL");
+    return failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc >= 3 && strcmp(argv[1], "middle") == 0) {
@@ -260,6 +410,7 @@ int main(int argc, char **argv) {
             sscanf(argv[6], "%dx%d", &w, &h);
             return files(argv[2], argv[3], argv[4], argv[5], w, h, atoi(argv[7]), argc >= 9 ? argv[8] : NULL);
         }
+        if (argc >= 3 && strcmp(argv[1], "hud") == 0) return hudCheck(argv[2]);
         if (argc >= 3 && strcmp(argv[1], "governor") == 0) {
             void *core = dlopen(argv[2], RTLD_NOW);
             int (*governor)(void) = core ? (int (*)(void))dlsym(core, "AlloyFG_GovernorForTest") : NULL;

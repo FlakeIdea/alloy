@@ -248,7 +248,7 @@ static NSString *const kShaderSource = @
 "}\n"
 "\n"
 "struct ChooseParams { float2 fieldUV; float2 bwdUV; float bwdScale; float zeroWeight; float step; int useBwd; float margin; float same; };\n"
-"struct SynthParams { float vectorScale; float errLimit; float agree; float phase; float2 fieldUV; float spread; int pinSteps; };\n"
+"struct SynthParams { float vectorScale; float errLimit; float agree; float phase; float2 fieldUV; float spread; int pinSteps; int isLinear; int _pad; };\n"
 "\n"
 "inline float windowError(texture2d<half, access::sample> prev, texture2d<half, access::sample> cur,\n"
 "                         float2 pix, float2 m, float2 inv, float step) {\n"
@@ -360,6 +360,24 @@ static NSString *const kShaderSource = @
 "// at least two of the four neighbours also unchanged, so one pixel matching by chance in a moving texture does not\n"
 "// count. Cheapest tests first: most of a moving picture changes, and most of a still one has no motion around it.\n"
 "// (Testing every motion the drawing tries, for every read, cost several times more.)\n"
+"inline float3 encodePinLinear(float3 c) {\n"
+"  // Exact sRGB OETF on [0..1] (keeps dark linear shadows sharp against over-pinning and normalizes\n"
+"  // 1-LSB sRGB white jitter to 1/255) joined continuously at 1.0 to Weber-Fechner log for HDR > 1.\n"
+"  float3 x = max(c, 0.0);\n"
+"  float3 srgb = select(x * 12.92, 1.055 * pow(max(x, 1e-4), float3(1.0 / 2.4)) - 0.055, x > 0.0031308);\n"
+"  float3 hdr = 1.0 + 0.30 * log2(max(x, 1.0));\n"
+"  return select(srgb, hdr, x > 1.0);\n"
+"}\n"
+"inline float hdrDiff(float3 a, float3 b) {\n"
+"  // Exact linear L1 across all of SDR [0..1] (peak == 1.0), scaling proportionally only for HDR > 1.0.\n"
+"  float peak = max(1.0, 0.5 * (max(max(a.r, max(a.g, a.b)), 0.0) + max(max(b.r, max(b.g, b.b)), 0.0)));\n"
+"  return dot(abs(a - b), float3(1.0)) / peak;\n"
+"}\n"
+"kernel void fg_clear_tiles(device uint *tiles [[buffer(0)]],\n"
+"                           constant uint &count [[buffer(1)]],\n"
+"                           uint gid [[thread_position_in_grid]]) {\n"
+"  if (gid < count) tiles[gid] = 0u;\n"
+"}\n"
 "kernel void fg_pin(texture2d<float, access::sample> prev [[texture(0)]],\n"
 "                   texture2d<float, access::sample> cur [[texture(1)]],\n"
 "                   texture2d<half, access::sample> fwd [[texture(2)]],\n"
@@ -371,9 +389,12 @@ static NSString *const kShaderSource = @
 "  float2 inv = 1.0 / float2(prev.get_width(), prev.get_height());\n"
 "  float2 pix = float2(gid) + 0.5;\n"
 "  float3 a = prev.sample(near, pix * inv).rgb, b = cur.sample(near, pix * inv).rgb;\n"
-"  float d0 = dot(abs(a - b), float3(1.0));\n"
+"  float3 pa = p.isLinear ? encodePinLinear(a) : a;\n"
+"  float3 pb = p.isLinear ? encodePinLinear(b) : b;\n"
+"  float d0 = dot(abs(pa - pb), float3(1.0));\n"
+"  float thresh = p.isLinear ? 0.014 : 0.01;\n"
 "  bool hit = false;\n"
-"  if (d0 <= 0.01) {\n"
+"  if (d0 <= thresh) {\n"
 "    float2 uv = pix / p.vectorScale * p.fieldUV;\n"
 "    float2 blk = float2(1.0 / float(fwd.get_width()), 1.0 / float(fwd.get_height()));\n"
 "    const float2 fo[5] = { float2(0, 0), float2(2, 0), float2(-2, 0), float2(0, 2), float2(0, -2) };\n"
@@ -384,19 +405,38 @@ static NSString *const kShaderSource = @
 "      if (any(abs(m) >= 0.5)) ms[n++] = m;\n"
 "    }\n"
 "    if (n > 0) {\n"
-"      int same = 0;\n"
-"      const float2 o[4] = { float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1) };\n"
-"      for (int i = 0; i < 4; i++)\n"
-"        same += dot(abs(prev.sample(near, (pix + o[i]) * inv).rgb - cur.sample(near, (pix + o[i]) * inv).rgb), float3(1.0)) <= 0.01 ? 1 : 0;\n"
-"      for (int i = 0; i < n && same >= 2 && !hit; i++) {\n"
+"      int cardSame = 0;\n"
+"      const float2 card[4] = { float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1) };\n"
+"      for (int i = 0; i < 4; i++) {\n"
+"        float3 na = prev.sample(near, (pix + card[i]) * inv).rgb;\n"
+"        float3 nb = cur.sample(near, (pix + card[i]) * inv).rgb;\n"
+"        if (p.isLinear) { na = encodePinLinear(na); nb = encodePinLinear(nb); }\n"
+"        cardSame += dot(abs(na - nb), float3(1.0)) <= thresh ? 1 : 0;\n"
+"      }\n"
+"      int diagSame = 0;\n"
+"      if (cardSame < 2) {\n"
+"        // Check 4 diagonal neighbors separately for thin 1-px diagonal strokes (keeps >=50% match fraction).\n"
+"        const float2 diag[4] = { float2(1, 1), float2(-1, -1), float2(1, -1), float2(-1, 1) };\n"
+"        for (int i = 0; i < 4; i++) {\n"
+"          float3 na = prev.sample(near, (pix + diag[i]) * inv).rgb;\n"
+"          float3 nb = cur.sample(near, (pix + diag[i]) * inv).rgb;\n"
+"          if (p.isLinear) { na = encodePinLinear(na); nb = encodePinLinear(nb); }\n"
+"          diagSame += dot(abs(na - nb), float3(1.0)) <= thresh ? 1 : 0;\n"
+"        }\n"
+"      }\n"
+"      bool enoughNeighbors = cardSame >= 2 || diagSame >= 2;\n"
+"      for (int i = 0; i < n && enoughNeighbors && !hit; i++) {\n"
 "        // Looked for along the motion a second step out: a thin bar lying along a slow motion still matches itself\n"
 "        // one step away. (Not further: four steps out, the plain panes of a sunlit window were pinned all over, for\n"
 "        // the bars found that far along, and the bars passing over them were wiped out.)\n"
 "        float2 step = ms[i] * max(1.0, 3.0 / length(ms[i]));\n"
 "        float dm = 0.0;\n"
-"        for (int k = 1; k <= (same >= 3 ? p.pinSteps : 1) && dm < 0.1; k++)\n"
-"          dm = max(dm, max(dot(abs(prev.sample(lin, (pix - float(k) * step) * inv).rgb - b), float3(1.0)),\n"
-"                           dot(abs(a - cur.sample(lin, (pix + float(k) * step) * inv).rgb), float3(1.0))));\n"
+"        for (int k = 1; k <= (cardSame >= 3 ? p.pinSteps : 1) && dm < 0.1; k++) {\n"
+"          float3 sa = prev.sample(lin, (pix - float(k) * step) * inv).rgb;\n"
+"          float3 sb = cur.sample(lin, (pix + float(k) * step) * inv).rgb;\n"
+"          if (p.isLinear) { sa = encodePinLinear(sa); sb = encodePinLinear(sb); }\n"
+"          dm = max(dm, max(dot(abs(sa - pb), float3(1.0)), dot(abs(pa - sb), float3(1.0))));\n"
+"        }\n"
 "        hit = dm >= 0.1 && d0 <= 0.5 * dm;\n"
 "      }\n"
 "    }\n"
@@ -451,7 +491,7 @@ static NSString *const kShaderSource = @
 "    int2 csz = int2(choice.get_width(), choice.get_height());\n"
 "    half4 here = choice.read(uint2(clamp(int2(pix / p.vectorScale), int2(0), csz - 1)));\n"
 "    float4 c0 = cur.sample(lin, pix * inv);\n"
-"    if (all(here.xy == 0.0h) && dot(abs(prev.sample(lin, pix * inv).rgb - c0.rgb), float3(1.0)) < 0.06) return c0;\n"
+"    if (all(here.xy == 0.0h) && hdrDiff(prev.sample(lin, pix * inv).rgb, c0.rgb) < 0.06) return c0;\n"
 "    float2 blk = float2(1.0 / float(fwd.get_width()), 1.0 / float(fwd.get_height()));\n"
 "    float2 v = 0.0;\n"
 "    for (int k = 0; k < 4; k++) {\n"
@@ -471,7 +511,7 @@ static NSString *const kShaderSource = @
 "    if (any(src < 0.0) || any(src > 1.0)) return c0;\n"
 "    if (pinnedNear(pin, tiles, pix - t * v, inv)) {\n"
 "      float2 behind = (pix - (1.0 + t) * v) * inv;\n"
-"      bool unchanged = dot(abs(prev.sample(lin, pix * inv).rgb - c0.rgb), float3(1.0)) < 0.04;\n"
+"      bool unchanged = hdrDiff(prev.sample(lin, pix * inv).rgb, c0.rgb) < 0.04;\n"
 "      bool off = any(behind < 0.0) || any(behind > 1.0);\n"
 "      return (unchanged || off || pinnedNear(pin, tiles, pix - (1.0 + t) * v, inv)) ? c0 : prev.sample(lin, behind);\n"
 "    }\n"
@@ -511,7 +551,7 @@ static NSString *const kShaderSource = @
 "    // panes look pinned next to its moving bars, and the bars left a grey copy of themselves.)\n"
 "    bool aPin = pinnedNear(pin, tiles, pix - p.phase * m, inv), bPin = pinnedNear(pin, tiles, pix + (1.0 - p.phase) * m, inv);\n"
 "    bool inPlace = pinnedHere && any(m != 0.0);\n"
-"    if (aPin && bPin) inPlace = inPlace || dot(abs(a.rgb - b.rgb), float3(1.0)) >= p.agree;\n"
+"    if (aPin && bPin) inPlace = inPlace || hdrDiff(a.rgb, b.rgb) >= p.agree;\n"
 "    else if (aPin) a = b;\n"
 "    else if (bPin) b = a;\n"
 "    float3 c = mix(a.rgb, b.rgb, p.phase);\n"
@@ -535,7 +575,7 @@ static NSString *const kShaderSource = @
 
 typedef struct { int32_t radius; int32_t hasCoarse; float lambda; int32_t subpixel; int32_t stride; int32_t propagate; int32_t temporal; int32_t level; float exact; int32_t fewer; } SearchParams;
 typedef struct { float fieldUV[2]; float bwdUV[2]; float bwdScale; float zeroWeight; float step; int32_t useBwd; float margin; float same; } ChooseParams;
-typedef struct { float vectorScale; float errLimit; float agree; float phase; float fieldUV[2]; float spread; int32_t pinSteps; } SynthParams;
+typedef struct { float vectorScale; float errLimit; float agree; float phase; float fieldUV[2]; float spread; int32_t pinSteps; int32_t isLinear; int32_t _pad; } SynthParams;
 
 // MARK: - Shared GPU state
 
@@ -543,7 +583,7 @@ typedef struct { float vectorScale; float errLimit; float agree; float phase; fl
 @property(nonatomic) id<MTLDevice> device;
 @property(nonatomic) id<MTLCommandQueue> queue;  // ours, for our work on each frame
 @property(nonatomic) id<MTLCommandQueue> showQueue;  // ours, for showing frames: never behind a frame still waiting for the game
-@property(nonatomic) id<MTLComputePipelineState> luma, down, search, median, choose, refine, pin;
+@property(nonatomic) id<MTLComputePipelineState> luma, down, search, median, choose, refine, clearTiles, pin;
 @property(nonatomic) id<MTLFunction> vertexFn, blitFn, synthFn;
 @property(nonatomic) NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *pipelineByFormat, *synthByFormat;
 @end
@@ -587,13 +627,14 @@ static FGPipelines *pipelinesFor(id<MTLDevice> device) {
         p.median = make(@"fg_median");
         p.choose = make(@"fg_choose");
         p.refine = make(@"fg_refine");
+        p.clearTiles = make(@"fg_clear_tiles");
         p.pin = make(@"fg_pin");
         p.vertexFn = [library newFunctionWithName:@"fg_vertex"];
         p.blitFn = [library newFunctionWithName:@"fg_copy"];
         p.synthFn = [library newFunctionWithName:@"fg_synth"];
         p.pipelineByFormat = [NSMutableDictionary new];
         p.synthByFormat = [NSMutableDictionary new];
-        if (!p.queue || !p.showQueue || !p.luma || !p.down || !p.search || !p.median || !p.choose || !p.refine || !p.pin || !p.vertexFn || !p.blitFn || !p.synthFn) return nil;
+        if (!p.queue || !p.showQueue || !p.luma || !p.down || !p.search || !p.median || !p.choose || !p.refine || !p.clearTiles || !p.pin || !p.vertexFn || !p.blitFn || !p.synthFn) return nil;
         cached = p;
         return p;
     } @finally {
@@ -712,7 +753,8 @@ static FGFrames *makeFrames(id<MTLDevice> device, NSUInteger w, NSUInteger h, MT
     f.choice = makeTexture(device, MTLPixelFormatRGBA16Float, cur[0].width, cur[0].height, rw);
     f.spareChoice = makeTexture(device, MTLPixelFormatRGBA16Float, cur[0].width, cur[0].height, rw);
     f.pin = makeTexture(device, MTLPixelFormatR8Unorm, w, h, rw);
-    f.pinTiles = [device newBufferWithLength:MAX((w + 15) / 16 * ((h + 15) / 16), 1) options:MTLResourceStorageModePrivate];
+    NSUInteger tileBytes = (((w + 15) / 16) * ((h + 15) / 16) + 3) & ~(NSUInteger)3;
+    f.pinTiles = [device newBufferWithLength:MAX(tileBytes, (NSUInteger)4) options:MTLResourceStorageModePrivate];
     NSMutableArray<id<MTLTexture>> *slots = [NSMutableArray new];
     for (int i = 0; i < kSlots; i++) {
         id<MTLTexture> t = makeTexture(device, format, w, h, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
@@ -846,32 +888,57 @@ static void encodeMiddle(FGPipelines *p, id<MTLComputeCommandEncoder> enc, FGFra
     }
 }
 
+static BOOL isLinearFormat(MTLPixelFormat format) {
+    switch (format) {
+        case MTLPixelFormatBGRA8Unorm_sRGB:
+        case MTLPixelFormatRGBA8Unorm_sRGB:
+        case MTLPixelFormatRGBA16Float:
+        case MTLPixelFormatRG11B10Float:
+        case MTLPixelFormatRGB9E5Float:
+        case MTLPixelFormatRGBA32Float:
+        case MTLPixelFormatBGR10_XR_sRGB:
+        case MTLPixelFormatBGRA10_XR_sRGB:
+            return YES;
+        default:
+            return NO;
+    }
+}
+
+static SynthParams makeSynthParams(FGFrames *f, float phase) {
+    return (SynthParams){.vectorScale = (float)f.width / (float)f.curPyramid[0].width,
+                         .errLimit = tune("FRAMEGEN_TUNE_ERRLIMIT", 0.12f),
+                         .agree = tune("FRAMEGEN_TUNE_AGREE", 0.06f), .phase = phase,
+                         .fieldUV = {1.0f / (float)(kBlock * f.fwdSmooth.width), 1.0f / (float)(kBlock * f.fwdSmooth.height)},
+                         .spread = tune("FRAMEGEN_TUNE_SPREAD", 2.0f), .pinSteps = (int)tune("FRAMEGEN_TUNE_PINSTEPS", 2),
+                         .isLinear = isLinearFormat(f.format) ? 1 : 0, ._pad = 0};
+}
+
+// Clear pinTiles and mark screen-pinned (HUD) pixels inside the caller's compute encoder (no Blit/Compute split).
+static void encodePin(FGPipelines *p, id<MTLComputeCommandEncoder> enc, FGFrames *f, id<MTLTexture> cur) {
+    if (!(fgSteps & kStepPin)) return;
+    SynthParams sy = makeSynthParams(f, 0.5f);
+    uint32_t tileWords = (uint32_t)(f.pinTiles.length / sizeof(uint32_t));
+    [enc setComputePipelineState:p.clearTiles];
+    [enc setBuffer:f.pinTiles offset:0 atIndex:0];
+    [enc setBytes:&tileWords length:sizeof tileWords atIndex:1];
+    [enc dispatchThreadgroups:MTLSizeMake((tileWords + 63) / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+    [enc setTexture:f.history atIndex:0];
+    [enc setTexture:cur atIndex:1];
+    [enc setTexture:f.fwdSmooth atIndex:2];
+    [enc setTexture:f.pin atIndex:3];
+    [enc setBytes:&sy length:sizeof sy atIndex:0];
+    [enc setBuffer:f.pinTiles offset:0 atIndex:1];
+    dispatch2D(enc, p.pin, f.width, f.height);
+}
+
 // The frame `phase` of the way from prev (f.history) to `cur` (0.5: the middle), along the motion chosen by
 // encodeMiddle, drawn into `dst`.
 static void encodeSynth(FGPipelines *p, id<MTLCommandBuffer> cb, FGFrames *f, id<MTLTexture> cur, id<MTLTexture> dst,
-                        float phase, BOOL again) {
-    // `again`: a second made frame between the same two game frames; the pinned pixels are the same.
+                        float phase) {
     id<MTLRenderPipelineState> state = renderPipeline(p, p.synthFn, p.synthByFormat, dst.pixelFormat);
     if (state == nil) return;
-    SynthParams sy = {.vectorScale = (float)f.width / (float)f.curPyramid[0].width, .errLimit = tune("FRAMEGEN_TUNE_ERRLIMIT", 0.12f),
-                      .agree = tune("FRAMEGEN_TUNE_AGREE", 0.06f), .phase = phase,
-                      .fieldUV = {1.0f / (float)(kBlock * f.fwdSmooth.width), 1.0f / (float)(kBlock * f.fwdSmooth.height)},
-                      .spread = tune("FRAMEGEN_TUNE_SPREAD", 2.0f), .pinSteps = (int)tune("FRAMEGEN_TUNE_PINSTEPS", 2)};
-    if ((fgSteps & kStepPin) && !again) {
-        id<MTLBlitCommandEncoder> clear = [cb blitCommandEncoder];
-        [clear fillBuffer:f.pinTiles range:NSMakeRange(0, f.pinTiles.length) value:0];
-        [clear endEncoding];
-        id<MTLComputeCommandEncoder> pinEnc = [cb computeCommandEncoder];
-        pinEnc.label = @"Alloy frame generation: pinned pixels";
-        [pinEnc setTexture:f.history atIndex:0];
-        [pinEnc setTexture:cur atIndex:1];
-        [pinEnc setTexture:f.fwdSmooth atIndex:2];
-        [pinEnc setTexture:f.pin atIndex:3];
-        [pinEnc setBytes:&sy length:sizeof sy atIndex:0];
-        [pinEnc setBuffer:f.pinTiles offset:0 atIndex:1];
-        dispatch2D(pinEnc, p.pin, f.width, f.height);
-        [pinEnc endEncoding];
-    }
+    SynthParams sy = makeSynthParams(f, phase);
     if (!(fgSteps & kStepDraw)) return;
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = dst;
@@ -1044,8 +1111,12 @@ __attribute__((visibility("default"))) void AlloyFG_ProfileForTest(id<MTLCommand
         fgSteps = kStepSearch; t[1] = run(middle);
         fgSteps = kStepMedian; t[2] = run(middle);
         fgSteps = kStepChoose; t[3] = run(middle);
-        fgSteps = kStepPin; t[4] = run(^(id<MTLCommandBuffer> cb) { encodeSynth(p, cb, f, cur, out, tune("FRAMEGEN_CHECK_PHASE", 0.5f), NO); });
-        fgSteps = kStepDraw; t[5] = run(^(id<MTLCommandBuffer> cb) { encodeSynth(p, cb, f, cur, out, tune("FRAMEGEN_CHECK_PHASE", 0.5f), NO); });
+        fgSteps = kStepPin; t[4] = run(^(id<MTLCommandBuffer> cb) {
+            id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+            encodePin(p, e, f, cur);
+            [e endEncoding];
+        });
+        fgSteps = kStepDraw; t[5] = run(^(id<MTLCommandBuffer> cb) { encodeSynth(p, cb, f, cur, out, tune("FRAMEGEN_CHECK_PHASE", 0.5f)); });
         fgSteps = kStepAll;
         t[6] = run(^(id<MTLCommandBuffer> cb) {
             id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
@@ -1058,8 +1129,10 @@ __attribute__((visibility("default"))) void AlloyFG_ProfileForTest(id<MTLCommand
             encodePyramid(p, e, f, cur);
             [e memoryBarrierWithScope:MTLBarrierScopeTextures];
             encodeMiddle(p, e, f);
+            [e memoryBarrierWithScope:MTLBarrierScopeTextures];
+            encodePin(p, e, f, cur);
             [e endEncoding];
-            encodeSynth(p, cb, f, cur, out, tune("FRAMEGEN_CHECK_PHASE", 0.5f), NO);
+            encodeSynth(p, cb, f, cur, out, tune("FRAMEGEN_CHECK_PHASE", 0.5f));
             id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
             [bl copyFromTexture:cur toTexture:f.slots[1]];
             [bl endEncoding];
@@ -1093,9 +1166,11 @@ __attribute__((visibility("default"))) BOOL AlloyFG_MiddleForTest(id<MTLCommandQ
     encodePyramid(p, enc, f, cur);
     [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
     encodeMiddle(p, enc, f);
+    [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+    encodePin(p, enc, f, cur);
     [enc endEncoding];
     // FRAMEGEN_CHECK_PHASE (development only): another phase; above 1, the low-delay prediction past `cur`.
-    encodeSynth(p, cb, f, cur, out, tune("FRAMEGEN_CHECK_PHASE", 0.5f), NO);
+    encodeSynth(p, cb, f, cur, out, tune("FRAMEGEN_CHECK_PHASE", 0.5f));
     [cb commit];
     [cb waitUntilCompleted];
     AlloyFG_LastTestGPUMilliseconds = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
@@ -2324,12 +2399,14 @@ static void encodeFrame(FGPipelines *p, FGLayerState *state, id<CAMetalDrawable>
     if (generate) {
         [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
         encodeMiddle(p, enc, f);
+        [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+        encodePin(p, enc, f, frame);
     }
     [enc endEncoding];
     if (generate) {
         // Drawn now, while f.history is still the frame before this one.
         for (int k = 0; k < m.n; k++) {
-            encodeSynth(p, ours, f, frame, f.slots[m.slot[k]], m.phase[k], k > 0);
+            encodeSynth(p, ours, f, frame, f.slots[m.slot[k]], m.phase[k]);
             if (greenMarks) encodeDebugMark(ours, f.slots[m.slot[k]]);
         }
         encodeDebugDump(ours, @[ f.history, frame, f.choice, f.fwd[0] ], @[ @"prev", @"cur", @"choice", @"fwd" ]);
